@@ -11,6 +11,21 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from users.models import User, Role
 from users.serializers import RegistrationSerializer
 
+DEFAULT_SETTINGS = {"follow_cursor": True, "idle_animation": True}
+ADMIN_AVATAR = {
+    "dice_type": "D20",
+    "color": "moss",
+    "eyewear": "round_glasses",
+    "facial_hair": "none",
+    "headwear": "none",
+    "frame": "bronze",
+}
+
+
+def public_avatar(user: User) -> dict[str, str]:
+    fields = ("dice_type", "color", "eyewear", "facial_hair", "headwear", "frame")
+    return {field: getattr(user.avatar, field) for field in fields}
+
 
 class SuperuserTests(TestCase):
     def test_createsuperuser_assigns_admin_role(self):
@@ -26,6 +41,7 @@ class SuperuserTests(TestCase):
         self.assertEqual(user.role.code, Role.Code.ADMIN)
         self.assertTrue(user.is_superuser)
         self.assertTrue(user.is_staff)
+        self.assertEqual(public_avatar(user), ADMIN_AVATAR)
 
 
 class UserRoleTests(TestCase):
@@ -52,8 +68,74 @@ class CurrentUserTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json(),
-            {"id": student.pk, "username": "maze_runner", "role": "STUDENT"},
+            {
+                "id": student.pk,
+                "username": "maze_runner",
+                "role": "STUDENT",
+                "avatar": public_avatar(student),
+                "avatar_settings": DEFAULT_SETTINGS,
+            },
         )
+
+
+class AvatarSettingsTests(TestCase):
+    def setUp(self) -> None:
+        self.url = reverse("avatar-settings")
+        self.guest = User.objects.create_user(
+            username="guest", role=Role.objects.get(code=Role.Code.GUEST),
+        )
+        self.admin = User.objects.create_user(
+            username="admin", role=Role.objects.get(code=Role.Code.ADMIN),
+        )
+
+    def test_patch_requires_authentication(self) -> None:
+        response = self.client.patch(
+            self.url, {"follow_cursor": False}, content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_admin_can_change_either_or_both_flags_without_changing_appearance(self) -> None:
+        token = RefreshToken.for_user(self.admin).access_token
+        client = Client(headers={"Authorization": f"Bearer {token}"})
+        cases = [
+            ({"follow_cursor": False}, {"follow_cursor": False, "idle_animation": True}),
+            ({"idle_animation": False}, {"follow_cursor": False, "idle_animation": False}),
+            (DEFAULT_SETTINGS, DEFAULT_SETTINGS),
+        ]
+        for data, expected in cases:
+            with self.subTest(data=data):
+                response = client.patch(self.url, data, content_type="application/json")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), expected)
+                profile = client.get(reverse("current-user")).json()
+                self.assertEqual(profile["avatar_settings"], expected)
+                self.assertEqual(profile["avatar"], ADMIN_AVATAR)
+                self.guest.avatar.refresh_from_db()
+                self.assertTrue(self.guest.avatar.follow_cursor)
+                self.assertTrue(self.guest.avatar.idle_animation)
+
+    def test_invalid_patch_leaves_both_accounts_unchanged(self) -> None:
+        self.client.force_login(self.guest)
+        invalid: tuple[object, ...] = (
+            "", "null", [], {},
+            {"follow_cursor": False, "user_id": self.admin.pk},
+            {"idle_animation": False, "frame": "gold"},
+            {"follow_cursor": False, "unknown": True},
+            {"follow_cursor": "false"},
+            {"follow_cursor": 0},
+            {"idle_animation": 1},
+            {"idle_animation": None},
+            {"follow_cursor": False, "idle_animation": "true"},
+        )
+        for data in invalid:
+            with self.subTest(data=data):
+                response = self.client.patch(self.url, data, content_type="application/json")
+                self.assertEqual(response.status_code, 400)
+
+        for user in (self.guest, self.admin):
+            user.avatar.refresh_from_db()
+            self.assertTrue(user.avatar.follow_cursor)
+            self.assertTrue(user.avatar.idle_animation)
 
 
 class LoginTests(TestCase):
@@ -94,6 +176,8 @@ class LoginTests(TestCase):
         self.assertEqual(profile.status_code, 200)
         self.assertEqual(profile.json()["username"], "test_admin")
         self.assertEqual(profile.json()["role"], "ADMIN")
+        self.assertEqual(profile.json()["avatar"], ADMIN_AVATAR)
+        self.assertEqual(profile.json()["avatar_settings"], DEFAULT_SETTINGS)
 
         old_refresh = refresh.value
         csrf = client.cookies["csrftoken"].value
@@ -234,12 +318,22 @@ class RegistrationTests(TestCase):
 
         registered = client.post(
             reverse("register"),
-            {**credentials, "first_name": "Иван", "last_name": "Петров"},
+            {
+                **credentials,
+                "first_name": "Иван",
+                "last_name": "Петров",
+                "avatar": ADMIN_AVATAR,
+                "avatar_settings": {"follow_cursor": False},
+            },
             content_type="application/json",
             HTTP_X_CSRFTOKEN=csrf,
         )
         self.assertEqual(registered.status_code, 201)
         self.assertEqual(registered.json()["role"], "GUEST")
+        guest = User.objects.get(pk=registered.json()["id"])
+        self.assertEqual(registered.json()["avatar"], public_avatar(guest))
+        self.assertNotEqual(registered.json()["avatar"], ADMIN_AVATAR)
+        self.assertEqual(registered.json()["avatar_settings"], DEFAULT_SETTINGS)
 
         login = client.post(
             reverse("login"),
@@ -261,6 +355,15 @@ class RegistrationTests(TestCase):
         approve_url = reverse("approve-registration-request", args=[user_id])
         guest_auth = {"HTTP_AUTHORIZATION": f"Bearer {access}"}
 
+        changed = Client().patch(
+            reverse("avatar-settings"),
+            {"idle_animation": False},
+            content_type="application/json",
+            **guest_auth,
+        )
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(changed.json(), {"follow_cursor": True, "idle_animation": False})
+
         denied = Client().post(approve_url, **guest_auth)
         self.assertEqual(denied.status_code, 403)
 
@@ -276,6 +379,8 @@ class RegistrationTests(TestCase):
         self.assertEqual(profile.status_code, 200)
         self.assertEqual(profile.json()["id"], user_id)
         self.assertEqual(profile.json()["role"], "STUDENT")
+        self.assertEqual(profile.json()["avatar"], registered.json()["avatar"])
+        self.assertEqual(profile.json()["avatar_settings"], changed.json())
 
     def test_only_admin_can_manage_registration_requests(self):
         guest = User.objects.create_user(
@@ -311,6 +416,7 @@ class RegistrationTests(TestCase):
             "username": "pending_guest",
             "first_name": "Иван",
             "last_name": "Петров",
+            "avatar": public_avatar(guest),
         }])
 
     def test_registration_rejects_invalid_data(self):

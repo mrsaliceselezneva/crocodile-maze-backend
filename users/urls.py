@@ -1,10 +1,20 @@
 from django.urls import path
 
-from .views import current_user, login_view, refresh_view, csrf_cookie_view, logout_view, register_view, \
-    registration_request_list, approve_registration_request
+from .views import (
+    approve_registration_request,
+    avatar_settings,
+    csrf_cookie_view,
+    current_user,
+    login_view,
+    logout_view,
+    refresh_view,
+    register_view,
+    registration_request_list,
+)
 
 urlpatterns = [
     path("me/", current_user, name="current-user"),
+    path("me/avatar-settings/", avatar_settings, name="avatar-settings"),
     path("login/", login_view, name="login"),
     path("refresh/", refresh_view, name="refresh"),
     path("csrf/", csrf_cookie_view, name="csrf-cookie"),

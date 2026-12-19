@@ -5,15 +5,46 @@ from psycopg2.errors import UniqueViolation
 from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
 
-from .models import Role, User
+from .models import Role, User, UserAvatar
+
+
+class AvatarSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = UserAvatar
+        fields = ("dice_type", "color", "eyewear", "facial_hair", "headwear", "frame")
+        read_only_fields = fields
+
+
+class AvatarSettingsSerializer(serializers.Serializer):
+    follow_cursor = serializers.BooleanField()
+    idle_animation = serializers.BooleanField()
+
+    def to_internal_value(self, data: object) -> dict[str, bool]:
+        if not isinstance(data, dict) or not data:
+            raise serializers.ValidationError({
+                "non_field_errors": ["Передай хотя бы одну настройку аватара."],
+            })
+
+        # По умолчанию DRF игнорирует лишние поля и преобразует строки и числа в bool.
+        errors = {}
+        for field, value in data.items():
+            if field not in self.fields:
+                errors[field] = ["Неизвестная настройка аватара."]
+            elif not isinstance(value, bool):
+                errors[field] = ["Допустимы только true и false."]
+        if errors:
+            raise serializers.ValidationError(errors)
+        return super().to_internal_value(data)
 
 
 class CurrentUserSerializer(serializers.ModelSerializer):
     role = serializers.CharField(source="role.code", read_only=True)
+    avatar = AvatarSerializer(read_only=True)
+    avatar_settings = AvatarSettingsSerializer(source="avatar", read_only=True)
 
     class Meta:
         model = User
-        fields = ("id", "username", "role")
+        fields = ("id", "username", "role", "avatar", "avatar_settings")
 
 
 class LoginSerializer(serializers.Serializer):
@@ -83,6 +114,8 @@ class DetailErrorSerializer(serializers.Serializer):
 
 
 class RegistrationRequestSerializer(serializers.ModelSerializer):
+    avatar = AvatarSerializer(read_only=True)
+
     class Meta:
         model = User
-        fields = ("id", "username", "first_name", "last_name")
+        fields = ("id", "username", "first_name", "last_name", "avatar")

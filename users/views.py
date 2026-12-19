@@ -1,3 +1,5 @@
+from typing import cast
+
 from django.conf import settings
 from django.contrib.auth import authenticate
 from django.contrib.auth import logout as django_logout
@@ -6,9 +8,16 @@ from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse
 from rest_framework.authentication import SessionAuthentication
-from rest_framework.decorators import api_view, authentication_classes, permission_classes
+from rest_framework.decorators import (
+    api_view,
+    authentication_classes,
+    parser_classes,
+    permission_classes,
+)
 from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
@@ -16,10 +25,18 @@ from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .models import User, Role
+from .models import Role, User
 from .permissions import IsMazeAdmin
-from .serializers import CurrentUserSerializer, LoginSerializer, AccessTokenResponseSerializer, DetailErrorSerializer, \
-    RegistrationSerializer, RegistrationRequestSerializer
+from .serializers import (
+    AccessTokenResponseSerializer,
+    AvatarSettingsSerializer,
+    CurrentUserSerializer,
+    DetailErrorSerializer,
+    LoginSerializer,
+    RegistrationRequestSerializer,
+    RegistrationSerializer,
+)
+from .services import update_avatar_settings
 
 CSRF_HEADER = OpenApiParameter(
     name="X-CSRFToken",
@@ -47,9 +64,46 @@ CSRF_ERROR = OpenApiResponse(
 )
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
-def current_user(request):
+def current_user(request: Request) -> Response:
     serializer = CurrentUserSerializer(request.user)
     return Response(serializer.data)
+
+
+@extend_schema(
+    summary="Изменить настройки движения своего аватара",
+    description=(
+        "Тело запроса обязательно. Передай один или оба флажка. "
+        "Пропущенный флажок сохранит текущее значение. Изначально оба включены. "
+        "Внешность назначает сервер."
+    ),
+    request={
+        "application/json": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": False,
+            "properties": {
+                "follow_cursor": {"type": "boolean", "description": "Следить за мышкой"},
+                "idle_animation": {"type": "boolean", "description": "Двигаться самостоятельно"},
+            },
+        },
+    },
+    responses={
+        200: AvatarSettingsSerializer,
+        400: OpenApiResponse(
+            response=OpenApiTypes.OBJECT,
+            description="Пустое тело, неизвестное поле или неверный тип значения.",
+        ),
+        401: DetailErrorSerializer,
+    },
+)
+@api_view(["PATCH"])
+@parser_classes([JSONParser])
+@permission_classes([IsAuthenticated])
+def avatar_settings(request: Request) -> Response:
+    serializer = AvatarSettingsSerializer(data=request.data, partial=True)
+    serializer.is_valid(raise_exception=True)
+    avatar = update_avatar_settings(cast(User, request.user), **serializer.validated_data)
+    return Response(AvatarSettingsSerializer(avatar).data)
 
 
 def token_response(access: str, refresh: str) -> Response:
@@ -227,6 +281,7 @@ def logout_view(request):
 
 @extend_schema(
     summary="Заявки на подтверждение учеников",
+    description="Содержит внешность гостя. Настройки движения доступны только владельцу.",
     responses={
         200: RegistrationRequestSerializer(many=True),
         401: DetailErrorSerializer,
@@ -235,8 +290,8 @@ def logout_view(request):
 )
 @api_view(["GET"])
 @permission_classes([IsMazeAdmin])
-def registration_request_list(request):
-    guests = User.objects.filter(role__code=Role.Code.GUEST).order_by("id")
+def registration_request_list(request: Request) -> Response:
+    guests = User.objects.filter(role__code=Role.Code.GUEST).select_related("avatar").order_by("id")
     return Response(RegistrationRequestSerializer(guests, many=True).data)
 
 
