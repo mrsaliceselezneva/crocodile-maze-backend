@@ -4,16 +4,15 @@ from io import StringIO
 from threading import Barrier
 from unittest.mock import patch
 
-from django.apps.registry import Apps
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import IntegrityError, connection, connections, transaction
-from django.db.migrations.executor import MigrationExecutor
-from django.test import SimpleTestCase, TestCase, TransactionTestCase
+from django.db import IntegrityError, connections, transaction
+from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
 from .models import PersonalAvatarBinding, Role, User, UserAvatar
 from .services import PERSONAL_APPEARANCE, bind_personal_avatar, generate_appearance
+from .testing import RoleTransactionTestCase, UserMigrationTestCase
 
 
 class AppearanceTests(SimpleTestCase):
@@ -121,17 +120,7 @@ class UserAvatarTests(TestCase):
         self.assertNotContains(response, 'name="avatar-0-follow_cursor"')
 
 
-class ConcurrentAvatarTests(TransactionTestCase):
-    @classmethod
-    def tearDownClass(cls) -> None:
-        # После flush восстанавливаем роли из миграций для следующего запуска с --keepdb.
-        try:
-            Role.objects.bulk_create(
-                [Role(code=code) for code in Role.Code.values], ignore_conflicts=True
-            )
-        finally:
-            super().tearDownClass()
-
+class ConcurrentAvatarTests(RoleTransactionTestCase):
     def test_two_admin_creations_have_a_single_owner(self) -> None:
         role, _ = Role.objects.get_or_create(code=Role.Code.ADMIN)
         ready = Barrier(2, timeout=10)
@@ -153,13 +142,7 @@ class ConcurrentAvatarTests(TransactionTestCase):
         self.assertEqual(UserAvatar.objects.get(frame="moss").user_id, owner)
 
 
-class AvatarMigrationTests(TestCase):
-    def migrate_to(self, name: str) -> Apps:
-        # TestCase объединяет все шаги в одну транзакцию. Перед DDL в PostgreSQL
-        # выполняем отложенные проверки внешних ключей предыдущего шага.
-        connection.check_constraints()
-        return MigrationExecutor(connection).migrate([("users", name)]).apps
-
+class AvatarMigrationTests(UserMigrationTestCase):
     def test_backfill_only_adds_missing_avatars(self) -> None:
         before = self.migrate_to("0010_user_avatar")
         OldUser = before.get_model("users", "User")
@@ -342,7 +325,7 @@ class AvatarMigrationTests(TestCase):
         custom = old_avatar("custom", accessory="curled_mustache", frame="amber")
         guest = old_avatar("guest", "GUEST")
         original = list(OldAvatar.objects.order_by("pk").values_list("pk", "user_id"))
-        self.migrate_to("0016_rename_avatar_codes")
+        self.migrate_to("0017_registration_status")
 
         binding = PersonalAvatarBinding.objects.get()
         self.assertTrue(binding.pending)
@@ -397,5 +380,5 @@ class AvatarMigrationTests(TestCase):
         self.assertFalse(binding.legacy_avatars.exists())
 
         self.migrate_to("0015_personal_avatar_binding")
-        self.migrate_to("0016_rename_avatar_codes")
+        self.migrate_to("0017_registration_status")
         self.assertEqual(list(avatars.order_by("pk").values()), snapshot)

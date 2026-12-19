@@ -41,12 +41,15 @@ class AvatarSettingsSerializer(serializers.Serializer):
 
 class CurrentUserSerializer(serializers.ModelSerializer):
     role = serializers.CharField(source="role.code", read_only=True)
+    registration_status = serializers.ChoiceField(
+        choices=User.RegistrationStatus.choices, allow_null=True, read_only=True,
+    )
     avatar = AvatarSerializer(read_only=True)
     avatar_settings = AvatarSettingsSerializer(source="avatar", read_only=True)
 
     class Meta:
         model = User
-        fields = ("id", "username", "role", "avatar", "avatar_settings")
+        fields = ("id", "username", "role", "registration_status", "avatar", "avatar_settings")
 
 
 class LoginSerializer(serializers.Serializer):
@@ -116,8 +119,47 @@ class DetailErrorSerializer(serializers.Serializer):
 
 
 class RegistrationRequestSerializer(serializers.ModelSerializer):
-    avatar = AvatarSerializer(read_only=True)
+    avatar = AvatarSerializer(read_only=True, allow_null=True)
+    registration_status = serializers.ChoiceField(
+        choices=User.RegistrationStatus.choices, allow_null=True, read_only=True,
+    )
 
     class Meta:
         model = User
-        fields = ("id", "username", "first_name", "last_name", "avatar")
+        fields = ("id", "username", "first_name", "last_name", "avatar", "registration_status")
+        read_only_fields = fields
+
+
+class PositivePageField(serializers.IntegerField):
+    def to_internal_value(self, data: float | int | str) -> int:
+        # IntegerField по умолчанию принимает в том числе "1.0".
+        if isinstance(data, str) and not (data.isascii() and data.isdecimal()):
+            self.fail("invalid")
+        return super().to_internal_value(data)
+
+
+class RegistrationListQuerySerializer(serializers.Serializer):
+    status = serializers.ChoiceField(
+        choices=["APPROVED", *User.RegistrationStatus.values],
+        default=User.RegistrationStatus.PENDING.value,
+        help_text="APPROVED — ученики, PENDING — открытые заявки, REJECTED — отказы.",
+    )
+    search = serializers.CharField(
+        default="", allow_blank=True,
+        help_text="Часть имени, фамилии, полного имени или хендла. Регистр и начальный @ не важны.",
+    )
+    page = PositivePageField(min_value=1, default=1, help_text="Номер страницы с 1.")
+    page_size = PositivePageField(
+        min_value=1, max_value=100, default=10, help_text="Количество строк на странице.",
+    )
+
+    def validate_search(self, value: str) -> str:
+        return value.removeprefix("@").strip()
+
+
+class RegistrationPageSerializer(serializers.Serializer):
+    count = serializers.IntegerField(min_value=0, help_text="Всего совпадений до разбивки на страницы.")
+    pending_count = serializers.IntegerField(
+        min_value=0, help_text="Все открытые заявки независимо от вкладки, поиска и страницы.",
+    )
+    results = RegistrationRequestSerializer(many=True)

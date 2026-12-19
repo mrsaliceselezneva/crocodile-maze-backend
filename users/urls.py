@@ -10,6 +10,7 @@ from .views import (
     refresh_view,
     register_view,
     registration_request_list,
+    reject_registration_request,
 )
 
 urlpatterns = [
@@ -25,5 +26,10 @@ urlpatterns = [
         "registration-requests/<int:user_id>/approve/",
         approve_registration_request,
         name="approve-registration-request",
+    ),
+    path(
+        "registration-requests/<int:user_id>/reject/",
+        reject_registration_request,
+        name="reject-registration-request",
     ),
 ]

@@ -25,9 +25,10 @@ class UserAvatarInline(admin.StackedInline):
 @admin.register(User)
 class MazeUserAdmin(UserAdmin):
     inlines = (UserAvatarInline,)
+    readonly_fields = (*UserAdmin.readonly_fields, "registration_status")
 
     def get_fieldsets(self, request: HttpRequest, obj: User | None = None) -> tuple:
         return (
             *super().get_fieldsets(request, obj),
-            ("Роль в Crocodile Maze", {"fields": ("role",)}),
+            ("Роль в Crocodile Maze", {"fields": ("role", "registration_status")}),
         )

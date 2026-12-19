@@ -10,6 +10,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from users.models import User, Role
 from users.serializers import RegistrationSerializer
+from users.testing import bearer_client
 
 DEFAULT_SETTINGS = {"follow_cursor": True, "idle_animation": True}
 OWNER_AVATAR = {
@@ -70,6 +71,7 @@ class CurrentUserTests(TestCase):
                 "id": student.pk,
                 "username": "maze_runner",
                 "role": "STUDENT",
+                "registration_status": None,
                 "avatar": public_avatar(student),
                 "avatar_settings": DEFAULT_SETTINGS,
             },
@@ -184,6 +186,7 @@ class LoginTests(TestCase):
             "id": owner.pk,
             "username": "test_admin",
             "role": "ADMIN",
+            "registration_status": None,
             "avatar": OWNER_AVATAR,
             "avatar_settings": DEFAULT_SETTINGS,
         })
@@ -335,6 +338,7 @@ class RegistrationTests(TestCase):
             "username": "MazeRunner",
             "password": password,
             "role": "ADMIN",
+            "registration_status": "APPROVED",
             "is_staff": True,
             "is_superuser": True,
         })
@@ -344,6 +348,7 @@ class RegistrationTests(TestCase):
         user.refresh_from_db()
 
         self.assertEqual(user.role.code, Role.Code.GUEST)
+        self.assertEqual(user.registration_status, "PENDING")
         self.assertFalse(user.is_staff)
         self.assertFalse(user.is_superuser)
         self.assertNotEqual(user.password, password)
@@ -363,6 +368,7 @@ class RegistrationTests(TestCase):
                 "first_name": "Иван",
                 "last_name": "Петров",
                 "role": "ADMIN",
+                "registration_status": "REJECTED",
                 "is_owner": True,
                 "avatar": OWNER_AVATAR,
                 **OWNER_AVATAR,
@@ -377,6 +383,7 @@ class RegistrationTests(TestCase):
             "id": guest.pk,
             "username": credentials["username"],
             "role": "GUEST",
+            "registration_status": "PENDING",
             "avatar": public_avatar(guest),
             "avatar_settings": DEFAULT_SETTINGS,
         })
@@ -416,19 +423,63 @@ class RegistrationTests(TestCase):
 
         admin = User.objects.create_superuser(username="approval_admin")
         self.assertEqual(public_avatar(admin), OWNER_AVATAR)
-        admin_access = str(RefreshToken.for_user(admin).access_token)
-        approved = Client().post(
-            approve_url,
-            HTTP_AUTHORIZATION=f"Bearer {admin_access}",
-        )
+        admin_client = bearer_client(admin)
+        approved = admin_client.post(approve_url)
         self.assertEqual(approved.status_code, 204)
+        self.assertEqual(approved.content, b"")
+        self.assertEqual(admin_client.post(approve_url).status_code, 404)
+        reject_url = reverse("reject-registration-request", args=[user_id])
+        self.assertEqual(admin_client.post(reject_url).status_code, 409)
 
         profile = Client().get(reverse("current-user"), **guest_auth)
         self.assertEqual(profile.status_code, 200)
         self.assertEqual(profile.json()["id"], user_id)
         self.assertEqual(profile.json()["role"], "STUDENT")
+        self.assertIsNone(profile.json()["registration_status"])
         self.assertEqual(profile.json()["avatar"], registered.json()["avatar"])
         self.assertEqual(profile.json()["avatar_settings"], changed.json())
+
+    def test_rejection_persists_across_logins_and_keeps_handle_reserved(self) -> None:
+        credentials = {"username": "FoxRunner", "password": "Quartz47!"}
+        form = {**credentials, "first_name": "Иван", "last_name": "Петров"}
+        registered = self.client.post(reverse("register"), form, content_type="application/json")
+        self.assertEqual(registered.status_code, 201)
+        user_id = registered.json()["id"]
+
+        def login() -> Client:
+            response = Client().post(reverse("login"), credentials, content_type="application/json")
+            self.assertEqual(response.status_code, 200)
+            return Client(headers={"Authorization": f"Bearer {response.json()['access']}"})
+
+        guest = login()
+        admin = bearer_client(User.objects.create_superuser(username="reviewer"))
+        reject_url = reverse("reject-registration-request", args=[user_id])
+        approve_url = reverse("approve-registration-request", args=[user_id])
+        rejected = admin.post(reject_url)
+        self.assertEqual(rejected.status_code, 204)
+        self.assertEqual(rejected.content, b"")
+        self.assertEqual(admin.post(reject_url).status_code, 409)
+        self.assertEqual(admin.post(approve_url).status_code, 404)
+
+        expected = {**registered.json(), "registration_status": "REJECTED"}
+        for client in (guest, login()):
+            profile = client.get(reverse("current-user"))
+            self.assertEqual(profile.status_code, 200)
+            self.assertEqual(profile.json(), expected)
+            self.assertEqual(client.post(approve_url).status_code, 403)
+
+        duplicate = self.client.post(
+            reverse("register"), {**form, "username": "foxrunner"}, content_type="application/json",
+        )
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertIn("username", duplicate.json())
+
+    def test_missing_request_has_distinct_reject_and_approve_errors(self) -> None:
+        admin = bearer_client(User.objects.create_superuser(username="reviewer"))
+        reject_url = reverse("reject-registration-request", args=[0])
+        approve_url = reverse("approve-registration-request", args=[0])
+        self.assertEqual(admin.post(reject_url).status_code, 409)
+        self.assertEqual(admin.post(approve_url).status_code, 404)
 
     def test_only_admin_can_manage_registration_requests(self):
         guest = User.objects.create_user(
@@ -445,18 +496,21 @@ class RegistrationTests(TestCase):
 
         list_url = reverse("registration-request-list")
         approve_url = reverse("approve-registration-request", args=[guest.pk])
-
-        for user, expected_status in [(None, 401), (guest, 403), (student, 403)]:
-            with self.subTest(user=user):
-                client = Client()
-                if user is not None:
-                    client.force_login(user)
-
-                self.assertEqual(client.get(list_url).status_code, expected_status)
-                self.assertEqual(client.post(approve_url).status_code, expected_status)
+        reject_url = reverse("reject-registration-request", args=[guest.pk])
 
         self.client.force_login(admin)
-        response = self.client.get(list_url)
+        for client, expected_status in (
+            (Client(), 401),
+            (self.client, 401),
+            (bearer_client(guest), 403),
+            (bearer_client(student), 403),
+        ):
+            with self.subTest(client=client):
+                self.assertEqual(client.get(list_url).status_code, expected_status)
+                self.assertEqual(client.post(approve_url).status_code, expected_status)
+                self.assertEqual(client.post(reject_url).status_code, expected_status)
+
+        response = bearer_client(admin).get(list_url)
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), [{
@@ -465,6 +519,7 @@ class RegistrationTests(TestCase):
             "first_name": "Иван",
             "last_name": "Петров",
             "avatar": public_avatar(guest),
+            "registration_status": "PENDING",
         }])
 
     def test_personal_avatar_does_not_grant_admin_access(self) -> None:
@@ -476,10 +531,8 @@ class RegistrationTests(TestCase):
         self.assertNotEqual(admin.avatar.frame, "moss")
 
         url = reverse("registration-request-list")
-        self.client.force_login(owner)
-        self.assertEqual(self.client.get(url).status_code, 403)
-        self.client.force_login(admin)
-        response = self.client.get(url)
+        self.assertEqual(bearer_client(owner).get(url).status_code, 403)
+        response = bearer_client(admin).get(url)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), [{
             "id": owner.pk,
@@ -487,6 +540,7 @@ class RegistrationTests(TestCase):
             "first_name": "",
             "last_name": "",
             "avatar": OWNER_AVATAR,
+            "registration_status": "PENDING",
         }])
 
     def test_registration_rejects_invalid_data(self):

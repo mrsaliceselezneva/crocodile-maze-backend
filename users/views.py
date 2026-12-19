@@ -6,7 +6,12 @@ from django.contrib.auth import logout as django_logout
 from django.db import transaction
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse
+from drf_spectacular.utils import (
+    OpenApiParameter,
+    OpenApiResponse,
+    PolymorphicProxySerializer,
+    extend_schema,
+)
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import (
     api_view,
@@ -19,6 +24,7 @@ from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.settings import api_settings
@@ -27,12 +33,15 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import Role, User
 from .permissions import IsMazeAdmin
+from .registration import decide_registration, registration_page, registration_rows
 from .serializers import (
     AccessTokenResponseSerializer,
     AvatarSettingsSerializer,
     CurrentUserSerializer,
     DetailErrorSerializer,
     LoginSerializer,
+    RegistrationListQuerySerializer,
+    RegistrationPageSerializer,
     RegistrationRequestSerializer,
     RegistrationSerializer,
 )
@@ -53,7 +62,10 @@ CSRF_ERROR = OpenApiResponse(
 
 @extend_schema(
     summary="Текущий пользователь",
-    description="Передай access-токен в заголовке Authorization: Bearer <access>.",
+    description=(
+        "Передай access-токен в заголовке Authorization: Bearer <access>. "
+        "Статус заявки гостя — PENDING или REJECTED, у ученика и администратора — null."
+    ),
     responses={
         200: CurrentUserSerializer,
         401: OpenApiResponse(
@@ -166,6 +178,7 @@ def login_view(request):
 
 @extend_schema(
     summary="Зарегистрировать гостя",
+    description="Создаёт гостя с открытой заявкой PENDING. Роль и статус назначает сервер.",
     request=RegistrationSerializer,
     parameters=[CSRF_HEADER],
     responses={
@@ -279,20 +292,52 @@ def logout_view(request):
     return response
 
 
+ADMIN_ERRORS = {
+    401: OpenApiResponse(DetailErrorSerializer, description="Нужен действующий Bearer-токен."),
+    403: OpenApiResponse(DetailErrorSerializer, description="Требуется роль ADMIN."),
+}
+
+
 @extend_schema(
-    summary="Заявки на подтверждение учеников",
-    description="Содержит внешность гостя. Настройки движения доступны только владельцу.",
+    operation_id="auth_registration_requests_list",
+    summary="Ученики, заявки и отказы",
+    description=(
+        "Без параметров возвращается массив всех гостей, включая отказы. "
+        "С параметрами возвращается страница выбранной вкладки, по умолчанию PENDING. "
+        "APPROVED соответствует роли STUDENT и registration_status=null. "
+        "Сортировка по возрастанию id. За последней страницей results пуст, счётчики актуальны. "
+        "Аватары не содержат личных настроек."
+    ),
+    parameters=[RegistrationListQuerySerializer],
     responses={
-        200: RegistrationRequestSerializer(many=True),
-        401: DetailErrorSerializer,
-        403: DetailErrorSerializer,
+        200: PolymorphicProxySerializer(
+            component_name="RegistrationListResponse",
+            serializers=[RegistrationPageSerializer, RegistrationRequestSerializer(many=True)],
+            resource_type_field_name=None,
+            many=False,
+        ),
+        400: OpenApiResponse(
+            response={
+                "type": "object",
+                "additionalProperties": {"type": "array", "items": {"type": "string"}},
+            },
+            description="Неизвестная вкладка, некорректный номер страницы или размер вне 1–100.",
+        ),
+        **ADMIN_ERRORS,
     },
 )
 @api_view(["GET"])
+@authentication_classes([JWTAuthentication])
 @permission_classes([IsMazeAdmin])
 def registration_request_list(request: Request) -> Response:
-    guests = User.objects.filter(role__code=Role.Code.GUEST).select_related("avatar").order_by("id")
-    return Response(RegistrationRequestSerializer(guests, many=True).data)
+    if not request.query_params:
+        guests = registration_rows().filter(role__code=Role.Code.GUEST)
+        return Response(RegistrationRequestSerializer(guests, many=True).data)
+
+    query = RegistrationListQuerySerializer(data=request.query_params.dict())
+    query.is_valid(raise_exception=True)
+    page = registration_page(**query.validated_data)
+    return Response(RegistrationPageSerializer(page).data)
 
 
 @extend_schema(
@@ -300,8 +345,7 @@ def registration_request_list(request: Request) -> Response:
     request=None,
     responses={
         204: OpenApiResponse(description="Пользователю назначена роль STUDENT."),
-        401: DetailErrorSerializer,
-        403: DetailErrorSerializer,
+        **ADMIN_ERRORS,
         404: OpenApiResponse(
             response=DetailErrorSerializer,
             description="Открытая заявка с таким ID не найдена.",
@@ -309,13 +353,31 @@ def registration_request_list(request: Request) -> Response:
     },
 )
 @api_view(["POST"])
+@authentication_classes([JWTAuthentication])
 @permission_classes([IsMazeAdmin])
-def approve_registration_request(request, user_id: int):
-    guest = Role.objects.get(code=Role.Code.GUEST)
-    student = Role.objects.get(code=Role.Code.STUDENT)
-
-    updated = User.objects.filter(pk=user_id, role=guest).update(role=student)
-    if updated == 0:
+def approve_registration_request(request: Request, user_id: int) -> Response:
+    if not decide_registration(user_id, approve=True):
         return Response({"detail": "Открытая заявка не найдена."}, status=404)
 
+    return Response(status=204)
+
+
+@extend_schema(
+    summary="Отказать в регистрации ученика",
+    description="Закрывает открытую заявку. Гость сохраняет аккаунт, хендл и возможность входа.",
+    request=None,
+    responses={
+        204: OpenApiResponse(description="Заявка переведена в REJECTED."),
+        409: OpenApiResponse(
+            DetailErrorSerializer, description="Заявка отсутствует или решение уже принято.",
+        ),
+        **ADMIN_ERRORS,
+    },
+)
+@api_view(["POST"])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsMazeAdmin])
+def reject_registration_request(request: Request, user_id: int) -> Response:
+    if not decide_registration(user_id, approve=False):
+        return Response({"detail": "Открытая заявка не найдена."}, status=409)
     return Response(status=204)

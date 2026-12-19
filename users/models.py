@@ -30,10 +30,21 @@ class MazeUserManager(UserManager):
 
 
 class User(AbstractUser):
+    class RegistrationStatus(models.TextChoices):
+        PENDING = "PENDING", "На рассмотрении"
+        REJECTED = "REJECTED", "Отказано"
+
     role = models.ForeignKey(
         Role,
         on_delete=models.PROTECT,
         related_name="assigned_users",
+    )
+    registration_status = models.CharField(
+        "Статус заявки",
+        max_length=8,
+        choices=RegistrationStatus.choices,
+        null=True,
+        editable=False,
     )
     objects: ClassVar[MazeUserManager] = MazeUserManager()
 
@@ -43,9 +54,28 @@ class User(AbstractUser):
                 Lower("username"),
                 name="users_username_lower_unique",
             ),
+            models.CheckConstraint(
+                condition=models.Q(registration_status__in=["PENDING", "REJECTED"])
+                | models.Q(registration_status__isnull=True),
+                name="users_valid_registration_status",
+            ),
         ]
 
     def save(self, *, using: str | None = None, **kwargs: Any) -> None:
+        # Учитываем и ручную смену роли в Django Admin. Сохранение last_login
+        # не должно затрагивать решение по заявке.
+        fields = kwargs.get("update_fields")
+        if fields is not None:
+            fields = kwargs["update_fields"] = frozenset(fields)
+        if (fields is None or fields & {"role", "role_id"}) and self.role_id is not None:
+            if self.role.code == Role.Code.GUEST:
+                if self.registration_status is None:
+                    self.registration_status = self.RegistrationStatus.PENDING
+            else:
+                self.registration_status = None
+            if fields is not None:
+                kwargs["update_fields"] = fields | {"registration_status"}
+
         if not self._state.adding:
             super().save(using=using, **kwargs)
             return
