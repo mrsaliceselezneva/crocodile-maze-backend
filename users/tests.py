@@ -12,18 +12,16 @@ from users.models import User, Role
 from users.serializers import RegistrationSerializer
 
 DEFAULT_SETTINGS = {"follow_cursor": True, "idle_animation": True}
-ADMIN_AVATAR = {
+OWNER_AVATAR = {
     "dice_type": "D20",
     "color": "moss",
-    "eyewear": "round_glasses",
-    "facial_hair": "none",
-    "headwear": "none",
-    "frame": "bronze",
+    "accessory": "wizard_beard",
+    "frame": "moss",
 }
 
 
 def public_avatar(user: User) -> dict[str, str]:
-    fields = ("dice_type", "color", "eyewear", "facial_hair", "headwear", "frame")
+    fields = ("dice_type", "color", "accessory", "frame")
     return {field: getattr(user.avatar, field) for field in fields}
 
 
@@ -41,7 +39,7 @@ class SuperuserTests(TestCase):
         self.assertEqual(user.role.code, Role.Code.ADMIN)
         self.assertTrue(user.is_superuser)
         self.assertTrue(user.is_staff)
-        self.assertEqual(public_avatar(user), ADMIN_AVATAR)
+        self.assertEqual(public_avatar(user), OWNER_AVATAR)
 
 
 class UserRoleTests(TestCase):
@@ -109,17 +107,23 @@ class AvatarSettingsTests(TestCase):
                 self.assertEqual(response.json(), expected)
                 profile = client.get(reverse("current-user")).json()
                 self.assertEqual(profile["avatar_settings"], expected)
-                self.assertEqual(profile["avatar"], ADMIN_AVATAR)
+                self.assertEqual(profile["avatar"], OWNER_AVATAR)
                 self.guest.avatar.refresh_from_db()
                 self.assertTrue(self.guest.avatar.follow_cursor)
                 self.assertTrue(self.guest.avatar.idle_animation)
 
     def test_invalid_patch_leaves_both_accounts_unchanged(self) -> None:
         self.client.force_login(self.guest)
+        guest_avatar = public_avatar(self.guest)
         invalid: tuple[object, ...] = (
             "", "null", [], {},
             {"follow_cursor": False, "user_id": self.admin.pk},
-            {"idle_animation": False, "frame": "gold"},
+            {"follow_cursor": False, "owner_id": self.guest.pk},
+            {"idle_animation": False, "is_owner": True},
+            {"follow_cursor": False, "avatar": OWNER_AVATAR},
+            {"idle_animation": False, "frame": "moss"},
+            {"idle_animation": False, "frame": "stars"},
+            {"follow_cursor": False, "accessory": "crown"},
             {"follow_cursor": False, "unknown": True},
             {"follow_cursor": "false"},
             {"follow_cursor": 0},
@@ -136,12 +140,14 @@ class AvatarSettingsTests(TestCase):
             user.avatar.refresh_from_db()
             self.assertTrue(user.avatar.follow_cursor)
             self.assertTrue(user.avatar.idle_animation)
+        self.assertEqual(public_avatar(self.guest), guest_avatar)
+        self.assertEqual(public_avatar(self.admin), OWNER_AVATAR)
 
 
 class LoginTests(TestCase):
     def test_login_returns_access_and_sets_refresh_cookie(self):
         password = "MazeTest42!"
-        User.objects.create_superuser(
+        owner = User.objects.create_superuser(
             username="test_admin",
             email="admin@example.com",
             password=password,
@@ -174,10 +180,13 @@ class LoginTests(TestCase):
         )
 
         self.assertEqual(profile.status_code, 200)
-        self.assertEqual(profile.json()["username"], "test_admin")
-        self.assertEqual(profile.json()["role"], "ADMIN")
-        self.assertEqual(profile.json()["avatar"], ADMIN_AVATAR)
-        self.assertEqual(profile.json()["avatar_settings"], DEFAULT_SETTINGS)
+        self.assertEqual(profile.json(), {
+            "id": owner.pk,
+            "username": "test_admin",
+            "role": "ADMIN",
+            "avatar": OWNER_AVATAR,
+            "avatar_settings": DEFAULT_SETTINGS,
+        })
 
         old_refresh = refresh.value
         csrf = client.cookies["csrftoken"].value
@@ -287,6 +296,37 @@ class UsernameTests(TestCase):
 
 
 class RegistrationTests(TestCase):
+    def test_server_chooses_avatar_once_and_keeps_it_across_logins(self) -> None:
+        supplied = {"dice_type": "D4", "color": "blue", "accessory": "crown", "frame": "ice"}
+        generated = {"dice_type": "D8", "color": "red", "accessory": "flower", "frame": "vine"}
+        credentials = {"username": "GuestRunner", "password": "Quartz47!"}
+        with patch("users.services.generate_appearance", return_value=generated) as generate:
+            registered = self.client.post(
+                reverse("register"),
+                {
+                    **credentials,
+                    "first_name": "Иван",
+                    "last_name": "Петров",
+                    "avatar": supplied,
+                    **supplied,
+                },
+                content_type="application/json",
+            )
+            self.assertEqual(registered.status_code, 201)
+            self.assertEqual(registered.json()["avatar"], generated)
+            for _ in range(2):
+                client = Client()
+                login = client.post(reverse("login"), credentials, content_type="application/json")
+                self.assertEqual(login.status_code, 200)
+                profile = client.get(
+                    reverse("current-user"),
+                    HTTP_AUTHORIZATION=f"Bearer {login.json()['access']}",
+                )
+                self.assertEqual(profile.status_code, 200)
+                self.assertEqual(profile.json()["avatar"], generated)
+            generate.assert_called_once_with()
+        self.assertEqual(public_avatar(User.objects.get(pk=registered.json()["id"])), generated)
+
     def test_registration_creates_guest_and_hashes_password(self):
         password = "Quartz47!"
         form = RegistrationSerializer(data={
@@ -322,18 +362,25 @@ class RegistrationTests(TestCase):
                 **credentials,
                 "first_name": "Иван",
                 "last_name": "Петров",
-                "avatar": ADMIN_AVATAR,
+                "role": "ADMIN",
+                "is_owner": True,
+                "avatar": OWNER_AVATAR,
+                **OWNER_AVATAR,
                 "avatar_settings": {"follow_cursor": False},
             },
             content_type="application/json",
             HTTP_X_CSRFTOKEN=csrf,
         )
         self.assertEqual(registered.status_code, 201)
-        self.assertEqual(registered.json()["role"], "GUEST")
         guest = User.objects.get(pk=registered.json()["id"])
-        self.assertEqual(registered.json()["avatar"], public_avatar(guest))
-        self.assertNotEqual(registered.json()["avatar"], ADMIN_AVATAR)
-        self.assertEqual(registered.json()["avatar_settings"], DEFAULT_SETTINGS)
+        self.assertEqual(registered.json(), {
+            "id": guest.pk,
+            "username": credentials["username"],
+            "role": "GUEST",
+            "avatar": public_avatar(guest),
+            "avatar_settings": DEFAULT_SETTINGS,
+        })
+        self.assertNotEqual(guest.avatar.frame, "moss")
 
         login = client.post(
             reverse("login"),
@@ -368,6 +415,7 @@ class RegistrationTests(TestCase):
         self.assertEqual(denied.status_code, 403)
 
         admin = User.objects.create_superuser(username="approval_admin")
+        self.assertEqual(public_avatar(admin), OWNER_AVATAR)
         admin_access = str(RefreshToken.for_user(admin).access_token)
         approved = Client().post(
             approve_url,
@@ -417,6 +465,28 @@ class RegistrationTests(TestCase):
             "first_name": "Иван",
             "last_name": "Петров",
             "avatar": public_avatar(guest),
+        }])
+
+    def test_personal_avatar_does_not_grant_admin_access(self) -> None:
+        role = Role.objects.get(code=Role.Code.ADMIN)
+        owner = User.objects.create_user(username="owner", role=role)
+        owner.role = Role.objects.get(code=Role.Code.GUEST)
+        owner.save(update_fields=["role"])
+        admin = User.objects.create_user(username="next_admin", role=role)
+        self.assertNotEqual(admin.avatar.frame, "moss")
+
+        url = reverse("registration-request-list")
+        self.client.force_login(owner)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(admin)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [{
+            "id": owner.pk,
+            "username": owner.username,
+            "first_name": "",
+            "last_name": "",
+            "avatar": OWNER_AVATAR,
         }])
 
     def test_registration_rejects_invalid_data(self):

@@ -1,4 +1,3 @@
-from collections.abc import Iterable
 from typing import Any, ClassVar
 
 from django.contrib.auth.models import AbstractUser, UserManager
@@ -46,26 +45,17 @@ class User(AbstractUser):
             ),
         ]
 
-    def save(
-        self,
-        *,
-        using: str | None = None,
-        update_fields: Iterable[str] | None = None,
-        **kwargs: Any,
-    ) -> None:
-        from .services import sync_user_avatar
+    def save(self, *, using: str | None = None, **kwargs: Any) -> None:
+        if not self._state.adding:
+            super().save(using=using, **kwargs)
+            return
 
-        if update_fields is not None:
-            update_fields = frozenset(update_fields)
-            if update_fields.isdisjoint({"role", "role_id"}):
-                super().save(using=using, update_fields=update_fields, **kwargs)
-                return
+        from .services import create_user_avatar
 
         using = using or router.db_for_write(User, instance=self)
-        creating = self._state.adding
         with transaction.atomic(using=using):
-            super().save(using=using, update_fields=update_fields, **kwargs)
-            sync_user_avatar(self, creating=creating, using=using)
+            super().save(using=using, **kwargs)
+            create_user_avatar(self, using=using)
 
 
 class UserAvatar(models.Model):
@@ -78,101 +68,34 @@ class UserAvatar(models.Model):
         D20 = "D20", "К20"
 
     class Color(models.TextChoices):
-        MOSS = "moss", "Мох"
-        EMERALD = "emerald", "Изумрудный"
-        TURQUOISE = "turquoise", "Бирюзовый"
+        MOSS = "moss", "Зелёный мох"
         BLUE = "blue", "Синий"
-        SKY_BLUE = "sky_blue", "Голубой"
         PURPLE = "purple", "Фиолетовый"
-        BURGUNDY = "burgundy", "Бордовый"
         RED = "red", "Красный"
-        ORANGE = "orange", "Оранжевый"
-        GOLD = "gold", "Золотой"
-        SAND = "sand", "Песочный"
-        SILVER = "silver", "Серебряный"
-        GRAPHITE = "graphite", "Графитовый"
-        PINK = "pink", "Розовый"
+        GOLD = "gold", "Золотистый"
+        SILVER = "silver", "Серебристый"
 
-    class Eyewear(models.TextChoices):
-        NONE = "none", "Обычные глаза"
+    class Accessory(models.TextChoices):
         ROUND_GLASSES = "round_glasses", "Круглые очки"
-        RECTANGULAR_GLASSES = "rectangular_glasses", "Прямоугольные очки"
-        SUNGLASSES = "sunglasses", "Солнцезащитные очки"
-        MONOCLE = "monocle", "Монокль"
-        EYE_PATCH = "eye_patch", "Повязка на глаз"
-        AVIATOR_GOGGLES = "aviator_goggles", "Очки авиатора"
-        STAR_EYES = "star_eyes", "Глаза-звёзды"
-        SLEEPY_EYES = "sleepy_eyes", "Сонные глаза"
-        SQUINTING_EYES = "squinting_eyes", "Прищуренные глаза"
-
-    class FacialHair(models.TextChoices):
-        NONE = "none", "Нет"
-        SMALL_MUSTACHE = "small_mustache", "Маленькие усы"
-        CURLED_MUSTACHE = "curled_mustache", "Закрученные усы"
-        THICK_MUSTACHE = "thick_mustache", "Густые усы"
-        SHORT_BEARD = "short_beard", "Короткая борода"
-        WIZARD_BEARD = "wizard_beard", "Борода волшебника"
-        FORKED_BEARD = "forked_beard", "Раздвоенная борода"
-        GOATEE = "goatee", "Эспаньолка"
-        SIDEBURNS = "sideburns", "Бакенбарды"
-
-    class Headwear(models.TextChoices):
-        NONE = "none", "Нет"
-        TOP_HAT = "top_hat", "Цилиндр"
-        BOWLER = "bowler", "Котелок"
-        COWBOY_HAT = "cowboy_hat", "Ковбойская шляпа"
+        EYE_PATCH = "eye_patch", "Пиратская повязка"
+        WIZARD_BEARD = "wizard_beard", "Седая борода волшебника"
         WIZARD_HAT = "wizard_hat", "Шляпа волшебника"
-        WITCH_HAT = "witch_hat", "Ведьминская шляпа"
-        TRICORN = "tricorn", "Треуголка"
-        JESTER_HAT = "jester_hat", "Шутовской колпак"
-        SANTA_HAT = "santa_hat", "Колпак Санты"
-        POM_POM_HAT = "pom_pom_hat", "Шапка с помпоном"
-        USHANKA = "ushanka", "Ушанка"
-        BERET = "beret", "Берет"
-        KNIGHT_HELMET = "knight_helmet", "Рыцарский шлем"
-        VIKING_HELMET = "viking_helmet", "Шлем викинга"
         CROWN = "crown", "Корона"
-        LAUREL_WREATH = "laurel_wreath", "Лавровый венок"
-        GRADUATION_CAP = "graduation_cap", "Академическая шапочка"
         FLOWER = "flower", "Цветок"
-        SPROUT = "sprout", "Росток"
-        MUSHROOM = "mushroom", "Гриб"
-        CAT_EARS = "cat_ears", "Кошачьи уши"
-        BUNNY_EARS = "bunny_ears", "Заячьи уши"
 
     class Frame(models.TextChoices):
-        FIRE = "fire", "Огонь"
-        ICE = "ice", "Лёд"
-        SNOW = "snow", "Снег"
-        LIGHTNING = "lightning", "Молнии"
-        LAVA = "lava", "Лава"
-        CLOUDS = "clouds", "Облака"
-        STARS = "stars", "Звёзды"
-        BUBBLES = "bubbles", "Пузыри"
-        LEAVES = "leaves", "Листья"
-        MOSS = "moss", "Мох"
-        FLOWERS = "flowers", "Цветы"
-        WOOD = "wood", "Дерево"
-        VINE = "vine", "Лоза"
-        MUSHROOMS = "mushrooms", "Грибы"
-        STONE = "stone", "Камень"
-        CRYSTALS = "crystals", "Кристаллы"
-        AMBER = "amber", "Янтарь"
-        IRON = "iron", "Железо"
-        BRONZE = "bronze", "Бронза"
         GOLD = "gold", "Золото"
-        SILVER = "silver", "Серебро"
-        RUNES = "runes", "Руны"
-        CHAINS = "chains", "Цепи"
-        ROPE = "rope", "Канат"
-        GEARS = "gears", "Шестерёнки"
+        ICE = "ice", "Лёд"
+        FIRE = "fire", "Огонь"
+        VINE = "vine", "Лоза"
+        STONE = "stone", "Камень"
+        STARS = "stars", "Звёзды"
+        MOSS = "moss", "Сплошной мох"
 
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="avatar")
     dice_type = models.CharField("Кубик", max_length=3, choices=DiceType.choices)
     color = models.CharField("Цвет", max_length=16, choices=Color.choices)
-    eyewear = models.CharField("Глаза и очки", max_length=24, choices=Eyewear.choices)
-    facial_hair = models.CharField("Усы и борода", max_length=16, choices=FacialHair.choices)
-    headwear = models.CharField("Головной убор", max_length=16, choices=Headwear.choices)
+    accessory = models.CharField("Аксессуар", max_length=16, choices=Accessory.choices)
     frame = models.CharField("Рамка", max_length=16, choices=Frame.choices)
     follow_cursor = models.BooleanField("Следить за мышкой", default=True)
     idle_animation = models.BooleanField("Двигаться самостоятельно", default=True)
@@ -180,6 +103,33 @@ class UserAvatar(models.Model):
     class Meta:
         verbose_name = "Аватар"
         verbose_name_plural = "Аватары"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["frame"],
+                condition=models.Q(frame="moss"),
+                name="users_single_moss_frame",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"{self.get_dice_type_display()} · {self.get_color_display()}"
+
+
+class PersonalAvatarBinding(models.Model):
+    """Нет строки — первый ADMIN ещё не создан. Удаление владельца не освобождает место."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    owner = models.OneToOneField(User, null=True, on_delete=models.SET_NULL, related_name="+")
+    pending = models.BooleanField(default=False)
+    # Временный список при обновлении базы. Новые совпадения со старым набором
+    # не должны приводить к повторной генерации при подтверждении владельца.
+    legacy_avatars = models.ManyToManyField(UserAvatar, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(id=1), name="users_single_avatar_binding"),
+            models.CheckConstraint(
+                condition=models.Q(pending=False) | models.Q(owner__isnull=True),
+                name="users_pending_avatar_has_no_owner",
+            ),
+        ]

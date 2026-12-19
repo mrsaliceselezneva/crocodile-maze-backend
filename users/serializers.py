@@ -9,9 +9,11 @@ from .models import Role, User, UserAvatar
 
 
 class AvatarSerializer(serializers.ModelSerializer):
+    """Внешность назначает сервер. Рамка moss доступна только владельцу личного аватара."""
+
     class Meta:
         model = UserAvatar
-        fields = ("dice_type", "color", "eyewear", "facial_hair", "headwear", "frame")
+        fields = ("dice_type", "color", "accessory", "frame")
         read_only_fields = fields
 
 

@@ -1,67 +1,67 @@
 import random
 
-from django.db import transaction
+from django.db import DEFAULT_DB_ALIAS, transaction
 
-from .models import Role, User, UserAvatar
+from .models import PersonalAvatarBinding, Role, User, UserAvatar
 
-ADMIN_APPEARANCE: dict[str, str] = {
+PERSONAL_APPEARANCE: dict[str, str] = {
     "dice_type": UserAvatar.DiceType.D20,
     "color": UserAvatar.Color.MOSS,
-    "eyewear": UserAvatar.Eyewear.ROUND_GLASSES,
-    "facial_hair": UserAvatar.FacialHair.NONE,
-    "headwear": UserAvatar.Headwear.NONE,
-    "frame": UserAvatar.Frame.BRONZE,
+    "accessory": UserAvatar.Accessory.WIZARD_BEARD,
+    "frame": UserAvatar.Frame.MOSS,
 }
-
-EMPTY_DETAIL = "none"
-DETAIL_GROUPS: dict[str, list[str]] = {
-    name: [code for code in group.values if code != EMPTY_DETAIL]
-    for name, group in (
-        ("eyewear", UserAvatar.Eyewear),
-        ("facial_hair", UserAvatar.FacialHair),
-        ("headwear", UserAvatar.Headwear),
-    )
-}
+RANDOM_FRAMES = tuple(frame for frame in UserAvatar.Frame.values if frame != UserAvatar.Frame.MOSS)
 
 
-def generate_appearance(role_code: str) -> dict[str, str]:
-    if role_code == Role.Code.ADMIN:
-        return ADMIN_APPEARANCE.copy()
-
-    appearance = {
+def generate_appearance() -> dict[str, str]:
+    return {
         "dice_type": random.choice(UserAvatar.DiceType.values),
         "color": random.choice(UserAvatar.Color.values),
-        "frame": random.choice(UserAvatar.Frame.values),
-        **dict.fromkeys(DETAIL_GROUPS, EMPTY_DETAIL),
+        "accessory": random.choice(UserAvatar.Accessory.values),
+        "frame": random.choice(RANDOM_FRAMES),
     }
-    for name in random.sample(list(DETAIL_GROUPS), k=random.randint(1, 2)):
-        appearance[name] = random.choice(DETAIL_GROUPS[name])
 
-    # При совпадении меняем только очки, сохраняя равные шансы всех шести кубиков.
-    if appearance == ADMIN_APPEARANCE:
-        appearance["eyewear"] = random.choice(
-            [code for code in DETAIL_GROUPS["eyewear"] if code != UserAvatar.Eyewear.ROUND_GLASSES]
+
+def create_user_avatar(user: User, *, using: str) -> None:
+    """Вызывается при создании пользователя внутри транзакции User.save()."""
+    is_owner = False
+    if user.role.code == Role.Code.ADMIN:
+        # Уникальный PK сериализует конкурирующие INSERT. Только создатель
+        # строки получает мох, даже если у существующей привязки owner_id пуст.
+        _, is_owner = PersonalAvatarBinding.objects.using(using).get_or_create(
+            pk=1,
+            defaults={"owner": user},
         )
-    return appearance
+    appearance = PERSONAL_APPEARANCE if is_owner else generate_appearance()
+    UserAvatar.objects.using(using).create(user=user, **appearance)
 
 
-def sync_user_avatar(user: User, *, creating: bool, using: str) -> None:
-    role_code = user.role.code
-    if creating:
-        UserAvatar.objects.using(using).create(user=user, **generate_appearance(role_code))
-        return
+def bind_personal_avatar(owner_id: int, *, using: str = DEFAULT_DB_ALIAS) -> bool:
+    """Подтвердить владельца старой базы один раз, не полагаясь на текущие роли."""
+    with transaction.atomic(using=using):
+        bindings = PersonalAvatarBinding.objects.using(using).select_for_update()
+        binding = bindings.filter(pk=1).first()
+        if binding is None:
+            raise ValueError("В новой базе личный аватар получит первый созданный ADMIN.")
+        if not binding.pending:
+            if binding.owner_id == owner_id:
+                return False
+            if binding.owner_id is None:
+                raise ValueError("Владелец удалён. Личный аватар зарезервирован навсегда.")
+            raise ValueError(f"Личный аватар уже привязан к пользователю ID {binding.owner_id}.")
 
-    # При смене роли в админке обновляем внешность только при переходе в ADMIN или из него.
-    avatar = user.avatar
-    has_admin_appearance = all(
-        getattr(avatar, field) == value for field, value in ADMIN_APPEARANCE.items()
-    )
-    if has_admin_appearance == (role_code == Role.Code.ADMIN):
-        return
-    appearance = generate_appearance(role_code)
-    for field, value in appearance.items():
-        setattr(avatar, field, value)
-    avatar.save(using=using, update_fields=appearance.keys())
+        avatars = UserAvatar.objects.using(using)
+        if not avatars.filter(user_id=owner_id).update(**PERSONAL_APPEARANCE):
+            raise ValueError(f"Не найден пользователь с аватаром для ID {owner_id}.")
+
+        legacy = binding.legacy_avatars.using(using).exclude(user_id=owner_id)
+        for avatar_id in legacy.values_list("pk", flat=True):
+            avatars.filter(pk=avatar_id).update(**generate_appearance())
+        binding.legacy_avatars.clear()
+        binding.owner_id = owner_id
+        binding.pending = False
+        binding.save(using=using, update_fields=["owner", "pending"])
+        return True
 
 
 @transaction.atomic

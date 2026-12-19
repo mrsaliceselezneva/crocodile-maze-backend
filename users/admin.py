@@ -12,9 +12,7 @@ class UserAvatarInline(admin.StackedInline):
     readonly_fields = (
         "dice_type",
         "color",
-        "eyewear",
-        "facial_hair",
-        "headwear",
+        "accessory",
         "frame",
         "follow_cursor",
         "idle_animation",
