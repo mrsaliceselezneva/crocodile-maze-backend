@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .views import (
+    accept_registration_request,
     approve_registration_request,
     avatar_settings,
     csrf_cookie_view,
@@ -31,5 +32,10 @@ urlpatterns = [
         "registration-requests/<int:user_id>/reject/",
         reject_registration_request,
         name="reject-registration-request",
+    ),
+    path(
+        "registration-requests/<int:user_id>/accept/",
+        accept_registration_request,
+        name="accept-registration-request",
     ),
 ]

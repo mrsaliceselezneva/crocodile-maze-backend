@@ -342,6 +342,7 @@ def registration_request_list(request: Request) -> Response:
 
 @extend_schema(
     summary="Подтвердить заявку ученика",
+    description="Подтверждает только открытую заявку PENDING. Для принятия после отказа есть accept.",
     request=None,
     responses={
         204: OpenApiResponse(description="Пользователю назначена роль STUDENT."),
@@ -356,7 +357,7 @@ def registration_request_list(request: Request) -> Response:
 @authentication_classes([JWTAuthentication])
 @permission_classes([IsMazeAdmin])
 def approve_registration_request(request: Request, user_id: int) -> Response:
-    if not decide_registration(user_id, approve=True):
+    if not decide_registration(user_id, action="approve"):
         return Response({"detail": "Открытая заявка не найдена."}, status=404)
 
     return Response(status=204)
@@ -378,6 +379,28 @@ def approve_registration_request(request: Request, user_id: int) -> Response:
 @authentication_classes([JWTAuthentication])
 @permission_classes([IsMazeAdmin])
 def reject_registration_request(request: Request, user_id: int) -> Response:
-    if not decide_registration(user_id, approve=False):
+    if not decide_registration(user_id, action="reject"):
         return Response({"detail": "Открытая заявка не найдена."}, status=409)
+    return Response(status=204)
+
+
+@extend_schema(
+    summary="Принять ученика после отказа",
+    description=(
+        "Гость со статусом REJECTED становится учеником STUDENT. "
+        "Статус заявки становится null, число ожидающих заявок не меняется."
+    ),
+    request=None,
+    responses={
+        204: OpenApiResponse(description="Ученик принят. Тело ответа пустое."),
+        409: OpenApiResponse(DetailErrorSerializer, description="Заявка с отказом не найдена."),
+        **ADMIN_ERRORS,
+    },
+)
+@api_view(["POST"])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsMazeAdmin])
+def accept_registration_request(request: Request, user_id: int) -> Response:
+    if not decide_registration(user_id, action="accept"):
+        return Response({"detail": "Заявка с отказом не найдена."}, status=409)
     return Response(status=204)

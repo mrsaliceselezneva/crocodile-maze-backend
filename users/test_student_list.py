@@ -145,6 +145,43 @@ class StudentListTests(TestCase):
                 self.assertEqual([row["id"] for row in page["results"]], [u.pk for u in expected])
                 self.assertEqual({row["registration_status"] for row in page["results"]}, {stored})
 
+    def test_accept_after_rejection_moves_guest_without_changing_pending_count(self) -> None:
+        guest = bearer_client(self.rejected)
+        profile = reverse("current-user")
+        before = guest.get(profile).json()
+        self.assertEqual(before["registration_status"], "REJECTED")
+        url = reverse("accept-registration-request", args=[self.rejected.pk])
+        response = self.client.post(url)
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response.content, b"")
+        self.assertEqual(self.client.post(url).status_code, 409)
+        self.assertEqual(
+            guest.get(profile).json(), {**before, "role": "STUDENT", "registration_status": None}
+        )
+        self.assertEqual(self.page("REJECTED"), {"count": 0, "pending_count": 11, "results": []})
+        approved = self.page("APPROVED", search="@rejected_fox")
+        self.assertEqual((approved["count"], approved["pending_count"]), (1, 11))
+        row = approved["results"][0]
+        self.assertEqual(row["id"], self.rejected.pk)
+        self.assertEqual(row["avatar"], before["avatar"])
+        self.assertIsNone(row["registration_status"])
+
+    def test_accept_requires_admin_bearer_and_a_rejected_guest(self) -> None:
+        url = reverse("accept-registration-request", args=[self.rejected.pk])
+        self.assertEqual(Client().post(url).status_code, 401)
+        session = Client()
+        session.force_login(self.admin)
+        self.assertEqual(session.post(url).status_code, 401)
+        for user in (self.pending[0], self.rejected, self.student):
+            with self.subTest(actor=user.username):
+                self.assertEqual(bearer_client(user).post(url).status_code, 403)
+        for pk in (0, self.pending[0].pk, self.student.pk, self.admin.pk):
+            with self.subTest(target=pk):
+                invalid = reverse("accept-registration-request", args=[pk])
+                self.assertEqual(self.client.post(invalid).status_code, 409)
+        self.assertEqual(self.page("REJECTED")["count"], 1)
+        self.assertEqual(self.page()["pending_count"], 11)
+
     def test_pagination_limits_and_invalid_parameters(self) -> None:
         self.assertEqual(self.page(page_size=1, page=3)["results"][0]["id"], self.pending[2].pk)
         self.assertEqual(len(self.page(page_size=100)["results"]), 11)

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import Literal
 
 from django.db.models import Q, QuerySet, Value
 from django.db.models.functions import Concat
@@ -45,16 +46,15 @@ def registration_page(*, status: str, search: str, page: int, page_size: int) ->
     return RegistrationPage(count=count, pending_count=pending_count, results=results)
 
 
-def decide_registration(user_id: int, *, approve: bool) -> bool:
-    # Условие и решение входят в один UPDATE. Конкурирующий запрос после
-    # ожидания блокировки увидит, что заявка уже закрыта.
-    guest = Role.objects.get(code=Role.Code.GUEST)
-    pending = User.objects.filter(
-        pk=user_id,
-        role=guest,
-        registration_status=User.RegistrationStatus.PENDING,
+def decide_registration(user_id: int, *, action: Literal["approve", "reject", "accept"]) -> bool:
+    # Только явное решение из «Отказов» может отменить отказ. Проверяем
+    # исходный статус в том же UPDATE, чтобы запоздавший запрос его не перезаписал.
+    expected = (
+        User.RegistrationStatus.REJECTED if action == "accept" else User.RegistrationStatus.PENDING
     )
-    if approve:
-        student = Role.objects.get(code=Role.Code.STUDENT)
-        return bool(pending.update(role=student, registration_status=None))
-    return bool(pending.update(registration_status=User.RegistrationStatus.REJECTED))
+    guest = Role.objects.get(code=Role.Code.GUEST)
+    applicant = User.objects.filter(pk=user_id, role=guest, registration_status=expected)
+    if action == "reject":
+        return bool(applicant.update(registration_status=User.RegistrationStatus.REJECTED))
+    student = Role.objects.get(code=Role.Code.STUDENT)
+    return bool(applicant.update(role=student, registration_status=None))
