@@ -1,0 +1,92 @@
+from typing import Any
+
+from django.contrib.auth.validators import UnicodeUsernameValidator
+from rest_framework import serializers
+
+from core.management_api import (
+    AdminPageSerializer,
+    ListQuerySerializer,
+    StrictSerializer,
+    ordering_field,
+)
+
+from .models import Role, User
+from .serializers import (
+    RegistrationRequestSerializer,
+    RegistrationSerializer,
+    UserProfileFieldsSerializer,
+    handle_username_conflict,
+    validate_user_password,
+)
+
+
+class UserListQuerySerializer(ListQuerySerializer):
+    role = serializers.ChoiceField(choices=Role.Code.choices, required=False)
+    ordering = ordering_field(
+        "id",
+        "username",
+        "first_name",
+        "last_name",
+        "role",
+        "is_active",
+        "date_joined",
+        "last_login",
+    )
+    search = serializers.CharField(
+        default="",
+        allow_blank=True,
+        max_length=301,
+        help_text="Часть имени, фамилии, полного имени или хендла, в том числе с @.",
+    )
+
+
+class UserRowSerializer(RegistrationRequestSerializer):
+    role = serializers.ChoiceField(source="role.code", choices=Role.Code.choices, read_only=True)
+
+    class Meta:
+        model = User
+        fields = (*RegistrationRequestSerializer.Meta.fields, "role", "is_active")
+        read_only_fields = fields
+
+
+class UserDetailSerializer(UserRowSerializer):
+    class Meta:
+        model = User
+        fields = (*UserRowSerializer.Meta.fields, "date_joined", "last_login")
+        read_only_fields = fields
+
+
+class UserPageSerializer(AdminPageSerializer):
+    results = UserRowSerializer(many=True)
+
+
+class AdminProfileSerializer(StrictSerializer):
+    def validate_username(self, value: str) -> str:
+        value = User.normalize_username(value)
+        UnicodeUsernameValidator()(value)
+        if len(value) > 150:
+            raise serializers.ValidationError("Максимальная длина хендла — 150 символов.")
+        return value
+
+
+class StudentCreateSerializer(RegistrationSerializer, AdminProfileSerializer):
+    role_code = Role.Code.STUDENT
+
+
+class ProfileEditSerializer(UserProfileFieldsSerializer, AdminProfileSerializer):
+    def update(self, instance: User, validated_data: dict[str, Any]) -> User:
+        with handle_username_conflict():
+            for field, value in validated_data.items():
+                setattr(instance, field, value)
+            instance.save(update_fields=validated_data.keys())
+        return instance
+
+
+class SetPasswordSerializer(StrictSerializer):
+    password = serializers.CharField(
+        write_only=True, trim_whitespace=False, style={"input_type": "password"}
+    )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        validate_user_password(attrs["password"], self.context["user"])
+        return attrs

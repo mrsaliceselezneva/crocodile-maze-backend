@@ -18,15 +18,7 @@ def registration_rows() -> QuerySet[User]:
     return User.objects.select_related("avatar").order_by("id")
 
 
-def registration_page(*, status: str, search: str, page: int, page_size: int) -> RegistrationPage:
-    users = registration_rows()
-    guests = users.filter(role__code=Role.Code.GUEST)
-    pending = guests.filter(registration_status=User.RegistrationStatus.PENDING)
-    if status == "APPROVED":
-        rows = users.filter(role__code=Role.Code.STUDENT)
-    else:
-        rows = guests.filter(registration_status=status)
-
+def search_users(rows: QuerySet[User], search: str) -> QuerySet[User]:
     if search:
         rows = rows.alias(
             full_name=Concat("first_name", Value(" "), "last_name"),
@@ -36,7 +28,19 @@ def registration_page(*, status: str, search: str, page: int, page_size: int) ->
             | Q(full_name__icontains=search)
             | Q(surname_first__icontains=search)
         )
+    return rows
 
+
+def registration_page(*, status: str, search: str, page: int, page_size: int) -> RegistrationPage:
+    users = registration_rows()
+    guests = users.filter(role__code=Role.Code.GUEST)
+    pending = guests.filter(registration_status=User.RegistrationStatus.PENDING)
+    if status == "APPROVED":
+        rows = users.filter(role__code=Role.Code.STUDENT)
+    else:
+        rows = guests.filter(registration_status=status)
+
+    rows = search_users(rows, search)
     count = rows.count()
     pending_count = (
         count if status == User.RegistrationStatus.PENDING and not search else pending.count()

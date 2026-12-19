@@ -80,3 +80,18 @@ def update_avatar_settings(
     avatars = UserAvatar.objects.filter(user=user)
     avatars.update(**changes)
     return avatars.get()
+
+
+def change_account_activity(user: User, *, active: bool) -> None:
+    if user.is_active == active:
+        return
+    user.is_active = active
+    if not active:
+        user.session_version += 1
+    user.save(update_fields=["is_active", "session_version"])
+
+
+def reset_user_password(user: User, password: str) -> None:
+    user.set_password(password)
+    user.session_version += 1
+    user.save(update_fields=["password", "session_version"])

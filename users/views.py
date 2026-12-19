@@ -3,6 +3,7 @@ from typing import cast
 from django.conf import settings
 from django.contrib.auth import authenticate
 from django.contrib.auth import logout as django_logout
+from django.contrib.auth.models import update_last_login
 from django.db import transaction
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from drf_spectacular.types import OpenApiTypes
@@ -24,13 +25,13 @@ from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from .authentication import SessionJWTAuthentication, check_session_version
 from .models import Role, User
 from .permissions import IsMazeAdmin
 from .registration import decide_registration, registration_page, registration_rows
@@ -173,6 +174,8 @@ def login_view(request):
         )
 
     refresh = RefreshToken.for_user(user)
+    refresh["session_version"] = user.session_version
+    update_last_login(sender=User, user=user)
     return token_response(access=str(refresh.access_token), refresh=str(refresh))
 
 
@@ -237,9 +240,14 @@ def refresh_view(request):
         token = RefreshToken(raw_refresh)
 
         with transaction.atomic():
-            OutstandingToken.objects.select_for_update().get(
-                jti=token[api_settings.JTI_CLAIM]
+            outstanding = (
+                OutstandingToken.objects.select_related("user")
+                .select_for_update(of=("self",))
+                .get(jti=token[api_settings.JTI_CLAIM])
             )
+            if outstanding.user is None:
+                raise AuthenticationFailed()
+            check_session_version(outstanding.user, token)
             serializer = TokenRefreshSerializer(data={"refresh": raw_refresh})
             serializer.is_valid(raise_exception=True)
 
@@ -327,7 +335,7 @@ ADMIN_ERRORS = {
     },
 )
 @api_view(["GET"])
-@authentication_classes([JWTAuthentication])
+@authentication_classes([SessionJWTAuthentication])
 @permission_classes([IsMazeAdmin])
 def registration_request_list(request: Request) -> Response:
     if not request.query_params:
@@ -354,7 +362,7 @@ def registration_request_list(request: Request) -> Response:
     },
 )
 @api_view(["POST"])
-@authentication_classes([JWTAuthentication])
+@authentication_classes([SessionJWTAuthentication])
 @permission_classes([IsMazeAdmin])
 def approve_registration_request(request: Request, user_id: int) -> Response:
     if not decide_registration(user_id, action="approve"):
@@ -376,7 +384,7 @@ def approve_registration_request(request: Request, user_id: int) -> Response:
     },
 )
 @api_view(["POST"])
-@authentication_classes([JWTAuthentication])
+@authentication_classes([SessionJWTAuthentication])
 @permission_classes([IsMazeAdmin])
 def reject_registration_request(request: Request, user_id: int) -> Response:
     if not decide_registration(user_id, action="reject"):
@@ -398,7 +406,7 @@ def reject_registration_request(request: Request, user_id: int) -> Response:
     },
 )
 @api_view(["POST"])
-@authentication_classes([JWTAuthentication])
+@authentication_classes([SessionJWTAuthentication])
 @permission_classes([IsMazeAdmin])
 def accept_registration_request(request: Request, user_id: int) -> Response:
     if not decide_registration(user_id, action="accept"):

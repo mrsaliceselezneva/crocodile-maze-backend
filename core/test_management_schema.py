@@ -1,0 +1,33 @@
+from django.test import SimpleTestCase
+from drf_spectacular.generators import SchemaGenerator
+
+
+class AdminSchemaTests(SimpleTestCase):
+    def test_management_contract_requires_jwt_and_separates_passwords_from_responses(self) -> None:
+        schema = SchemaGenerator().get_schema(public=True)
+        assert schema is not None
+        paths = schema["paths"]
+        for path, methods in paths.items():
+            if path.startswith("/api/admin/"):
+                for verb, operation in methods.items():
+                    with self.subTest(path=path, verb=verb):
+                        self.assertEqual(operation["security"], [{"jwtAuth": []}])
+                        self.assertTrue({"401", "403"} <= operation["responses"].keys())
+        self.assertNotIn("delete", paths["/api/admin/users/{id}/"])
+        for resource, page in (("users", "UserPage"), ("items", "ItemPage")):
+            listing = paths[f"/api/admin/{resource}/"]["get"]
+            params = {param["name"] for param in listing["parameters"]}
+            self.assertTrue({"page", "page_size", "search", "ordering", "is_active"} <= params)
+            content = listing["responses"]["200"]["content"]
+            self.assertEqual(
+                content["application/json"]["schema"]["$ref"], f"#/components/schemas/{page}"
+            )
+
+        models = schema["components"]["schemas"]
+        for model in ("UserRow", "UserDetail"):
+            self.assertNotIn("password", models[model]["properties"])
+        for model in ("StudentCreate", "SetPassword"):
+            self.assertTrue(models[model]["properties"]["password"]["writeOnly"])
+        upload = paths["/api/admin/items/{id}/image/"]["put"]["requestBody"]
+        self.assertIn("multipart/form-data", upload["content"])
+        self.assertEqual(models["ImageUpload"]["properties"]["image"]["format"], "binary")

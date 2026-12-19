@@ -1,0 +1,334 @@
+from io import BytesIO
+from tempfile import TemporaryDirectory
+from typing import Any
+from urllib.parse import urlsplit
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
+from django.http import StreamingHttpResponse
+from django.test import Client, TestCase, override_settings
+from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+from django.test.utils import CaptureQueriesContext
+from PIL import Image
+
+from users.models import Role, User
+from users.testing import bearer_client
+
+from .models import ItemTemplate
+
+
+ITEMS = "/api/admin/items/"
+JSON = "application/json"
+SWORD = {
+    "name": "Клинок",
+    "description": "Увеличивает урон от холода",
+    "category": "WEAPON",
+    "rarity": "RARE",
+    "max_stack": 1,
+    "is_usable": False,
+    "is_equippable": True,
+    "equipment_slot": "main_hand",
+    "effects": [{"code": "damage", "value": 2.5}, {"code": "speed", "value": -1}],
+    "is_active": True,
+}
+
+
+def png(width: int = 18, height: int = 14) -> bytes:
+    data = BytesIO()
+    Image.new("RGB", (width, height), "green").save(data, "PNG")
+    return data.getvalue()
+
+
+class ItemCatalogTests(TestCase):
+    admin: User
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.admin = User.objects.create_user(
+            username="catalog_admin", role=Role.objects.get(code="ADMIN")
+        )
+
+    def setUp(self) -> None:
+        self.client = bearer_client(self.admin)
+        media = self.enterContext(TemporaryDirectory())
+        self.enterContext(override_settings(MEDIA_ROOT=media))
+
+    def create(self, **changes: Any) -> str:
+        response = self.client.post(ITEMS, {**SWORD, **changes}, content_type=JSON)
+        self.assertEqual(response.status_code, 201, response.content)
+        pk = response.json()["id"]
+        self.assertIsInstance(pk, int)
+        return f"{ITEMS}{pk}/"
+
+    def page(self, **params: str | int) -> dict[str, Any]:
+        response = self.client.get(ITEMS, params)
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()
+
+    def upload(self, image_url: str, *contents: bytes) -> int:
+        files = [
+            SimpleUploadedFile("item.png", data, content_type="image/png") for data in contents
+        ]
+        body = encode_multipart(BOUNDARY, {"image": files})
+        return self.client.put(image_url, body, content_type=MULTIPART_CONTENT).status_code
+
+    def test_only_admin_with_bearer_token_can_access_any_action(self) -> None:
+        url = self.create()
+        session = Client()
+        session.force_login(self.admin)
+        clients = [(Client(), 401), (session, 401)]
+        for role in ("GUEST", "STUDENT"):
+            user = User.objects.create_user(
+                username=role, role=Role.objects.get(code=role), is_staff=True
+            )
+            clients.append((bearer_client(user), 403))
+        for path, methods in (
+            (ITEMS, ("GET", "POST")),
+            (url, ("GET", "PUT", "PATCH", "DELETE")),
+            (url + "archive/", ("POST",)),
+            (url + "restore/", ("POST",)),
+            (url + "image/", ("GET", "PUT", "DELETE")),
+        ):
+            for method in methods:
+                for client, expected in clients:
+                    with self.subTest(path=path, method=method, expected=expected):
+                        self.assertEqual(client.generic(method, path).status_code, expected)
+
+    def test_create_patch_and_replace_preserve_the_item_identity(self) -> None:
+        url = self.create()
+        item = self.client.get(url).json()
+        self.assertEqual({key: item[key] for key in SWORD}, SWORD)
+        self.assertIsNone(item["image"])
+        self.assertFalse(item["is_archived"])
+        self.assertTrue(item["created_at"] and item["updated_at"])
+        patch = self.client.patch(url, {"name": "Меч"}, content_type=JSON)
+        self.assertEqual(patch.status_code, 200)
+        self.assertEqual(patch.json()["name"], "Меч")
+        self.assertEqual(self.client.get(url).json()["effects"], SWORD["effects"])
+        cleared = self.client.patch(url, {"effects": []}, content_type=JSON)
+        self.assertEqual(cleared.status_code, 200)
+        self.assertEqual(self.client.get(url).json()["effects"], [])
+        replacement = {**SWORD, "name": "Лук", "effects": [{"code": "range", "value": 3}]}
+        self.assertEqual(self.client.put(url, replacement, content_type=JSON).status_code, 200)
+        saved = self.client.get(url).json()
+        self.assertEqual(saved["id"], item["id"])
+        self.assertEqual({key: saved[key] for key in replacement}, replacement)
+        self.assertEqual(ItemTemplate.objects.count(), 1)
+
+    def test_minimal_template_uses_defaults_and_accepts_new_effect_codes(self) -> None:
+        body = {"name": "Ключ", "category": "KEY"}
+        response = self.client.post(ITEMS, body, content_type=JSON)
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertEqual((data["rarity"], data["max_stack"], data["effects"]), ("COMMON", 1, []))
+        self.assertFalse(data["is_equippable"] or data["is_usable"] or data["equipment_slot"])
+        url = f"{ITEMS}{data['id']}/"
+        effects = [{"code": "unlock_gate_1", "value": 1}]
+        changed = self.client.patch(url, {"effects": effects}, content_type=JSON)
+        self.assertEqual(changed.json()["effects"], effects)
+        self.assertEqual(self.client.patch(url, {}, content_type=JSON).status_code, 400)
+
+    def test_validation_checks_stack_and_slot_including_partial_edits(self) -> None:
+        for bad in (
+            {"name": "  "},
+            {"category": "UNKNOWN"},
+            {"rarity": "UNKNOWN"},
+            {"max_stack": 0},
+            {"max_stack": True},
+            {"max_stack": "2"},
+            {"name": 123},
+            {"is_active": "false"},
+            {"is_archived": True},
+            {"unknown": "extra"},
+            {"equipment_slot": ""},
+            {"equipment_slot": "two words"},
+        ):
+            with self.subTest(bad=bad):
+                result = self.client.post(ITEMS, {**SWORD, **bad}, content_type=JSON)
+                self.assertEqual(result.status_code, 400)
+        self.assertFalse(ItemTemplate.objects.exists())
+        url = self.create(is_equippable=False, equipment_slot="")
+        response = self.client.patch(url, {"is_equippable": True}, content_type=JSON)
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(self.client.get(url).json()["is_equippable"])
+
+    def test_invalid_effects_never_partially_update_the_item(self) -> None:
+        url = self.create()
+        before = self.client.get(url).json()
+        for effects in (
+            [{"code": "hp", "value": 1}, {"code": "hp", "value": 2}],
+            [{"code": "bad code", "value": 1}],
+            [{"code": "hp", "value": "invalid"}],
+            [{"code": "hp", "value": "1"}],
+            [{"code": "hp", "value": True}],
+            [{"code": "hp", "value": 1, "extra": 0}],
+            [{"code": "hp"}],
+            [{"value": 1}],
+        ):
+            with self.subTest(effects=effects):
+                patch = {"name": "Не сохранять", "effects": effects}
+                self.assertEqual(self.client.patch(url, patch, content_type=JSON).status_code, 400)
+                self.assertEqual(self.client.get(url).json(), before)
+
+    def test_search_filters_and_ordering_are_applied_before_pagination(self) -> None:
+        self.create()
+        self.create(name="Арбалет", description="Дальний бой", rarity="EPIC", is_active=False)
+        self.create(
+            name="Зелье холода",
+            description="Замедляет",
+            category="CONSUMABLE",
+            is_usable=True,
+            is_equippable=False,
+            equipment_slot="",
+            max_stack=5,
+        )
+        for filters, names in (
+            ({"search": "ХоЛоДа"}, ["Зелье холода", "Клинок"]),
+            ({"category": "WEAPON"}, ["Арбалет", "Клинок"]),
+            ({"rarity": "EPIC"}, ["Арбалет"]),
+            ({"is_active": "false"}, ["Арбалет"]),
+            ({"is_usable": "true"}, ["Зелье холода"]),
+            ({"is_equippable": "true"}, ["Арбалет", "Клинок"]),
+            ({"category": "WEAPON", "rarity": "RARE", "is_active": "true"}, ["Клинок"]),
+        ):
+            with self.subTest(filters=filters):
+                data = self.page(ordering="name", **filters)
+                self.assertEqual(data["count"], len(names))
+                self.assertEqual([row["name"] for row in data["results"]], names)
+        for page, name in enumerate(("Зелье холода", "Клинок"), start=1):
+            data = self.page(search="холода", ordering="-id", page=page, page_size=1)
+            self.assertEqual(data["count"], 2)
+            self.assertEqual([row["name"] for row in data["results"]], [name])
+
+    def test_query_count_is_independent_of_items_with_effects_on_page(self) -> None:
+        for i in range(5):
+            self.create(name=f"Клинок {i}")
+        with CaptureQueriesContext(connection) as queries:
+            self.assertEqual(len(self.page(page_size=1)["results"]), 1)
+        with self.assertNumQueries(len(queries)):
+            self.assertEqual(len(self.page(page_size=5)["results"]), 5)
+
+    def test_invalid_filters_and_page_limits(self) -> None:
+        self.assertEqual(self.page(page_size=100)["count"], 0)
+        for key in (
+            "category",
+            "rarity",
+            "ordering",
+            "is_archived",
+            "is_active",
+            "is_usable",
+            "is_equippable",
+            "page",
+            "page_size",
+        ):
+            with self.subTest(key=key):
+                self.assertEqual(self.client.get(ITEMS, {key: "invalid"}).status_code, 400)
+        for params in ({"page": 0}, {"page_size": 0}, {"page_size": 101}):
+            with self.subTest(params=params):
+                self.assertEqual(self.client.get(ITEMS, params).status_code, 400)
+
+    def test_archiving_hides_and_locks_item_and_restore_does_not_republish(self) -> None:
+        url = self.create()
+        self.assertEqual(self.client.post(url + "archive/").status_code, 204)
+        self.assertEqual(self.page()["count"], 0)
+        self.assertEqual(self.page(is_archived="true")["count"], 1)
+        archived = self.client.get(url).json()
+        self.assertTrue(archived["is_archived"])
+        self.assertFalse(archived["is_active"])
+        for write in (self.client.patch, self.client.put):
+            self.assertEqual(write(url, SWORD, content_type=JSON).status_code, 409)
+        self.assertEqual(self.client.post(url + "restore/").status_code, 204)
+        restored = self.page(is_archived="false")["results"][0]
+        self.assertEqual(restored["id"], archived["id"])
+        self.assertFalse(restored["is_active"])
+        self.assertFalse(restored["is_archived"])
+        self.assertEqual(
+            self.client.patch(url, {"is_active": True}, content_type=JSON).status_code, 200
+        )
+        self.assertEqual(self.page(is_active="true")["count"], 1)
+
+    def test_unpublishing_is_not_archiving_and_delete_is_soft(self) -> None:
+        url = self.create()
+        self.assertEqual(
+            self.client.patch(url, {"is_active": False}, content_type=JSON).status_code, 200
+        )
+        self.assertEqual(self.page(is_active="false")["count"], 1)
+        self.assertEqual(self.page(is_archived="true")["count"], 0)
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertEqual(self.page()["count"], 0)
+        self.assertTrue(self.client.get(url).json()["is_archived"])
+        self.assertEqual(self.client.post(url + "restore/").status_code, 204)
+        self.assertEqual(self.client.get(url).json()["effects"], SWORD["effects"])
+
+    def test_invalid_or_multiple_images_leave_the_previous_upload_untouched(self) -> None:
+        url = self.create()
+        image_url = url + "image/"
+        original = png(4096, 1)
+        self.assertEqual(self.upload(image_url, original), 200)
+        self.assertEqual(urlsplit(self.client.get(url).json()["image"]).path, image_url)
+        before = ItemTemplate.objects.get().image
+        assert before.name
+        for files in (
+            (b"not an image",),
+            (png(), png(24, 24)),
+            (png(4097, 1),),
+            (png(1, 4097),),
+            (png().ljust(5 * 1024 * 1024 + 1, b"\0"),),
+        ):
+            with self.subTest(sizes=[len(file) for file in files]):
+                self.assertEqual(self.upload(image_url, *files), 400)
+                self.assertEqual(ItemTemplate.objects.get().image.name, before.name)
+                with before.storage.open(before.name) as saved:
+                    self.assertEqual(saved.read(), original)
+
+    def test_image_replacement_and_deletion_cleanup_only_after_commit(self) -> None:
+        url = self.create()
+        image_url = url + "image/"
+        limit = png(16, 16).ljust(5 * 1024 * 1024, b"\0")
+        self.assertEqual(self.upload(image_url, limit), 200)
+        first = ItemTemplate.objects.get().image
+        assert first.name
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.upload(image_url, png()), 200)
+            self.assertTrue(first.storage.exists(first.name))
+        second = ItemTemplate.objects.get().image
+        assert second.name
+        self.assertNotEqual(second.name, first.name)
+        self.assertFalse(first.storage.exists(first.name))
+        self.assertEqual(Client().get(image_url).status_code, 401)
+        self.assertEqual(self.client.post(url + "archive/").status_code, 204)
+        self.assertEqual(self.upload(image_url, png()), 409)
+        self.assertEqual(self.client.delete(image_url).status_code, 409)
+        self.assertEqual(self.client.post(url + "restore/").status_code, 204)
+        self.assertEqual(self.client.get(image_url, HTTP_ACCEPT="image/jpeg").status_code, 406)
+        response = self.client.get(image_url, HTTP_ACCEPT="image/png")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "image/png")
+        content = (
+            b"".join(response.streaming_content)
+            if isinstance(response, StreamingHttpResponse)
+            else response.content
+        )
+        with Image.open(BytesIO(content)) as picture:
+            self.assertEqual(picture.size, (18, 14))
+            picture.verify()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.client.delete(image_url).status_code, 204)
+            self.assertTrue(second.storage.exists(second.name))
+        self.assertFalse(second.storage.exists(second.name))
+        self.assertEqual(self.client.get(image_url).status_code, 404)
+        self.assertIsNone(self.client.get(url).json()["image"])
+
+    def test_image_type_comes_from_contents_instead_of_filename(self) -> None:
+        url = self.create() + "image/"
+        for fmt in ("JPEG", "WEBP"):
+            with self.subTest(fmt=fmt):
+                source = BytesIO()
+                Image.new("RGB", (4, 8), "blue").save(source, fmt)
+                self.assertEqual(self.upload(url, source.getvalue()), 200)
+                response = self.client.get(url, HTTP_ACCEPT="image/*")
+                self.assertEqual(response["Content-Type"], f"image/{fmt.lower()}")
+                self.assertIn("no-store", response["Cache-Control"])
+                self.assertIsInstance(response, StreamingHttpResponse)
+                if isinstance(response, StreamingHttpResponse):
+                    self.assertEqual(b"".join(response.streaming_content), source.getvalue())

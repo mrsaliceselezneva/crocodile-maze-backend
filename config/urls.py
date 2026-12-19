@@ -4,6 +4,14 @@ from drf_spectacular.views import (
     SpectacularAPIView,
     SpectacularSwaggerView,
 )
+from rest_framework.routers import SimpleRouter
+
+from catalog.views import ItemViewSet
+from users.management_views import UserManagementViewSet
+
+admin_api = SimpleRouter(use_regex_path=False)
+admin_api.register("users", UserManagementViewSet, basename="admin-user")
+admin_api.register("items", ItemViewSet, basename="admin-item")
 
 urlpatterns = [
     path("admin/", admin.site.urls),
@@ -15,4 +23,5 @@ urlpatterns = [
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
     path("", include("core.urls")),
     path("api/auth/", include("users.urls")),
+    path("api/admin/", include(admin_api.urls)),
 ]

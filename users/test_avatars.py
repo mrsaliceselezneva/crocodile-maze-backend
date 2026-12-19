@@ -326,6 +326,7 @@ class AvatarMigrationTests(UserMigrationTestCase):
         guest = old_avatar("guest", "GUEST")
         original = list(OldAvatar.objects.order_by("pk").values_list("pk", "user_id"))
         self.migrate_to("0017_registration_status")
+        self.migrate_to("0018_session_version")
 
         binding = PersonalAvatarBinding.objects.get()
         self.assertTrue(binding.pending)
@@ -381,4 +382,5 @@ class AvatarMigrationTests(UserMigrationTestCase):
 
         self.migrate_to("0015_personal_avatar_binding")
         self.migrate_to("0017_registration_status")
+        self.migrate_to("0018_session_version")
         self.assertEqual(list(avatars.order_by("pk").values()), snapshot)

@@ -1,0 +1,144 @@
+from typing import Any
+
+from django.db import transaction
+from django.db.models import QuerySet
+from drf_spectacular.utils import extend_schema, extend_schema_view
+from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.request import Request
+from rest_framework.response import Response
+
+from core.management_api import (
+    ACCESS_ERRORS,
+    CONFLICT,
+    DETAIL_ERRORS,
+    INVALID,
+    AdminViewSet,
+    StateConflict,
+    order_rows,
+)
+
+from .management_serializers import (
+    ProfileEditSerializer,
+    SetPasswordSerializer,
+    StudentCreateSerializer,
+    UserDetailSerializer,
+    UserListQuerySerializer,
+    UserPageSerializer,
+    UserRowSerializer,
+)
+from .models import Role, User
+from .registration import decide_registration, search_users
+from .services import change_account_activity, reset_user_password
+
+EDIT_RESPONSES = {200: UserDetailSerializer, 400: INVALID, **DETAIL_ERRORS}
+ROLE_RESPONSES = {204: None, 409: CONFLICT, **DETAIL_ERRORS}
+
+
+@extend_schema(tags=["Управление пользователями"])
+@extend_schema_view(
+    list=extend_schema(
+        summary="Все пользователи, включая заблокированных",
+        parameters=[UserListQuerySerializer],
+        responses={200: UserPageSerializer, 400: INVALID, **ACCESS_ERRORS},
+    ),
+    retrieve=extend_schema(
+        summary="Карточка пользователя", responses={200: UserDetailSerializer, **DETAIL_ERRORS}
+    ),
+    create=extend_schema(
+        summary="Создать активного ученика без заявки",
+        request=StudentCreateSerializer,
+        responses={201: UserDetailSerializer, 400: INVALID, **ACCESS_ERRORS},
+    ),
+    update=extend_schema(
+        summary="Заменить имя, фамилию и хендл",
+        request=ProfileEditSerializer,
+        responses=EDIT_RESPONSES,
+    ),
+    partial_update=extend_schema(
+        summary="Изменить имя, фамилию или хендл",
+        request=ProfileEditSerializer,
+        responses=EDIT_RESPONSES,
+    ),
+)
+class UserManagementViewSet(AdminViewSet):
+    queryset = User.objects.select_related("role", "avatar")
+    serializer_class = UserDetailSerializer
+    list_serializer_class = UserRowSerializer
+    query_serializer_class = UserListQuerySerializer
+    create_serializer_class = StudentCreateSerializer
+    write_serializer_class = ProfileEditSerializer
+
+    def list_rows(self, params: dict[str, Any]) -> QuerySet[User]:
+        rows = self.get_queryset()
+        if "role" in params:
+            rows = rows.filter(role__code=params["role"])
+        if "is_active" in params:
+            rows = rows.filter(is_active=params["is_active"])
+        rows = search_users(rows, params["search"].removeprefix("@").strip())
+        ordering = params["ordering"].replace("role", "role__code")
+        return order_rows(rows, ordering)
+
+    def other_account(self) -> User:
+        user: User = self.get_object()
+        if user.pk == self.request.user.pk:
+            raise PermissionDenied("Нельзя менять собственную роль или блокировать свой аккаунт.")
+        return user
+
+    @extend_schema(
+        summary="Принять гостя с открытой заявкой PENDING", request=None, responses=ROLE_RESPONSES
+    )
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def approve(self, request: Request, pk: int) -> Response:
+        if not decide_registration(self.other_account().pk, action="approve"):
+            raise StateConflict("Нет открытой заявки для подтверждения.")
+        return Response(status=204)
+
+    @extend_schema(
+        summary="Вернуть ученика в гости с заявкой PENDING", request=None, responses=ROLE_RESPONSES
+    )
+    @action(detail=True, methods=["post"], url_path="return-to-guest")
+    @transaction.atomic
+    def return_to_guest(self, request: Request, pk: int) -> Response:
+        user = self.other_account()
+        if user.role.code != Role.Code.STUDENT:
+            raise StateConflict("Вернуть в гости можно только ученика.")
+        user.role = Role.objects.get(code=Role.Code.GUEST)
+        user.registration_status = User.RegistrationStatus.PENDING
+        user.save(update_fields=["role", "registration_status"])
+        return Response(status=204)
+
+    @extend_schema(
+        summary="Заблокировать аккаунт и отозвать токены",
+        request=None,
+        responses={204: None, **DETAIL_ERRORS},
+    )
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def block(self, request: Request, pk: int) -> Response:
+        change_account_activity(self.other_account(), active=False)
+        return Response(status=204)
+
+    @extend_schema(
+        summary="Разблокировать аккаунт", request=None, responses={204: None, **DETAIL_ERRORS}
+    )
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def unblock(self, request: Request, pk: int) -> Response:
+        change_account_activity(self.get_object(), active=True)
+        return Response(status=204)
+
+    @extend_schema(
+        summary="Установить новый пароль и отозвать токены",
+        request=SetPasswordSerializer,
+        responses={204: None, 400: INVALID, **DETAIL_ERRORS},
+    )
+    @action(detail=True, methods=["post"], url_path="set-password")
+    @transaction.atomic
+    def set_password(self, request: Request, pk: int) -> Response:
+        user = self.get_object()
+        serializer = SetPasswordSerializer(data=request.data, context={"user": user})
+        serializer.is_valid(raise_exception=True)
+        reset_user_password(user, serializer.validated_data["password"])
+        return Response(status=204)

@@ -46,6 +46,7 @@ class User(AbstractUser):
         null=True,
         editable=False,
     )
+    session_version = models.PositiveIntegerField(default=0, editable=False)
     objects: ClassVar[MazeUserManager] = MazeUserManager()
 
     class Meta(AbstractUser.Meta):

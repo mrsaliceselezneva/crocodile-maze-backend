@@ -8,7 +8,9 @@ from .models import Role, User
 
 
 def bearer_client(user: User) -> Client:
-    return Client(headers={"Authorization": f"Bearer {AccessToken.for_user(user)}"})
+    access = AccessToken.for_user(user)
+    access["session_version"] = user.session_version
+    return Client(headers={"Authorization": f"Bearer {access}"})
 
 
 class RoleTransactionTestCase(TransactionTestCase):
