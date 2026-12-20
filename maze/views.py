@@ -43,8 +43,12 @@ from .services import check_layout, with_monsters
         responses={201: MazeDetailSerializer, 400: INVALID, **ACCESS_ERRORS},
     ),
     update=extend_schema(
-        summary="Перезаписать черновик или перевести его в готовые",
-        description="Требуется актуальная revision. Готовые и используемые карты не редактируются.",
+        summary="Изменить черновик или готовый лабиринт",
+        description=(
+            "Передайте актуальную revision и новый статус DRAFT или READY. "
+            "Для READY обязательны старт, финиш и путь между ними. "
+            "ID и размеры карты сохраняются. Используемые карты (IN_USE) менять нельзя."
+        ),
         request=MazeUpdateSerializer,
         responses={200: MazeDetailSerializer, 400: INVALID, 409: CONFLICT, **DETAIL_ERRORS},
     ),
@@ -79,8 +83,8 @@ class MazeViewSet(AdminViewSet):
 
     def get_editable_object(self) -> Maze:
         maze: Maze = self.get_object()
-        if maze.status != MazeStatus.DRAFT:
-            raise StateConflict("Редактировать можно только черновик.")
+        if maze.status == MazeStatus.IN_USE:
+            raise StateConflict("Нельзя изменить используемый лабиринт.")
         return maze
 
     @extend_schema(

@@ -139,16 +139,56 @@ class MazeApiTests(TestCase):
         self.assertEqual(stale.status_code, 409)
         self.assertEqual(self.client.get(url).json(), changed.json())
 
-    def test_ready_and_in_use_are_read_only_and_in_use_cannot_be_deleted(self) -> None:
+    def test_ready_can_be_updated_and_returned_to_draft_without_a_copy(self) -> None:
+        original = self.create(READY)
+        url = f"{MAZES}{original['id']}/"
+        update = {**READY, "revision": 1, "objects": [START, {**FINISH, "index": 1}]}
+        result = self.client.put(url, update, content_type=JSON)
+        self.assertEqual(result.status_code, 200, result.content)
+        changed = result.json()
+        self.assertEqual(changed["id"], original["id"])
+        self.assertEqual(changed["code"], original["code"])
+        self.assertEqual(changed["status"], "READY")
+        self.assertEqual(changed["revision"], 2)
+        self.assertEqual(changed["path_length"], 1)
+        self.assertEqual(self.client.get(url).json(), changed)
+
+        stale = self.client.put(url, {**DRAFT, "revision": 1}, content_type=JSON)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.client.get(url).json(), changed)
+        result = self.client.put(url, {**DRAFT, "revision": 2}, content_type=JSON)
+        self.assertEqual(result.status_code, 200, result.content)
+        draft = result.json()
+        self.assertEqual(draft["id"], original["id"])
+        self.assertEqual(draft["code"], original["code"])
+        self.assertEqual(draft["status"], "DRAFT")
+        self.assertEqual(draft["revision"], 3)
+        self.assertIsNone(draft["path_length"])
+        self.assertEqual(self.client.get(url).json(), draft)
+        self.assertEqual(Maze.objects.count(), 1)
+
+    def test_invalid_ready_updates_preserve_the_saved_map_and_revision(self) -> None:
+        original = self.create(READY)
+        url = f"{MAZES}{original['id']}/"
+        for changes in (
+            {"objects": [START]}, {"walls": [3, 0, 0, 0, 0, 0]},
+            {"width": 2, "height": 3}, {"status": "IN_USE"},
+        ):
+            with self.subTest(changes=changes):
+                data = {**READY, "revision": 1, **changes}
+                result = self.client.put(url, data, content_type=JSON)
+                self.assertEqual(result.status_code, 400)
+                self.assertEqual(self.client.get(url).json(), original)
+
+    def test_in_use_is_read_only_and_only_unused_maps_can_be_deleted(self) -> None:
         pk = self.create(READY)["id"]
         url = f"{MAZES}{pk}/"
-        for status in ("READY", "IN_USE"):
-            Maze.objects.filter(pk=pk).update(status=status)
-            for data in (DRAFT, READY):
-                result = self.client.put(url, {**data, "revision": 1}, content_type=JSON)
-                self.assertEqual(result.status_code, 409)
-            self.assertEqual(self.client.get(url).json()["status"], status)
+        Maze.objects.filter(pk=pk).update(status=MazeStatus.IN_USE)
+        for data in (DRAFT, READY):
+            result = self.client.put(url, {**data, "revision": 1}, content_type=JSON)
+            self.assertEqual(result.status_code, 409)
         self.assertEqual(self.client.delete(url).status_code, 409)
+        self.assertEqual(self.client.get(url).json()["status"], "IN_USE")
         Maze.objects.filter(pk=pk).update(status=MazeStatus.READY)
         self.assertEqual(self.client.delete(url).status_code, 204)
         self.assertEqual(self.client.get(url).status_code, 404)
