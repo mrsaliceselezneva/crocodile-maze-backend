@@ -31,6 +31,7 @@ INSTALLED_APPS = [
     "drf_spectacular",
     "users.apps.UsersConfig",
     "catalog.apps.CatalogConfig",
+    "inventory.apps.InventoryConfig",
     "rest_framework_simplejwt.token_blacklist",
 ]
 

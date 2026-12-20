@@ -7,6 +7,7 @@ from drf_spectacular.views import (
 from rest_framework.routers import SimpleRouter
 
 from catalog.views import ItemViewSet
+from inventory.views import InventoryImageView, InventoryView, MoveView
 from users.management_views import UserManagementViewSet
 
 admin_api = SimpleRouter(use_regex_path=False)
@@ -23,5 +24,8 @@ urlpatterns = [
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
     path("", include("core.urls")),
     path("api/auth/", include("users.urls")),
+    path("api/inventory/", InventoryView.as_view(), name="inventory"),
+    path("api/inventory/move/", MoveView.as_view(), name="inventory-move"),
+    path("api/inventory/<int:pk>/image/", InventoryImageView.as_view(), name="inventory-image"),
     path("api/admin/", include(admin_api.urls)),
 ]

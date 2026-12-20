@@ -171,7 +171,7 @@ class ItemViewSet(AdminViewSet):
     )
     def image(self, request: Request, pk: int) -> FileResponse | Response:
         if request.method in {"GET", "HEAD"}:
-            return read_image(self.get_object(), request)
+            return read_image(self.get_object().image, request)
         with transaction.atomic():
             item = self.get_editable_object()
             if request.method == "DELETE":

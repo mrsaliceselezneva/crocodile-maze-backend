@@ -1,0 +1,58 @@
+from typing import Any
+
+from django.urls import reverse
+from drf_spectacular.utils import extend_schema_field
+from rest_framework import serializers
+
+from catalog.serializers import ItemSerializer, check_json_types
+from core.management_api import StrictSerializer
+
+from .models import SLOTS, InventoryItem
+from .rules import destinations
+
+
+class SnapshotSerializer(ItemSerializer):
+    id = serializers.IntegerField(allow_null=True, read_only=True)
+    illustration = serializers.CharField(allow_null=True, read_only=True)
+
+    class Meta(ItemSerializer.Meta):
+        fields = (
+            "id", "name", "description", "image", "illustration", "category", "size",
+            "rarity", "action_type", "damage", "defense", "effects", "hands_required",
+            "fits_in_pocket",
+        )
+        read_only_fields = fields
+
+
+class InventoryItemSerializer(serializers.ModelSerializer):
+    item = serializers.SerializerMethodField()
+    destinations = serializers.SerializerMethodField()
+
+    class Meta:
+        model = InventoryItem
+        fields = ("id", "slot", "item", "destinations")
+        read_only_fields = fields
+
+    def get_destinations(self, entry: InventoryItem) -> list[str]:
+        return destinations(self.context["items"], entry)
+
+    @extend_schema_field(SnapshotSerializer)
+    def get_item(self, entry: InventoryItem) -> dict[str, Any]:
+        url = None
+        if entry.image:
+            url = reverse("inventory-image", kwargs={"pk": entry.pk})
+            url = self.context["request"].build_absolute_uri(url)
+        return {**entry.snapshot, "image": url}
+
+
+class InventorySerializer(serializers.Serializer):
+    items = InventoryItemSerializer(many=True)
+
+
+class MoveSerializer(StrictSerializer):
+    id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+    slot = serializers.ChoiceField(choices=SLOTS)
+
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
+        check_json_types(data, id=(int,), slot=(str,))
+        return super().to_internal_value(data)
