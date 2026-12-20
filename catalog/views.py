@@ -28,10 +28,10 @@ from .serializers import (
     ItemSerializer,
     ItemWriteSerializer,
 )
-from .services import set_archive_status
+from .services import delete_item_permanently, set_archive_status
 
 EDIT_RESPONSES = {200: ItemSerializer, 400: INVALID, 409: CONFLICT, **DETAIL_ERRORS}
-ARCHIVE_RESPONSES = {204: None, **DETAIL_ERRORS}
+EMPTY_RESPONSES = {204: None, **DETAIL_ERRORS}
 EFFECTS = "Переданный список effects заменяет все эффекты. Пустой список очищает их. Без поля effects прежние эффекты сохраняются."
 
 
@@ -49,7 +49,12 @@ EFFECTS = "Переданный список effects заменяет все э�
     ),
     create=extend_schema(
         summary="Создать шаблон предмета",
-        description="У экипируемого предмета обязателен equipment_slot. Коды эффектов уникальны внутри шаблона. Изображение добавляется через PUT image/.",
+        description=(
+            "Слот определяется категорией. Для оружия доступны main_hand и off_hand. "
+            "Урон указывается для оружия, защита для брони. Поле action_cost задаёт "
+            "число действий игрока за одно применение любого предмета. "
+            "Коды эффектов уникальны внутри шаблона. Изображение добавляется через PUT image/."
+        ),
         request=ItemWriteSerializer,
         responses={201: ItemSerializer, 400: INVALID, **ACCESS_ERRORS},
     ),
@@ -95,14 +100,29 @@ class ItemViewSet(AdminViewSet):
         return item
 
     @extend_schema(
-        summary="Архивировать шаблон и сохранить его данные", responses=ARCHIVE_RESPONSES
+        summary="Архивировать шаблон и сохранить его данные", responses=EMPTY_RESPONSES
     )
     @transaction.atomic
     def destroy(self, request: Request, pk: int) -> Response:
         set_archive_status(self.get_object(), archived=True)
         return Response(status=204)
 
-    @extend_schema(summary="Перенести шаблон в архив", request=None, responses=ARCHIVE_RESPONSES)
+    @extend_schema(
+        summary="Удалить шаблон навсегда",
+        description=(
+            "Удаляет предмет из каталога или архива вместе с эффектами. "
+            "Изображение удаляется, если его не используют другие предметы."
+        ),
+        request=None,
+        responses=EMPTY_RESPONSES,
+    )
+    @action(detail=True, methods=["delete"])
+    @transaction.atomic
+    def permanent(self, request: Request, pk: int) -> Response:
+        delete_item_permanently(self.get_object())
+        return Response(status=204)
+
+    @extend_schema(summary="Перенести шаблон в архив", request=None, responses=EMPTY_RESPONSES)
     @action(detail=True, methods=["post"])
     def archive(self, request: Request, pk: int) -> Response:
         return self.destroy(request, pk)
@@ -110,7 +130,7 @@ class ItemViewSet(AdminViewSet):
     @extend_schema(
         summary="Восстановить шаблон без автоматической активации",
         request=None,
-        responses=ARCHIVE_RESPONSES,
+        responses=EMPTY_RESPONSES,
     )
     @action(detail=True, methods=["post"])
     @transaction.atomic
@@ -139,7 +159,7 @@ class ItemViewSet(AdminViewSet):
     @extend_schema(
         methods=["DELETE"],
         summary="Снять изображение с шаблона",
-        responses={**ARCHIVE_RESPONSES, 409: CONFLICT},
+        responses={**EMPTY_RESPONSES, 409: CONFLICT},
     )
     @action(
         detail=True,

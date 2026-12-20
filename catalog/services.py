@@ -36,3 +36,18 @@ def set_archive_status(item: ItemTemplate, *, archived: bool) -> None:
     item.is_archived = archived
     item.is_active = False
     item.save(update_fields=["is_archived", "is_active", "updated_at"])
+
+
+def delete_item_permanently(item: ItemTemplate) -> None:
+    storage = item.image.storage
+    name = item.image.name
+    database = item._state.db
+    item.delete()
+    if not name:
+        return
+
+    def remove_unused_image() -> None:
+        if not ItemTemplate.objects.using(database).filter(image=name).exists():
+            storage.delete(name)
+
+    transaction.on_commit(remove_unused_image, using=database, robust=True)

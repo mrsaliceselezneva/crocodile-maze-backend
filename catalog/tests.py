@@ -24,9 +24,8 @@ SWORD = {
     "description": "Увеличивает урон от холода",
     "category": "WEAPON",
     "rarity": "RARE",
-    "max_stack": 1,
-    "is_usable": False,
-    "is_equippable": True,
+    "action_cost": 2,
+    "damage": 7,
     "equipment_slot": "main_hand",
     "effects": [{"code": "damage", "value": 2.5}, {"code": "speed", "value": -1}],
     "is_active": True,
@@ -116,26 +115,38 @@ class ItemCatalogTests(TestCase):
         self.assertEqual(ItemTemplate.objects.count(), 1)
 
     def test_minimal_template_uses_defaults_and_accepts_new_effect_codes(self) -> None:
-        body = {"name": "Ключ", "category": "KEY"}
+        body = {"name": "Зелье", "category": "CONSUMABLE"}
         response = self.client.post(ITEMS, body, content_type=JSON)
         self.assertEqual(response.status_code, 201)
         data = response.json()
-        self.assertEqual((data["rarity"], data["max_stack"], data["effects"]), ("COMMON", 1, []))
-        self.assertFalse(data["is_equippable"] or data["is_usable"] or data["equipment_slot"])
+        self.assertEqual((data["rarity"], data["action_cost"], data["effects"]), ("COMMON", 1, []))
+        self.assertFalse(data["is_equippable"] or data["equipment_slot"])
+        self.assertTrue(data["is_usable"])
+        self.assertNotIn("max_stack", data)
         url = f"{ITEMS}{data['id']}/"
         effects = [{"code": "unlock_gate_1", "value": 1}]
         changed = self.client.patch(url, {"effects": effects}, content_type=JSON)
         self.assertEqual(changed.json()["effects"], effects)
         self.assertEqual(self.client.patch(url, {}, content_type=JSON).status_code, 400)
 
-    def test_validation_checks_stack_and_slot_including_partial_edits(self) -> None:
+    def test_invalid_item_properties(self) -> None:
         for bad in (
             {"name": "  "},
             {"category": "UNKNOWN"},
             {"rarity": "UNKNOWN"},
-            {"max_stack": 0},
-            {"max_stack": True},
-            {"max_stack": "2"},
+            {"max_stack": 3},
+            {"category": "KEY"},
+            {"category": "OTHER"},
+            {"is_usable": True},
+            {"is_equippable": False},
+            {"damage": None},
+            {"damage": 0},
+            {"damage": True},
+            {"defense": 2},
+            {"action_cost": -1},
+            {"action_cost": 2.5},
+            {"action_cost": "2"},
+            {"action_cost": True},
             {"name": 123},
             {"is_active": "false"},
             {"is_archived": True},
@@ -147,10 +158,44 @@ class ItemCatalogTests(TestCase):
                 result = self.client.post(ITEMS, {**SWORD, **bad}, content_type=JSON)
                 self.assertEqual(result.status_code, 400)
         self.assertFalse(ItemTemplate.objects.exists())
-        url = self.create(is_equippable=False, equipment_slot="")
-        response = self.client.patch(url, {"is_equippable": True}, content_type=JSON)
-        self.assertEqual(response.status_code, 400)
-        self.assertFalse(self.client.get(url).json()["is_equippable"])
+
+    def test_category_determines_slot_and_stats_on_changes(self) -> None:
+        url = self.create(equipment_slot="off_hand")
+        weapon = self.client.get(url).json()
+        self.assertEqual(weapon["equipment_slot"], "off_hand")
+        self.assertTrue(weapon["is_equippable"])
+        self.assertFalse(weapon["is_usable"])
+        self.assertIsNone(weapon["defense"])
+        for bad in ({"category": "ARMOR"}, {"equipment_slot": "body"}, {"defense": 1}):
+            self.assertEqual(self.client.patch(url, bad, content_type=JSON).status_code, 400)
+        self.assertEqual(self.client.get(url).json(), weapon)
+        for category, slot, stat in (
+            ("ARMOR", "body", {"defense": 6}),
+            ("ACCESSORY", "accessory", {}),
+            ("CONSUMABLE", "", {}),
+            ("WEAPON", "main_hand", {"damage": 5}),
+        ):
+            body = {"category": category, "action_cost": 0, **stat}
+            updated = self.client.patch(url, body, content_type=JSON)
+            self.assertEqual(updated.status_code, 200, updated.content)
+            data = self.client.get(url).json()
+            self.assertEqual(data["equipment_slot"], slot)
+            self.assertEqual(data["is_equippable"], bool(slot))
+            self.assertEqual(data["is_usable"], category == "CONSUMABLE")
+            self.assertEqual(data["damage"], stat.get("damage"))
+            self.assertEqual(data["defense"], stat.get("defense"))
+            self.assertEqual(data["action_cost"], 0)
+
+    def test_removed_categories_cannot_be_chosen_for_new_items(self) -> None:
+        for category in ("KEY", "OTHER"):
+            data = {"category": category, "name": "Старый предмет"}
+            self.assertEqual(self.client.post(ITEMS, data, content_type=JSON).status_code, 400)
+            self.assertEqual(self.client.get(ITEMS, {"category": category}).status_code, 400)
+            original = ItemTemplate.objects.create(**data)
+            url = f"{ITEMS}{original.pk}/"
+            self.assertEqual(self.client.get(url).status_code, 200)
+            result = self.client.patch(url, {"category": "CONSUMABLE"}, content_type=JSON)
+            self.assertTrue(result.json()["is_usable"])
 
     def test_invalid_effects_never_partially_update_the_item(self) -> None:
         url = self.create()
@@ -177,10 +222,8 @@ class ItemCatalogTests(TestCase):
             name="Зелье холода",
             description="Замедляет",
             category="CONSUMABLE",
-            is_usable=True,
-            is_equippable=False,
             equipment_slot="",
-            max_stack=5,
+            damage=None,
         )
         for filters, names in (
             ({"search": "ХоЛоДа"}, ["Зелье холода", "Клинок"]),

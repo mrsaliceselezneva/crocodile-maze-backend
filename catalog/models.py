@@ -8,9 +8,7 @@ class ItemCategory(models.TextChoices):
     WEAPON = "WEAPON", "Оружие"
     ARMOR = "ARMOR", "Броня"
     ACCESSORY = "ACCESSORY", "Аксессуар"
-    CONSUMABLE = "CONSUMABLE", "Расходник"
-    KEY = "KEY", "Ключ"
-    OTHER = "OTHER", "Другое"
+    CONSUMABLE = "CONSUMABLE", "Зелье"
 
 
 class ItemRarity(models.TextChoices):
@@ -32,8 +30,12 @@ class ItemTemplate(models.Model):
     rarity = models.CharField(
         "Редкость", max_length=16, choices=Rarity.choices, default=Rarity.COMMON
     )
-    max_stack = models.PositiveIntegerField(
-        "Максимум в стопке", default=1, validators=[MinValueValidator(1)]
+    action_cost = models.PositiveIntegerField("Действий на применение", default=1)
+    damage = models.PositiveIntegerField(
+        "Урон", null=True, blank=True, validators=[MinValueValidator(1)]
+    )
+    defense = models.PositiveIntegerField(
+        "Защита", null=True, blank=True, validators=[MinValueValidator(1)]
     )
     is_usable = models.BooleanField("Можно использовать", default=False)
     is_equippable = models.BooleanField("Можно экипировать", default=False)
@@ -51,13 +53,19 @@ class ItemTemplate(models.Model):
                 condition=models.Q(name__regex=r"\S"), name="catalog_item_name_not_blank"
             ),
             models.CheckConstraint(
-                condition=models.Q(category__in=ItemCategory.values), name="catalog_item_category"
+                condition=models.Q(category__in=[*ItemCategory.values, "KEY", "OTHER"]),
+                name="catalog_item_category",
             ),
             models.CheckConstraint(
                 condition=models.Q(rarity__in=ItemRarity.values), name="catalog_item_rarity"
             ),
             models.CheckConstraint(
-                condition=models.Q(max_stack__gte=1), name="catalog_item_positive_stack"
+                condition=(
+                    models.Q(category="WEAPON", damage__isnull=False, damage__gte=1, defense=None)
+                    | models.Q(category="ARMOR", defense__isnull=False, defense__gte=1, damage=None)
+                    | (~models.Q(category__in=["WEAPON", "ARMOR"]) & models.Q(damage=None, defense=None))
+                ),
+                name="catalog_item_combat_stats",
             ),
             models.CheckConstraint(
                 condition=models.Q(is_archived=False) | models.Q(is_active=False),
