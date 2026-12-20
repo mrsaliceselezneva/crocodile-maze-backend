@@ -1,0 +1,80 @@
+from unittest.mock import patch
+from uuid import uuid4
+
+from django.db import transaction
+from django.test import TestCase
+
+from users.models import Role, User
+
+from .models import ItemTemplate, MonsterReward, MonsterTemplate
+from .rewards import MonsterLoot, award_victory, monster_loot
+
+
+class MonsterRewardTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        role = Role.objects.get(code="STUDENT")
+        cls.player = User.objects.create_user(username="hunter", role=role)
+        cls.other = User.objects.create_user(username="scout", role=role)
+        cls.monster = MonsterTemplate.objects.create(name="Страж", health=8, coins=15)
+        cls.item = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
+        cls.mimic = MonsterTemplate.objects.create(
+            name="Мимик", health=4, coins=7, kind="MIMIC", drop_item=cls.item, drop_chance=25
+        )
+
+    def setUp(self):
+        self.victory = {
+            "victory_id": uuid4(), "player_id": self.player.pk, "monster_id": self.mimic.pk,
+        }
+
+    @patch("catalog.rewards.randbelow")
+    def test_coins_for_every_monster_and_one_item_per_success(self, roll):
+        roll.side_effect = [24, 25, 99]
+        ordinary = award_victory(
+            victory_id=uuid4(), player_id=self.player.pk, monster_id=self.monster.pk
+        )
+        self.assertEqual((ordinary.coins, ordinary.item_id), (15, None))
+        winner = award_victory(**self.victory)
+        self.assertEqual((winner.coins, winner.item_id), (7, self.item.pk))
+        miss = award_victory(**{**self.victory, "victory_id": uuid4()})
+        self.assertEqual((miss.coins, miss.item_id), (7, None))
+        self.assertEqual(award_victory(**{**self.victory, "victory_id": miss.pk}), miss)
+        MonsterTemplate.objects.filter(pk=self.mimic.pk).update(drop_chance=100)
+        guaranteed = award_victory(**{**self.victory, "victory_id": uuid4()})
+        self.assertEqual(guaranteed.item_id, self.item.pk)
+        self.assertEqual(roll.call_count, 3)
+        roll.assert_called_with(100)
+        self.assertEqual(monster_loot(player_id=self.player.pk), MonsterLoot(36, {self.item.pk: 2}))
+        self.assertEqual(monster_loot(player_id=self.other.pk), MonsterLoot(0, {}))
+
+    @patch("catalog.rewards.randbelow", return_value=0)
+    def test_retry_after_catalog_changes_preserves_history_and_never_rerolls(self, roll):
+        reward = award_victory(**self.victory)
+        item_id = self.item.pk
+        self.mimic.delete()
+        self.item.delete()
+        same = award_victory(**self.victory)
+        self.assertEqual(same.pk, reward.pk)
+        self.assertEqual((same.monster_name, same.item_id, same.item_name), ("Мимик", item_id, "Зелье"))
+        self.assertEqual(monster_loot(player_id=self.player.pk), MonsterLoot(7, {item_id: 1}))
+        roll.assert_called_once_with(100)
+        for change in ({"player_id": self.other.pk}, {"monster_id": self.monster.pk}):
+            with self.assertRaises(ValueError):
+                award_victory(**{**self.victory, **change})
+        self.assertEqual(MonsterReward.objects.count(), 1)
+
+    @patch("catalog.rewards.randbelow")
+    def test_unavailable_item_does_not_cancel_coins(self, roll):
+        ItemTemplate.objects.filter(pk=self.item.pk).update(is_active=False, is_archived=True)
+        reward = award_victory(**self.victory)
+        self.assertEqual((reward.coins, reward.item_id), (7, None))
+        roll.assert_not_called()
+
+    def test_no_rewards_for_rolled_back_victories_or_inactive_monsters(self):
+        with transaction.atomic():
+            award_victory(**self.victory)
+            transaction.set_rollback(True)
+        MonsterTemplate.objects.filter(pk=self.mimic.pk).update(is_active=False)
+        with self.assertRaises(MonsterTemplate.DoesNotExist):
+            award_victory(**self.victory)
+        self.assertFalse(MonsterReward.objects.exists())

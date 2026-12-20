@@ -1,5 +1,6 @@
 from sys import float_info
 
+from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
 
@@ -137,3 +138,134 @@ class ItemEffect(models.Model):
 
     def __str__(self) -> str:
         return f"{self.code} {self.value:g}"
+
+
+class MonsterKind(models.TextChoices):
+    MONSTER = "MONSTER", "Монстр"
+    MIMIC = "MIMIC", "Мимик"
+
+
+class MonsterIntelligence(models.TextChoices):
+    MOBILE = "MOBILE", "Подвижный"
+    STATIC = "STATIC", "Статичный"
+    SMART = "SMART", "Умный"
+
+
+class MonsterTemplate(models.Model):
+    Kind = MonsterKind
+
+    name = models.CharField("Название", max_length=150)
+    description = models.TextField("Описание", blank=True, default="")
+    image = models.ImageField("Изображение", upload_to="monsters/", blank=True)
+    kind = models.CharField("Тип", max_length=7, choices=Kind.choices, default=Kind.MONSTER)
+    intelligence = models.CharField(
+        "Интеллект", max_length=6, choices=MonsterIntelligence.choices,
+        default=MonsterIntelligence.MOBILE,
+    )
+    health = models.PositiveIntegerField("Здоровье", validators=[MinValueValidator(1)])
+    defense = models.PositiveIntegerField("Защита", default=0)
+    coins = models.PositiveIntegerField("Монеты за победу", validators=[MinValueValidator(1)])
+    drop_item = models.ForeignKey(
+        ItemTemplate, on_delete=models.PROTECT, related_name="mimics",
+        verbose_name="Предмет мимика", null=True, blank=True,
+    )
+    drop_chance = models.PositiveSmallIntegerField("Шанс выпадения, %", default=0)
+    is_active = models.BooleanField("Активен", default=True)
+    is_archived = models.BooleanField("В архиве", default=False)
+    created_at = models.DateTimeField("Создан", auto_now_add=True)
+    updated_at = models.DateTimeField("Обновлён", auto_now=True)
+
+    class Meta:
+        verbose_name = "Шаблон монстра"
+        verbose_name_plural = "Шаблоны монстров"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(name__regex=r"\S"), name="catalog_monster_name_not_blank"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(intelligence__in=MonsterIntelligence.values),
+                name="catalog_monster_intelligence",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(health__gte=1, coins__gte=1), name="catalog_monster_stats"
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(kind=MonsterKind.MONSTER, drop_item=None, drop_chance=0)
+                    | models.Q(kind=MonsterKind.MIMIC, drop_item__isnull=False, drop_chance__range=(1, 100))
+                ),
+                name="catalog_monster_drop",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(is_archived=False) | models.Q(is_active=False),
+                name="catalog_monster_archived_inactive",
+            ),
+        ]
+
+    @property
+    def drop_item_available(self) -> bool:
+        return bool(self.drop_item and self.drop_item.is_active and not self.drop_item.is_archived)
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class AttackEffect(models.TextChoices):
+    DAMAGE = "DAMAGE", "Урон"
+    DEFENSE = "DEFENSE", "Защита"
+
+
+class MonsterAttack(models.Model):
+    monster = models.ForeignKey(MonsterTemplate, related_name="attacks", on_delete=models.CASCADE)
+    name = models.CharField("Название", max_length=150)
+    effect = models.CharField("Эффект", max_length=7, choices=AttackEffect.choices)
+    value = models.PositiveIntegerField("Значение", validators=[MinValueValidator(1)])
+    speed = models.PositiveIntegerField("Скорость", validators=[MinValueValidator(1)])
+
+    class Meta:
+        verbose_name = "Действие монстра"
+        verbose_name_plural = "Действия монстра"
+        ordering = ["id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(name__regex=r"\S"), name="catalog_attack_name_not_blank"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(effect__in=AttackEffect.values), name="catalog_attack_effect"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(value__gte=1, speed__gte=1), name="catalog_attack_stats"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class MonsterReward(models.Model):
+    """Снимок награды сохраняется и после удаления шаблонов из каталога."""
+
+    victory_id = models.UUIDField("Победа", primary_key=True, editable=False)
+    player = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="monster_rewards"
+    )
+    monster_id = models.PositiveBigIntegerField("ID монстра")
+    monster_name = models.CharField("Монстр", max_length=150)
+    coins = models.PositiveIntegerField("Монеты", validators=[MinValueValidator(1)])
+    item_id = models.PositiveBigIntegerField("ID предмета", null=True, blank=True)
+    item_name = models.CharField("Предмет", max_length=150, blank=True, default="")
+    created_at = models.DateTimeField("Начислено", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Награда за монстра"
+        verbose_name_plural = "Награды за монстров"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(coins__gte=1), name="catalog_reward_positive_coins"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(item_id=None, item_name="")
+                | models.Q(item_id__isnull=False, item_name__regex=r"\S"),
+                name="catalog_reward_item",
+            ),
+        ]

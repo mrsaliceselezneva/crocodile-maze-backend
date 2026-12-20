@@ -1,0 +1,283 @@
+from tempfile import TemporaryDirectory
+from typing import Any
+from urllib.parse import urlsplit
+
+from django.core.files.base import ContentFile
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError, connection, transaction
+from django.test import Client, TestCase, override_settings
+from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+from django.test.utils import CaptureQueriesContext
+
+from users.models import Role, User
+from users.testing import bearer_client
+
+from .models import ItemTemplate, MonsterAttack, MonsterTemplate
+from .tests import ITEMS, JSON, png
+
+MONSTERS = "/api/admin/monsters/"
+BITE = {"name": "Укус", "effect": "DAMAGE", "value": 7, "speed": 2}
+BLOCK = {"name": "Блок", "effect": "DEFENSE", "value": 2, "speed": 3}
+MONSTER = {"name": "Волк", "health": 10, "coins": 8, "attacks": [BITE, BLOCK]}
+
+
+class MonsterCatalogTests(TestCase):
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.admin = User.objects.create_user(username="admin", role=Role.objects.get(code="ADMIN"))
+        cls.item = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
+        cls.mimic = {"kind": "MIMIC", "drop_item_id": cls.item.pk, "drop_chance": 37}
+
+    def setUp(self) -> None:
+        self.client = bearer_client(self.admin)
+
+    def create(self, **fields: Any) -> str:
+        response = self.client.post(MONSTERS, {**MONSTER, **fields}, content_type=JSON)
+        self.assertEqual(response.status_code, 201, response.content)
+        return f"{MONSTERS}{response.json()['id']}/"
+
+    def test_only_admin_with_bearer_token_can_access_actions(self) -> None:
+        url = self.create()
+        clients = [(Client(), 401)]
+        for role in ("GUEST", "STUDENT", "TEACHER"):
+            user = User.objects.create_user(username=role, role=Role.objects.get(code=role))
+            clients.append((bearer_client(user), 403))
+        for path, methods in (
+            (MONSTERS, ("GET", "POST")),
+            (url, ("GET", "PUT", "PATCH", "DELETE")),
+            (url + "archive/", ("POST",)),
+            (url + "restore/", ("POST",)),
+            (url + "permanent/", ("DELETE",)),
+            (url + "image/", ("GET", "PUT", "DELETE")),
+        ):
+            for method in methods:
+                for client, expected in clients:
+                    with self.subTest(path=path, method=method, expected=expected):
+                        self.assertEqual(client.generic(method, path).status_code, expected)
+
+    def test_create_and_update_actions_without_losing_order_or_stats(self) -> None:
+        url = self.create()
+        data = self.client.get(url).json()
+        self.assertEqual({key: data[key] for key in MONSTER}, MONSTER)
+        self.assertEqual(
+            (data["kind"], data["intelligence"], data["defense"]), ("MONSTER", "MOBILE", 0)
+        )
+        self.assertTrue(data["is_active"])
+        self.assertFalse(data["is_archived"] or data["drop_item_available"])
+        self.assertIsNone(data["drop_item_name"])
+        self.assertIsNone(data["drop_item_id"])
+        self.assertEqual(data["drop_chance"], 0)
+
+        patch = self.client.patch(url, {"defense": 2, "intelligence": "SMART"}, content_type=JSON)
+        self.assertEqual(patch.status_code, 200, patch.content)
+        self.assertEqual(patch.json()["attacks"], MONSTER["attacks"])
+        self.assertEqual(patch.json()["intelligence"], "SMART")
+        self.assertEqual(patch.json()["defense"], 2)
+
+        replacement = {**MONSTER, "name": "Серый волк", "attacks": [BLOCK, BITE, BITE]}
+        response = self.client.put(url, replacement, content_type=JSON)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["attacks"], replacement["attacks"])
+        self.assertEqual(self.client.get(url).json()["attacks"], replacement["attacks"])
+        self.assertEqual(MonsterAttack.objects.count(), 3)
+        self.assertEqual(response.json()["id"], data["id"])
+
+    def test_invalid_templates_and_actions_are_not_saved(self) -> None:
+        for bad in (
+            {"name": " "},
+            {"name": "а" * 151},
+            {"kind": "OTHER"},
+            {"intelligence": "OTHER"},
+            {"coins": 0},
+            {"coins": "2"},
+            {"health": False},
+            {"health": 0},
+            {"defense": -1},
+            {"coins": 2147483648},
+            {"defense": 0.1},
+            {"drop_item_id": self.item.pk},
+            {"drop_chance": 1},
+            {"is_archived": True},
+            {"is_active": 1},
+            {"image": "url"},
+            {"drop_item_name": "Зелье"},
+            {"drop_item_available": True},
+            {"attacks": []},
+            {"attacks": [BLOCK]},
+            {"attacks": {}},
+            {"attacks": [{**BITE, "effect": "FAST"}]},
+        ):
+            with self.subTest(bad=bad):
+                response = self.client.post(MONSTERS, {**MONSTER, **bad}, content_type=JSON)
+                self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(MonsterTemplate.objects.exists())
+        url = self.create()
+        before = self.client.get(url).json()
+        for bad in (
+            {},
+            {"speed": 5},
+            {**BITE, "speed": 0},
+            {**BITE, "speed": False},
+            {**BITE, "name": " "},
+            {**BITE, "value": 0},
+            {**BITE, "value": "3"},
+            {**BITE, "value": 2147483648},
+            {**BITE, "extra": 1},
+        ):
+            with self.subTest(bad=bad):
+                patch = {"name": "Не сохранять", "attacks": [BITE, bad]}
+                result = self.client.patch(url, patch, content_type=JSON)
+                self.assertEqual(result.status_code, 400, result.content)
+                self.assertEqual(self.client.get(url).json(), before)
+
+    def test_mimic_requires_one_active_item_and_valid_percent(self) -> None:
+        inactive = ItemTemplate.objects.create(name="Щит", category="ACCESSORY", is_active=False)
+        url = self.create()
+        for invalid in (
+            {"drop_item_id": None},
+            {"drop_item_id": inactive.pk},
+            {"drop_item_id": True},
+            {"drop_item_id": 9999999},
+            {"drop_item_id": [self.item.pk]},
+            {"drop_chance": 0},
+            {"drop_chance": 101},
+            {"drop_chance": -1},
+            {"drop_chance": 10.1},
+            {"drop_chance": True},
+        ):
+            with self.subTest(invalid=invalid):
+                request = {**self.mimic, **invalid}
+                response = self.client.patch(url, request, content_type=JSON)
+                self.assertEqual(response.status_code, 400, response.content)
+        for chance in (1, 100):
+            request = {**self.mimic, "drop_chance": chance}
+            response = self.client.patch(url, request, content_type=JSON)
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response.json()["drop_chance"], chance)
+            self.assertEqual(response.json()["drop_item_name"], self.item.name)
+            self.assertTrue(response.json()["drop_item_available"])
+        normal = self.client.patch(url, {"kind": "MONSTER"}, content_type=JSON).json()
+        self.assertIsNone(normal["drop_item_id"])
+        self.assertIsNone(normal["drop_item_name"])
+        self.assertEqual(normal["drop_chance"], 0)
+        self.assertEqual(normal["coins"], MONSTER["coins"])
+
+    def test_archived_item_keeps_links_but_cannot_be_chosen_for_new_mimics(self) -> None:
+        url = self.create(**self.mimic)
+        item_url = f"{ITEMS}{self.item.pk}/"
+        self.assertEqual(self.client.delete(item_url).status_code, 204)
+        self.assertEqual(self.client.delete(item_url + "permanent/").status_code, 409)
+        updated = self.client.patch(url, {**self.mimic, "coins": 4}, content_type=JSON)
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertEqual(updated.json()["drop_item_id"], self.item.pk)
+        self.assertEqual(updated.json()["drop_item_name"], self.item.name)
+        self.assertFalse(updated.json()["drop_item_available"])
+        invalid = self.client.post(MONSTERS, {**MONSTER, **self.mimic}, content_type=JSON)
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("drop_item_id", invalid.json())
+        self.assertEqual(self.client.post(item_url + "restore/").status_code, 204)
+        self.assertFalse(self.client.get(url).json()["drop_item_available"])
+        self.client.patch(item_url, {"is_active": True, "name": "Мана"}, content_type=JSON)
+        active = self.client.get(url).json()
+        self.assertTrue(active["drop_item_available"])
+        self.assertEqual(active["drop_item_name"], "Мана")
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertEqual(self.client.delete(item_url + "permanent/").status_code, 409)
+        self.assertEqual(self.client.delete(url + "permanent/").status_code, 204)
+        self.assertEqual(self.client.delete(item_url + "permanent/").status_code, 204)
+
+    def test_search_filters_ordering_and_pagination(self) -> None:
+        self.create()
+        self.create(**self.mimic, name="Сундук", intelligence="STATIC", description="Тайник")
+        self.create(**self.mimic, name="Бочка", intelligence="STATIC", is_active=False)
+        query = {"kind": "MIMIC", "intelligence": "STATIC", "ordering": "name"}
+        data = self.client.get(MONSTERS, {**query, "page_size": 1, "page": 2}).json()
+        self.assertEqual(data["count"], 2)
+        self.assertEqual(data["results"][0]["name"], "Сундук")
+        for extra in ({"search": "таЙник"}, {"search": "сундук"}, {"is_active": "true"}):
+            filtered = self.client.get(MONSTERS, {**query, **extra}).json()
+            self.assertEqual(filtered["count"], 1)
+            self.assertEqual(filtered["results"][0]["name"], "Сундук")
+        for field in ("kind", "intelligence", "is_archived", "ordering"):
+            self.assertEqual(self.client.get(MONSTERS, {field: "OTHER"}).status_code, 400)
+        with CaptureQueriesContext(connection) as queries:
+            self.client.get(MONSTERS, {"page_size": 1})
+        with self.assertNumQueries(len(queries)):
+            self.client.get(MONSTERS, {"page_size": 3})
+
+    def test_archive_restore_and_permanent_delete_with_image(self) -> None:
+        media = self.enterContext(TemporaryDirectory())
+        self.enterContext(override_settings(MEDIA_ROOT=media))
+        url = self.create()
+        image_url = url + "image/"
+        file = SimpleUploadedFile("wolf.png", png(), content_type="image/png")
+        body = encode_multipart(BOUNDARY, {"image": file})
+        response = self.client.put(image_url, body, content_type=MULTIPART_CONTENT)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(urlsplit(response.json()["image"]).path, image_url)
+        image = MonsterTemplate.objects.get().image
+        self.assertTrue(image.name.startswith("monsters/"))
+        self.assertEqual(self.client.post(url + "archive/").status_code, 204)
+        self.assertEqual(self.client.get(MONSTERS).json()["count"], 0)
+        self.assertEqual(self.client.get(MONSTERS, {"is_archived": "true"}).json()["count"], 1)
+        self.assertEqual(self.client.patch(url, {"health": 3}, content_type=JSON).status_code, 409)
+        self.assertEqual(self.client.delete(image_url).status_code, 409)
+        self.assertEqual(self.client.post(url + "restore/").status_code, 204)
+        self.assertFalse(self.client.get(url).json()["is_active"])
+        loaded = self.client.get(image_url, HTTP_ACCEPT="image/png")
+        self.assertEqual(b"".join(loaded.streaming_content), png())
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.client.delete(url + "permanent/").status_code, 204)
+        self.assertFalse(image.storage.exists(image.name))
+        self.assertFalse(MonsterAttack.objects.exists())
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_replacing_and_removing_a_shared_image_keeps_the_archived_owner(self) -> None:
+        media = self.enterContext(TemporaryDirectory())
+        self.enterContext(override_settings(MEDIA_ROOT=media))
+        self.item.image.save("shared.png", ContentFile(png()))
+        shared = self.item.image
+        first = self.create()
+        second = self.create()
+        MonsterTemplate.objects.update(image=shared.name)
+        self.assertEqual(self.client.delete(second).status_code, 204)
+
+        upload = SimpleUploadedFile("new.png", png(23, 12), content_type="image/png")
+        body = encode_multipart(BOUNDARY, {"image": upload})
+        with self.captureOnCommitCallbacks(execute=True):
+            result = self.client.put(
+                f"{ITEMS}{self.item.pk}/image/", body, content_type=MULTIPART_CONTENT
+            )
+            self.assertEqual(result.status_code, 200, result.content)
+        self.assertTrue(shared.storage.exists(shared.name))
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.client.delete(first + "image/").status_code, 204)
+        self.assertTrue(shared.storage.exists(shared.name))
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.client.delete(second + "permanent/").status_code, 204)
+            self.assertTrue(shared.storage.exists(shared.name))
+        self.assertFalse(shared.storage.exists(shared.name))
+
+    def test_permanent_delete_checks_the_other_catalog_after_commit(self) -> None:
+        media = self.enterContext(TemporaryDirectory())
+        self.enterContext(override_settings(MEDIA_ROOT=media))
+        self.item.image.save("shared.png", ContentFile(png()))
+        shared = self.item.image
+        url = self.create()
+        with self.captureOnCommitCallbacks(execute=True):
+            result = self.client.delete(f"{ITEMS}{self.item.pk}/permanent/")
+            self.assertEqual(result.status_code, 204)
+            # Другой владелец появляется в той же транзакции уже после удаления предмета.
+            MonsterTemplate.objects.update(image=shared.name)
+        self.assertTrue(shared.storage.exists(shared.name))
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.client.delete(url + "image/").status_code, 204)
+        self.assertFalse(shared.storage.exists(shared.name))
+
+    def test_database_guards_reward_and_combat_stats(self) -> None:
+        self.create(**self.mimic)
+        for bad in ({"coins": 0}, {"kind": "MONSTER"}, {"drop_item": None}, {"drop_chance": 101}):
+            with self.subTest(bad=bad), self.assertRaises(IntegrityError), transaction.atomic():
+                MonsterTemplate.objects.update(**bad)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            MonsterAttack.objects.update(speed=0)

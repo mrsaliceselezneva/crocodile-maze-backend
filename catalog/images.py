@@ -5,7 +5,6 @@ from typing import Any
 from uuid import uuid4
 
 from django.core.files.uploadedfile import UploadedFile
-from django.db import transaction
 from django.http import FileResponse, Http404
 from django.utils.datastructures import MultiValueDict
 from drf_spectacular.types import OpenApiTypes
@@ -18,7 +17,8 @@ from rest_framework.request import Request
 
 from core.management_api import StrictSerializer
 
-from .models import ItemTemplate
+from .models import ItemTemplate, MonsterTemplate
+from .services import delete_unused_image_on_commit
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_SIDE = 4096
@@ -72,7 +72,7 @@ class ImageUploadSerializer(StrictSerializer):
         return upload
 
 
-def read_image(item: ItemTemplate, request: Request) -> FileResponse:
+def read_image(item: ItemTemplate | MonsterTemplate, request: Request) -> FileResponse:
     if not item.image.name:
         raise Http404
     mime, _ = guess_type(item.image.name)
@@ -89,8 +89,8 @@ def read_image(item: ItemTemplate, request: Request) -> FileResponse:
     )
 
 
-def replace_image(item: ItemTemplate, upload: UploadedFile | None) -> None:
-    """Вызывается под блокировкой строки предмета в транзакции представления."""
+def replace_image(item: ItemTemplate | MonsterTemplate, upload: UploadedFile | None) -> None:
+    """Вызывается под блокировкой строки шаблона в транзакции представления."""
     storage = item.image.storage
     previous = item.image.name or ""
     if upload is None:
@@ -114,4 +114,4 @@ def replace_image(item: ItemTemplate, upload: UploadedFile | None) -> None:
         raise
 
     if previous and previous != item.image.name:
-        transaction.on_commit(lambda: storage.delete(previous), using=item._state.db, robust=True)
+        delete_unused_image_on_commit(storage, previous, using=item._state.db)

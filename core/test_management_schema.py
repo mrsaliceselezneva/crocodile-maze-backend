@@ -14,7 +14,9 @@ class AdminSchemaTests(SimpleTestCase):
                         self.assertEqual(operation["security"], [{"jwtAuth": []}])
                         self.assertTrue({"401", "403"} <= operation["responses"].keys())
         self.assertNotIn("delete", paths["/api/admin/users/{id}/"])
-        for resource, page in (("users", "UserPage"), ("items", "ItemPage")):
+        for resource, page in (
+            ("users", "UserPage"), ("items", "ItemPage"), ("monsters", "MonsterPage"),
+        ):
             listing = paths[f"/api/admin/{resource}/"]["get"]
             params = {param["name"] for param in listing["parameters"]}
             self.assertTrue({"page", "page_size", "search", "ordering", "is_active"} <= params)
@@ -52,6 +54,9 @@ class AdminSchemaTests(SimpleTestCase):
         self.assertEqual(models["Admission"]["properties"]["role"], create["properties"]["role"])
         self.assertNotIn("requestBody", paths[requests + "reject/"]["post"])
         self.assertNotIn("role", models["Registration"]["properties"])
-        upload = paths["/api/admin/items/{id}/image/"]["put"]["requestBody"]
-        self.assertIn("multipart/form-data", upload["content"])
+        for path, model in (("items", "Item"), ("monsters", "Monster")):
+            upload = paths[f"/api/admin/{path}/{{id}}/image/"]["put"]
+            self.assertIn("multipart/form-data", upload["requestBody"]["content"])
+            response = upload["responses"]["200"]["content"]["application/json"]["schema"]
+            self.assertEqual(response["$ref"], f"#/components/schemas/{model}")
         self.assertEqual(models["ImageUpload"]["properties"]["image"]["format"], "binary")

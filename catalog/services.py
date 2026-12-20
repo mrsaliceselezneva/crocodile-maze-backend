@@ -1,8 +1,9 @@
 from typing import Any, TypedDict
 
+from django.core.files.storage import Storage
 from django.db import transaction
 
-from .models import ItemEffect, ItemTemplate
+from .models import ItemEffect, ItemTemplate, MonsterAttack, MonsterTemplate
 
 
 def can_hold_weapons(*weapons: ItemTemplate) -> bool:
@@ -36,7 +37,36 @@ def save_item(
     return instance
 
 
-def set_archive_status(item: ItemTemplate, *, archived: bool) -> None:
+class AttackData(TypedDict):
+    name: str
+    effect: str
+    value: int
+    speed: int
+
+
+@transaction.atomic
+def save_monster(
+    instance: MonsterTemplate | None, *, attacks: list[AttackData] | None = None, **fields: Any
+) -> MonsterTemplate:
+    """Переданный список действий всегда заменяет предыдущий с сохранением порядка."""
+    if instance is None:
+        instance = MonsterTemplate.objects.create(**fields)
+    else:
+        for field, value in fields.items():
+            setattr(instance, field, value)
+        instance.save(update_fields=[*fields, "updated_at"])
+        if attacks is not None:
+            instance.attacks.all().delete()
+            getattr(instance, "_prefetched_objects_cache", {}).pop("attacks", None)
+
+    if attacks:
+        MonsterAttack.objects.bulk_create(
+            [MonsterAttack(monster=instance, **attack) for attack in attacks]
+        )
+    return instance
+
+
+def set_archive_status(item: ItemTemplate | MonsterTemplate, *, archived: bool) -> None:
     if item.is_archived == archived:
         return
     item.is_archived = archived
@@ -44,16 +74,25 @@ def set_archive_status(item: ItemTemplate, *, archived: bool) -> None:
     item.save(update_fields=["is_archived", "is_active", "updated_at"])
 
 
-def delete_item_permanently(item: ItemTemplate) -> None:
-    storage = item.image.storage
-    name = item.image.name
-    database = item._state.db
-    item.delete()
+def delete_unused_image_on_commit(
+    storage: Storage, name: str | None, *, using: str | None
+) -> None:
+    """Учитываем все ссылки на файл в обоих каталогах, включая архивные шаблоны."""
     if not name:
         return
 
     def remove_unused_image() -> None:
-        if not ItemTemplate.objects.using(database).filter(image=name).exists():
-            storage.delete(name)
+        for model in (ItemTemplate, MonsterTemplate):
+            if model.objects.using(using).filter(image=name).exists():
+                return
+        storage.delete(name)
 
-    transaction.on_commit(remove_unused_image, using=database, robust=True)
+    transaction.on_commit(remove_unused_image, using=using, robust=True)
+
+
+def delete_template_permanently(item: ItemTemplate | MonsterTemplate) -> None:
+    storage = item.image.storage
+    name = item.image.name
+    database = item._state.db
+    item.delete()
+    delete_unused_image_on_commit(storage, name, using=database)

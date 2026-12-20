@@ -13,8 +13,18 @@ from core.management_api import (
     ordering_field,
 )
 
-from .models import ActionType, ItemCategory, ItemSize, ItemTemplate
-from .services import EffectData, save_item
+from .models import (
+    ActionType,
+    AttackEffect,
+    ItemCategory,
+    ItemSize,
+    ItemTemplate,
+    MonsterAttack,
+    MonsterIntelligence,
+    MonsterKind,
+    MonsterTemplate,
+)
+from .services import AttackData, EffectData, save_item, save_monster
 
 
 def check_json_types(data: object, **types: tuple[type, ...]) -> None:
@@ -63,8 +73,21 @@ ITEM_FIELDS = (
 )
 
 
-class ItemSerializer(serializers.ModelSerializer):
+class TemplateSerializer(serializers.ModelSerializer):
     image = serializers.SerializerMethodField()
+    image_route: str
+
+    @extend_schema_field(serializers.URLField(allow_null=True))
+    def get_image(self, obj: ItemTemplate | MonsterTemplate) -> str | None:
+        if not obj.image:
+            return None
+        url = reverse(self.image_route, kwargs={"pk": obj.pk})
+        request = self.context.get("request")
+        return request.build_absolute_uri(url) if request is not None else url
+
+
+class ItemSerializer(TemplateSerializer):
+    image_route = "admin-item-image"
     hands_required = serializers.IntegerField(
         read_only=True, help_text="Для оружия 1 или 2 руки, для остальных предметов 0."
     )
@@ -81,15 +104,6 @@ class ItemSerializer(serializers.ModelSerializer):
             "created_at", "updated_at",
         )
         read_only_fields = fields
-
-    @extend_schema_field(serializers.URLField(allow_null=True))
-    def get_image(self, obj: ItemTemplate) -> str | None:
-        if not obj.image:
-            return None
-        url = reverse("admin-item-image", kwargs={"pk": obj.pk})
-        request = self.context.get("request")
-        return request.build_absolute_uri(url) if request is not None else url
-
 
 class ItemWriteSerializer(StrictModelSerializer):
     damage = serializers.IntegerField(
@@ -185,3 +199,139 @@ class ItemListQuerySerializer(ListQuerySerializer):
 
 class ItemPageSerializer(AdminPageSerializer):
     results = ItemSerializer(many=True)
+
+
+class MonsterAttackSerializer(StrictModelSerializer):
+    class Meta:
+        model = MonsterAttack
+        fields = ("name", "effect", "value", "speed")
+
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
+        check_json_types(data, name=(str,), effect=(str,), value=(int,), speed=(int,))
+        return super().to_internal_value(data)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        # PATCH шаблона заменяет весь список, поэтому нужны все свойства каждого действия.
+        missing = {key: ["Обязательное поле."] for key in self.Meta.fields if key not in attrs}
+        if missing:
+            raise serializers.ValidationError(missing)
+        return attrs
+
+
+MONSTER_FIELDS = (
+    "name",
+    "description",
+    "kind",
+    "intelligence",
+    "health",
+    "defense",
+    "coins",
+    "attacks",
+    "drop_item_id",
+    "drop_chance",
+    "is_active",
+)
+
+
+class MonsterSerializer(TemplateSerializer):
+    image_route = "admin-monster-image"
+    attacks = MonsterAttackSerializer(many=True, read_only=True)
+    drop_item_id = serializers.IntegerField(read_only=True, allow_null=True)
+    drop_item_name = serializers.CharField(source="drop_item.name", read_only=True, allow_null=True)
+    drop_item_available = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = MonsterTemplate
+        fields = (
+            "id", *MONSTER_FIELDS, "image", "drop_item_name", "drop_item_available",
+            "is_archived", "created_at", "updated_at",
+        )
+        read_only_fields = fields
+
+
+class MonsterWriteSerializer(StrictModelSerializer):
+    attacks = MonsterAttackSerializer(many=True, allow_empty=False)
+    drop_item_id = serializers.IntegerField(
+        min_value=1, max_value=9_223_372_036_854_775_807, allow_null=True, required=False,
+        help_text="Для мимика выберите активный предмет вне архива.",
+    )
+    drop_chance = serializers.IntegerField(
+        min_value=0, max_value=100, required=False,
+        help_text="Для мимика 1–100 %, для обычного монстра 0.",
+    )
+
+    class Meta:
+        model = MonsterTemplate
+        fields = MONSTER_FIELDS
+
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
+        check_json_types(
+            data,
+            name=(str,),
+            description=(str,),
+            kind=(str,),
+            intelligence=(str,),
+            health=(int,),
+            defense=(int,),
+            coins=(int,),
+            attacks=(list,),
+            drop_item_id=(int, type(None)),
+            drop_chance=(int,),
+            is_active=(bool,),
+        )
+        return super().to_internal_value(data)
+
+    def validate_attacks(self, attacks: list[AttackData]) -> list[AttackData]:
+        if not any(action["effect"] == AttackEffect.DAMAGE for action in attacks):
+            raise serializers.ValidationError("Добавьте хотя бы одно действие с уроном.")
+        return attacks
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        kind = attrs.get("kind", getattr(self.instance, "kind", MonsterKind.MONSTER))
+        if kind == MonsterKind.MONSTER:
+            if attrs.get("drop_item_id") is not None or attrs.get("drop_chance"):
+                raise serializers.ValidationError(
+                    {"drop_item_id": ["Выбрать предмет можно только для мимика."]}
+                )
+            # При смене типа очищаем прежнюю награду, даже если PATCH содержит только kind.
+            attrs.pop("drop_item_id", None)
+            attrs.update(drop_item=None, drop_chance=0)
+            return attrs
+
+        previous = getattr(self.instance, "drop_item_id", None)
+        item_id = attrs.pop("drop_item_id", previous)
+        if item_id is None:
+            raise serializers.ValidationError({"drop_item_id": ["Выберите предмет для мимика."]})
+        if not attrs.get("drop_chance", getattr(self.instance, "drop_chance", 0)):
+            raise serializers.ValidationError({"drop_chance": ["Укажите шанс от 1 до 100 %."]})
+        if item_id != previous:
+            # Блокируем предмет до записи связи. Архивирование не разрывает старую связь.
+            try:
+                attrs["drop_item"] = ItemTemplate.objects.select_for_update().get(
+                    pk=item_id, is_active=True, is_archived=False
+                )
+            except ItemTemplate.DoesNotExist:
+                raise serializers.ValidationError(
+                    {"drop_item_id": ["Выберите активный предмет вне архива."]}
+                ) from None
+        return attrs
+
+    def create(self, validated_data: dict[str, Any]) -> MonsterTemplate:
+        return save_monster(None, **validated_data)
+
+    def update(self, instance: MonsterTemplate, validated_data: dict[str, Any]) -> MonsterTemplate:
+        return save_monster(instance, **validated_data)
+
+
+class MonsterListQuerySerializer(ListQuerySerializer):
+    kind = serializers.ChoiceField(choices=MonsterKind.choices, required=False)
+    intelligence = serializers.ChoiceField(choices=MonsterIntelligence.choices, required=False)
+    is_archived = serializers.BooleanField(default=False, help_text="true — только архив.")
+    ordering = ordering_field(
+        "id", "name", "kind", "intelligence", "health", "defense", "coins", "is_active",
+        "created_at", "updated_at",
+    )
+
+
+class MonsterPageSerializer(AdminPageSerializer):
+    results = MonsterSerializer(many=True)

@@ -1,7 +1,7 @@
 from typing import Any
 
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Q, ProtectedError, QuerySet
 from django.http import FileResponse
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
@@ -21,18 +21,125 @@ from core.management_api import (
 )
 
 from .images import ImageNegotiation, ImageUploadSerializer, read_image, replace_image
-from .models import ItemTemplate
+from .models import ItemTemplate, MonsterTemplate
 from .serializers import (
     ItemListQuerySerializer,
     ItemPageSerializer,
     ItemSerializer,
     ItemWriteSerializer,
+    MonsterListQuerySerializer,
+    MonsterPageSerializer,
+    MonsterSerializer,
+    MonsterWriteSerializer,
 )
-from .services import delete_item_permanently, set_archive_status
+from .services import delete_template_permanently, set_archive_status
 
-EDIT_RESPONSES = {200: ItemSerializer, 400: INVALID, 409: CONFLICT, **DETAIL_ERRORS}
+ITEM_EDIT_RESPONSES = {200: ItemSerializer, 400: INVALID, 409: CONFLICT, **DETAIL_ERRORS}
+MONSTER_EDIT_RESPONSES = {200: MonsterSerializer, 400: INVALID, 409: CONFLICT, **DETAIL_ERRORS}
 EMPTY_RESPONSES = {204: None, **DETAIL_ERRORS}
 EFFECTS = "Переданный список effects заменяет все эффекты. Пустой список очищает их. Без поля effects прежние эффекты сохраняются."
+
+
+class TemplateViewSet(AdminViewSet):
+    filters: tuple[str, ...]
+
+    def list_rows(self, params: dict[str, Any]) -> QuerySet:
+        rows = self.get_queryset().filter(**{key: params[key] for key in self.filters if key in params})
+        if term := params["search"]:
+            rows = rows.filter(Q(name__icontains=term) | Q(description__icontains=term))
+        return order_rows(rows, params["ordering"])
+
+    def get_editable_object(self) -> ItemTemplate | MonsterTemplate:
+        item = self.get_object()
+        if item.is_archived:
+            raise StateConflict("Сначала восстановите шаблон из архива.")
+        return item
+
+    @extend_schema(
+        summary="Архивировать шаблон и сохранить его данные", responses=EMPTY_RESPONSES
+    )
+    @transaction.atomic
+    def destroy(self, request: Request, pk: int) -> Response:
+        set_archive_status(self.get_object(), archived=True)
+        return Response(status=204)
+
+    @extend_schema(
+        summary="Удалить шаблон навсегда",
+        description=(
+            "Удаляет шаблон и его данные. Если на него ссылается другой шаблон, "
+            "операция недоступна. Файл без других владельцев удаляется."
+        ),
+        request=None,
+        responses={**EMPTY_RESPONSES, 409: CONFLICT},
+    )
+    @action(detail=True, methods=["delete"])
+    @transaction.atomic
+    def permanent(self, request: Request, pk: int) -> Response:
+        template = self.get_object()
+        try:
+            delete_template_permanently(template)
+        except ProtectedError:
+            raise StateConflict(
+                "Этот предмет выбран наградой мимика. Сначала измените награду."
+            ) from None
+        return Response(status=204)
+
+    @extend_schema(summary="Перенести шаблон в архив", request=None, responses=EMPTY_RESPONSES)
+    @action(detail=True, methods=["post"])
+    def archive(self, request: Request, pk: int) -> Response:
+        return self.destroy(request, pk)
+
+    @extend_schema(
+        summary="Восстановить шаблон без автоматической активации",
+        request=None,
+        responses=EMPTY_RESPONSES,
+    )
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def restore(self, request: Request, pk: int) -> Response:
+        set_archive_status(self.get_object(), archived=False)
+        return Response(status=204)
+
+    @extend_schema(
+        methods=["GET"],
+        summary="Скачать изображение шаблона",
+        responses={
+            **{(200, f"image/{fmt}"): OpenApiTypes.BINARY for fmt in ("png", "jpeg", "webp")},
+            **DETAIL_ERRORS,
+            406: OpenApiResponse(
+                OpenApiTypes.OBJECT, description="Формат файла не соответствует Accept."
+            ),
+        },
+    )
+    @extend_schema(
+        methods=["PUT"],
+        summary="Загрузить или заменить изображение",
+        description="Один файл PNG, JPEG или WebP до 5 МиБ и 4096 × 4096 пикселей.",
+        request=ImageUploadSerializer,
+    )
+    @extend_schema(
+        methods=["DELETE"],
+        summary="Снять изображение с шаблона",
+        responses={**EMPTY_RESPONSES, 409: CONFLICT},
+    )
+    @action(
+        detail=True,
+        methods=["get", "put", "delete"],
+        parser_classes=[MultiPartParser],
+        content_negotiation_class=ImageNegotiation,
+    )
+    def image(self, request: Request, pk: int) -> FileResponse | Response:
+        if request.method in {"GET", "HEAD"}:
+            return read_image(self.get_object(), request)
+        with transaction.atomic():
+            item = self.get_editable_object()
+            if request.method == "DELETE":
+                replace_image(item, None)
+                return Response(status=204)
+            form = ImageUploadSerializer(data=request.data)
+            form.is_valid(raise_exception=True)
+            replace_image(item, form.validated_data["image"])
+        return Response(self.get_serializer(item).data)
 
 
 @extend_schema(tags=["Каталог предметов"])
@@ -62,122 +169,80 @@ EFFECTS = "Переданный список effects заменяет все э�
         summary="Обновить шаблон",
         description=EFFECTS,
         request=ItemWriteSerializer,
-        responses=EDIT_RESPONSES,
+        responses=ITEM_EDIT_RESPONSES,
     ),
     partial_update=extend_schema(
         summary="Изменить отдельные поля шаблона",
         description=EFFECTS,
         request=ItemWriteSerializer,
-        responses=EDIT_RESPONSES,
+        responses=ITEM_EDIT_RESPONSES,
     ),
+    image=extend_schema(methods=["PUT"], responses=ITEM_EDIT_RESPONSES),
 )
-class ItemViewSet(AdminViewSet):
+class ItemViewSet(TemplateViewSet):
     queryset = ItemTemplate.objects.prefetch_related("effects")
     serializer_class = ItemSerializer
     list_serializer_class = ItemSerializer
     write_serializer_class = ItemWriteSerializer
     query_serializer_class = ItemListQuerySerializer
-
-    def list_rows(self, params: dict[str, Any]) -> QuerySet[ItemTemplate]:
-        keys = (
-            "category",
-            "rarity",
-            "is_active",
-            "is_archived",
-            "is_usable",
-            "is_equippable",
-            "equipment_slot",
-            "size",
-            "action_type",
-        )
-        rows = self.get_queryset().filter(**{key: params[key] for key in keys if key in params})
-        if term := params["search"]:
-            rows = rows.filter(Q(name__icontains=term) | Q(description__icontains=term))
-        return order_rows(rows, params["ordering"])
-
-    def get_editable_object(self) -> ItemTemplate:
-        item: ItemTemplate = self.get_object()
-        if item.is_archived:
-            raise StateConflict("Сначала восстановите шаблон из архива.")
-        return item
-
-    @extend_schema(
-        summary="Архивировать шаблон и сохранить его данные", responses=EMPTY_RESPONSES
+    filters = (
+        "category", "rarity", "is_active", "is_archived", "is_usable", "is_equippable",
+        "equipment_slot", "size", "action_type",
     )
-    @transaction.atomic
-    def destroy(self, request: Request, pk: int) -> Response:
-        set_archive_status(self.get_object(), archived=True)
-        return Response(status=204)
 
-    @extend_schema(
-        summary="Удалить шаблон навсегда",
+
+ACTIONS = (
+    "В attacks нужно хотя бы одно действие с уроном (DAMAGE). "
+    "Для действия защиты (DEFENSE) value задаёт величину защиты. Чем выше speed, тем быстрее действие. "
+    "Переданный список действий заменяет все предыдущие."
+)
+
+
+@extend_schema(tags=["Каталог монстров"])
+@extend_schema_view(
+    list=extend_schema(
+        summary="Шаблоны монстров",
+        description="Поиск по названию и описанию. По умолчанию архив скрыт.",
+        parameters=[MonsterListQuerySerializer],
+        responses={200: MonsterPageSerializer, 400: INVALID, **ACCESS_ERRORS},
+    ),
+    retrieve=extend_schema(
+        summary="Карточка монстра, включая архивного",
+        responses={200: MonsterSerializer, **DETAIL_ERRORS},
+    ),
+    create=extend_schema(
+        summary="Создать шаблон монстра",
         description=(
-            "Удаляет предмет из каталога или архива вместе с эффектами. "
-            "Изображение удаляется, если его не используют другие предметы."
+            "За победу над любым монстром полагаются монеты. У мимика дополнительно "
+            "задаются предмет drop_item_id и шанс его выпадения drop_chance в процентах. "
+            + ACTIONS
         ),
-        request=None,
-        responses=EMPTY_RESPONSES,
-    )
-    @action(detail=True, methods=["delete"])
+        request=MonsterWriteSerializer,
+        responses={201: MonsterSerializer, 400: INVALID, **ACCESS_ERRORS},
+    ),
+    update=extend_schema(
+        summary="Обновить шаблон монстра",
+        description=ACTIONS,
+        request=MonsterWriteSerializer,
+        responses=MONSTER_EDIT_RESPONSES,
+    ),
+    partial_update=extend_schema(
+        summary="Изменить отдельные поля монстра",
+        description=ACTIONS + " Без поля attacks прежние действия сохраняются.",
+        request=MonsterWriteSerializer,
+        responses=MONSTER_EDIT_RESPONSES,
+    ),
+    image=extend_schema(methods=["PUT"], responses=MONSTER_EDIT_RESPONSES),
+)
+class MonsterViewSet(TemplateViewSet):
+    queryset = MonsterTemplate.objects.select_related("drop_item").prefetch_related("attacks")
+    serializer_class = MonsterSerializer
+    list_serializer_class = MonsterSerializer
+    write_serializer_class = MonsterWriteSerializer
+    query_serializer_class = MonsterListQuerySerializer
+    filters = ("kind", "intelligence", "is_active", "is_archived")
+
     @transaction.atomic
-    def permanent(self, request: Request, pk: int) -> Response:
-        delete_item_permanently(self.get_object())
-        return Response(status=204)
-
-    @extend_schema(summary="Перенести шаблон в архив", request=None, responses=EMPTY_RESPONSES)
-    @action(detail=True, methods=["post"])
-    def archive(self, request: Request, pk: int) -> Response:
-        return self.destroy(request, pk)
-
-    @extend_schema(
-        summary="Восстановить шаблон без автоматической активации",
-        request=None,
-        responses=EMPTY_RESPONSES,
-    )
-    @action(detail=True, methods=["post"])
-    @transaction.atomic
-    def restore(self, request: Request, pk: int) -> Response:
-        set_archive_status(self.get_object(), archived=False)
-        return Response(status=204)
-
-    @extend_schema(
-        methods=["GET"],
-        summary="Скачать изображение предмета",
-        responses={
-            **{(200, f"image/{fmt}"): OpenApiTypes.BINARY for fmt in ("png", "jpeg", "webp")},
-            **DETAIL_ERRORS,
-            406: OpenApiResponse(
-                OpenApiTypes.OBJECT, description="Формат файла не соответствует Accept."
-            ),
-        },
-    )
-    @extend_schema(
-        methods=["PUT"],
-        summary="Загрузить или заменить изображение",
-        description="Один файл PNG, JPEG или WebP до 5 МиБ и 4096 × 4096 пикселей.",
-        request=ImageUploadSerializer,
-        responses=EDIT_RESPONSES,
-    )
-    @extend_schema(
-        methods=["DELETE"],
-        summary="Снять изображение с шаблона",
-        responses={**EMPTY_RESPONSES, 409: CONFLICT},
-    )
-    @action(
-        detail=True,
-        methods=["get", "put", "delete"],
-        parser_classes=[MultiPartParser],
-        content_negotiation_class=ImageNegotiation,
-    )
-    def image(self, request: Request, pk: int) -> FileResponse | Response:
-        if request.method in {"GET", "HEAD"}:
-            return read_image(self.get_object(), request)
-        with transaction.atomic():
-            item = self.get_editable_object()
-            if request.method == "DELETE":
-                replace_image(item, None)
-                return Response(status=204)
-            form = ImageUploadSerializer(data=request.data)
-            form.is_valid(raise_exception=True)
-            replace_image(item, form.validated_data["image"])
-        return Response(self.get_serializer(item).data)
+    def create(self, request: Request) -> Response:
+        # Валидация блокирует выбранный предмет до сохранения шаблона.
+        return super().create(request)
