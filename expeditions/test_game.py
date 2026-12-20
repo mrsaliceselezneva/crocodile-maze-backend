@@ -103,10 +103,14 @@ class GameTests(TestCase):
         self.assertFalse(row["locked"])
         response = self.client.get(path(self.first))
         self.assertIn("no-store", response.headers["Cache-Control"])
-        self.assertEqual(response.json(), {
+        state = response.json()
+        hero = state.pop("hero")
+        self.assertEqual((hero["health"], hero["max_health"], hero["coins"]), (10, 10, 0))
+        self.assertEqual(state, {
             **row, "steps": 10, "revision": 0, "position": 0, "checkpoint": None,
             "directions": ["UP"], "cell": "START", "visited": [0], "visited_exits": [1],
             "event": None, "encounter": None,
+            "log": [], "shop": None, "battle": None, "can_open": False,
         })
         self.assertFalse(Progress.objects.exists())
 
@@ -242,12 +246,12 @@ class GameTests(TestCase):
         self.assertEqual(self.bob_client.get(path(self.first)).json()["position"], 3)
         self.assertFalse(Progress.objects.filter(student=self.bob, assignment=second).exists())
 
-    def test_encounters_only_reveal_the_current_monster_or_mimic(self) -> None:
-        wolf = MonsterTemplate.objects.create(name="Волк", health=5, coins=1)
+    def test_encounters_only_reveal_the_current_monster_or_opened_mimic(self) -> None:
+        wolf = MonsterTemplate.objects.create(name="Волк", health=1, coins=1)
         wolf.attacks.create(effect="DAMAGE", value=2, speed=1)
         potion = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
         mimic = MonsterTemplate.objects.create(
-            name="Мимик", kind="MIMIC", health=7, coins=2, drop_item=potion, drop_chance=25
+            name="Мимик", kind="MIMIC", health=1, coins=2, drop_item=potion, drop_chance=25
         )
         maze = self.first.maze
         maze.placements = maze.placements[:2] + [
@@ -259,16 +263,30 @@ class GameTests(TestCase):
         self.assertIsNone(self.client.get(path(self.first)).json()["encounter"])
         first = self.step("UP", 0)
         self.assertEqual(first["encounter"], {
-            "name": "Волк", "kind": "MONSTER", "health": 5, "defense": 0, "coins": 1,
+            "name": "Волк", "kind": "MONSTER", "intelligence": "MOBILE",
+            "health": 1, "defense": 0, "coins": 1, "has_image": False,
             "attacks": [{"effect": "DAMAGE", "description": "", "value": 2, "speed": 1}],
             "drop_item_name": None, "drop_item_available": False, "drop_chance": 0,
         })
-        chest = self.step("RIGHT", 1)
+        def action(revision: int, name: str, **extra):
+            response = self.client.post(
+                path(self.first) + "action/", {"revision": revision, "action": name, **extra},
+                content_type="application/json",
+            )
+            self.assertEqual(response.status_code, 200, response.content)
+            return response.json()
+
+        self.assertEqual(action(1, "ATTACK", item_id=0)["event"], "VICTORY")
+        closed = self.step("RIGHT", 2)
+        self.assertTrue(closed["can_open"])
+        self.assertIsNone(closed["encounter"])
+        chest = action(3, "OPEN")
         self.assertEqual(chest["cell"], "CHEST")
         self.assertEqual(chest["encounter"]["kind"], "MIMIC")
         self.assertEqual(chest["encounter"]["drop_item_name"], "Зелье")
         self.assertEqual(chest["encounter"]["drop_chance"], 25)
-        old = self.step("DOWN", 2)
+        self.assertEqual(action(4, "ATTACK", item_id=0)["event"], "VICTORY")
+        old = self.step("DOWN", 5)
         self.assertEqual(old["cell"], "CHEST")
         self.assertIsNone(old["encounter"])
 

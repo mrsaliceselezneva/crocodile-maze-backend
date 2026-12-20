@@ -1,6 +1,7 @@
 from rest_framework import serializers
 
-from catalog.serializers import MonsterSerializer
+from catalog.models import MonsterTemplate
+from catalog.serializers import ItemEffectSerializer, MonsterSerializer
 from core.management_api import StrictSerializer
 from maze.models import ObjectType
 from maze.serializers import JsonInteger
@@ -11,6 +12,22 @@ from .game_rules import DIRECTION_CHOICES, GAME_ZONE
 class GameMoveSerializer(StrictSerializer):
     direction = serializers.ChoiceField(choices=DIRECTION_CHOICES)
     revision = JsonInteger(min_value=0, max_value=2**63 - 1)
+
+
+ACTIONS = ["OPEN", "ATTACK", "USE", "BUY", "SELL", "CLAIM"]
+
+
+class GameActionSerializer(StrictSerializer):
+    revision = JsonInteger(min_value=0, max_value=2**63 - 1)
+    action = serializers.ChoiceField(choices=ACTIONS)
+    item_id = JsonInteger(min_value=0, max_value=2**63 - 1, required=False)
+
+    def validate(self, attrs):
+        if attrs["action"] == "OPEN" and "item_id" in attrs:
+            raise serializers.ValidationError({"item_id": "Для открытия предмет не нужен."})
+        if attrs["action"] != "OPEN" and "item_id" not in attrs:
+            raise serializers.ValidationError({"item_id": "Укажите предмет."})
+        return attrs
 
 
 class GameSummarySerializer(serializers.Serializer):
@@ -38,13 +55,66 @@ class GameListSerializer(serializers.Serializer):
 
 
 class EncounterSerializer(MonsterSerializer):
+    has_image = serializers.SerializerMethodField()
+
+    def get_has_image(self, obj: MonsterTemplate) -> bool:
+        return bool(obj.image)
+
     # Ученику нужны только характеристики встречи, без административных ссылок и ID.
     class Meta(MonsterSerializer.Meta):
         fields = (
-            "name", "kind", "health", "defense", "coins", "attacks",
+            "name", "kind", "intelligence", "has_image", "health", "defense", "coins", "attacks",
             "drop_item_name", "drop_chance", "drop_item_available",
         )
         read_only_fields = fields
+
+
+class BattleSerializer(serializers.Serializer):
+    health = serializers.IntegerField()
+    defense = serializers.IntegerField()
+    remaining = serializers.IntegerField()
+    attack_index = serializers.IntegerField()
+
+
+class LootSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+
+
+class CombatOptionSerializer(LootSerializer):
+    description = serializers.CharField()
+    value = serializers.IntegerField()
+    speed = serializers.IntegerField()
+
+
+class HeroSerializer(serializers.Serializer):
+    health = serializers.IntegerField()
+    max_health = serializers.IntegerField()
+    defense = serializers.IntegerField()
+    coins = serializers.IntegerField()
+    pending = LootSerializer(many=True)
+    weapons = CombatOptionSerializer(many=True)
+    potions = CombatOptionSerializer(many=True)
+
+
+class OfferSerializer(LootSerializer):
+    illustration = serializers.CharField(allow_null=True)
+    has_image = serializers.BooleanField()
+    slot = serializers.CharField(allow_blank=True)
+    price = serializers.IntegerField()
+    category = serializers.CharField()
+    rarity = serializers.CharField()
+    size = serializers.CharField()
+    description = serializers.CharField()
+    action_type = serializers.CharField()
+    damage = serializers.IntegerField(allow_null=True)
+    defense = serializers.IntegerField(allow_null=True)
+    effects = ItemEffectSerializer(many=True)
+
+
+class ShopSerializer(serializers.Serializer):
+    buy = OfferSerializer(many=True)
+    sell = OfferSerializer(many=True)
 
 
 class GameStateSerializer(GameSummarySerializer):
@@ -59,5 +129,12 @@ class GameStateSerializer(GameSummarySerializer):
         child=serializers.IntegerField(min_value=0, max_value=15),
         help_text="В порядке visited. Биты открытых выходов вверх 1, вниз 2, влево 4, вправо 8.",
     )
-    event = serializers.ChoiceField(choices=["MOVE", "CAMP", "FINISH"], allow_null=True)
+    event = serializers.ChoiceField(
+        choices=["MOVE", "CAMP", "FINISH", "VICTORY", "DEATH", *ACTIONS], allow_null=True
+    )
     encounter = EncounterSerializer(allow_null=True)
+    can_open = serializers.BooleanField()
+    battle = BattleSerializer(allow_null=True)
+    hero = HeroSerializer()
+    shop = ShopSerializer(allow_null=True)
+    log = serializers.ListField(child=serializers.CharField())

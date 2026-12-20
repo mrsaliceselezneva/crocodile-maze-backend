@@ -13,10 +13,19 @@ class Progress(models.Model):
     )
     position = models.PositiveIntegerField("Текущая клетка")
     checkpoint = models.PositiveIntegerField("Последний костёр", null=True)
-    # Успешный ход — единственная операция, меняющая позицию. Его номер служит версией.
     moves = models.PositiveBigIntegerField("Сделано ходов", default=0)
+    actions = models.PositiveBigIntegerField("Действия без перемещения", default=0)
+    wounds = models.PositiveIntegerField("Потерянное здоровье", default=0)
+    cleared = models.JSONField("Побеждённые противники по клеткам", default=list)
+    battle = models.JSONField("Состояние боя", default=dict)
+    log = models.JSONField("Последние события", default=list)
     visited = models.JSONField("Посещённые клетки", default=list)
     finished_at = models.DateTimeField("Время финиша", null=True)
+
+    @property
+    def revision(self) -> int:
+        # У старых прохождений версия совпадает с количеством шагов.
+        return self.moves + self.actions
 
     class Meta:
         constraints = [

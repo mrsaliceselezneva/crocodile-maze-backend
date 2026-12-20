@@ -34,6 +34,25 @@ def share_pocket(slot: str, entries: list[InventoryItem]) -> bool:
     )
 
 
+def free_slot(items: list[InventoryItem], incoming: InventoryItem) -> str | None:
+    """Сначала ищем место в рюкзаке. Уже надетые вещи не переставляем."""
+    occupied: dict[str, list[InventoryItem]] = {}
+    for entry in items:
+        for cell in footprint(entry, entry.slot):
+            occupied.setdefault(cell, []).append(entry)
+    for slot in (*BAG, *POCKETS, *HANDS, "armor", "accessory"):
+        try:
+            target = footprint(incoming, slot)
+        except StateConflict:
+            continue
+        if all(
+            cell not in occupied or share_pocket(cell, [incoming, *occupied[cell]])
+            for cell in target
+        ):
+            return slot
+    return None
+
+
 def store_two_handed(occupied: set[str], preferred: str) -> str:
     candidates = [cell for cell, adjacent in zip(BAG, BAG[1:]) if not {cell, adjacent} & occupied]
     if not candidates:

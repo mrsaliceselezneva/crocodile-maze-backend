@@ -1,5 +1,7 @@
+from django.http import FileResponse
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import BasePermission
@@ -7,13 +9,16 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from catalog.images import ImageNegotiation, read_image
 from core.management_api import ACCESS_ERRORS, CONFLICT, DETAIL_ERRORS, INVALID
 from users.authentication import SessionJWTAuthentication
 from users.models import Role
 from users.serializers import DetailErrorSerializer
 
-from .game import game_list, play
-from .game_serializers import GameListSerializer, GameMoveSerializer, GameStateSerializer
+from .game import game_list, play, visible_image
+from .game_serializers import (
+    GameActionSerializer, GameListSerializer, GameMoveSerializer, GameStateSerializer,
+)
 
 GAME_ERRORS = {
     401: ACCESS_ERRORS[401],
@@ -66,3 +71,30 @@ class GameMoveView(GameView):
         form.is_valid(raise_exception=True)
         state = play(request.user, pk, **form.validated_data)
         return Response(GameStateSerializer(state).data)
+
+
+class GameActionView(GameView):
+    @extend_schema(
+        summary="Открыть сундук, провести раунд боя, выпить зелье, торговать или забрать добычу",
+        request=GameActionSerializer,
+        responses={400: INVALID, **STATE_RESPONSES},
+    )
+    def post(self, request: Request, pk: int) -> Response:
+        form = GameActionSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        return Response(GameStateSerializer(play(request.user, pk, **form.validated_data)).data)
+
+
+class GameImageView(GameView):
+    content_negotiation_class = ImageNegotiation
+
+    @extend_schema(
+        summary="Изображение текущего противника или товара на клетке торговца",
+        responses={
+            **{(200, f"image/{fmt}"): OpenApiTypes.BINARY for fmt in ("png", "jpeg", "webp")},
+            **GAME_ERRORS, 404: DETAIL_ERRORS[404],
+            406: OpenApiResponse(OpenApiTypes.OBJECT, description="Формат недоступен."),
+        },
+    )
+    def get(self, request: Request, pk: int, item_id: int | None = None) -> FileResponse:
+        return read_image(visible_image(request.user.pk, pk, item_id), request)

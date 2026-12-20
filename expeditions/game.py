@@ -1,16 +1,20 @@
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from django.db import transaction
 from django.db.models import Exists, OuterRef, QuerySet
+from django.db.models.fields.files import FieldFile
 from django.utils.timezone import now as current_time
 from rest_framework.exceptions import NotFound, PermissionDenied
 
 from catalog.models import MonsterKind, MonsterTemplate
 from core.management_api import StateConflict
+from inventory.trade import merchant, stock, trade
 from maze.models import Maze, MazeStatus, ObjectType
 from users.models import User
 
+from .combat import battle_state, fight, hero
 from .game_rules import DIRECTIONS, destination, exit_mask, midnight
 from .models import Assignment, Membership, Progress, StepBalance
 
@@ -89,62 +93,117 @@ def _locked(assignment: Assignment, student_id: int, now: datetime) -> bool:
     ).exclude(won_at__lt=midnight(now)).exists()
 
 
-def _encounter(cell: dict[str, Any] | None) -> MonsterTemplate | None:
-    if not cell or not cell.get("monster_id"):
-        return None
-    return MonsterTemplate.objects.filter(
-        pk=cell["monster_id"], is_active=True, is_archived=False
-    ).select_related("drop_item").prefetch_related("attacks").first()
+@dataclass(frozen=True)
+class Cell:
+    kind: str
+    enemy: MonsterTemplate | None = None
+    can_open: bool = False
 
 
-def _position(maze: Maze, progress: Progress | None) -> int:
-    if progress:
-        return progress.position
-    return next(obj["index"] for obj in maze.placements if obj["type"] == ObjectType.START)
+def _cell(maze: Maze, progress: Progress, *, lock: bool = False) -> Cell:
+    if progress.position in progress.cleared:
+        return Cell("EMPTY")
+    obj = next((row for row in maze.placements if row["index"] == progress.position), None)
+    if not obj:
+        return Cell("EMPTY")
+    if not obj.get("monster_id"):
+        return Cell(obj["type"])
+    templates = MonsterTemplate.objects.filter(
+        pk=obj["monster_id"], is_active=True, is_archived=False
+    ).select_related("drop_item").prefetch_related("attacks")
+    if lock:
+        templates = templates.select_for_update(of=("self",))
+    monster = templates.first()
+    if not monster:
+        return Cell("EMPTY")
+    if monster.kind == MonsterKind.MIMIC:
+        # В старых схемах мимики встречаются как MONSTER. До открытия скрываем награду.
+        if not progress.battle:
+            return Cell(ObjectType.CHEST, can_open=True)
+        return Cell(ObjectType.CHEST, monster)
+    return Cell(ObjectType.MONSTER, monster)
+
+
+def visible_image(student_id: int, assignment_id: int, item_id: int | None) -> FieldFile:
+    # Не открываем ученику каталог. Изображения доступны только в текущей встрече.
+    assignment = _assignments(student_id).defer("maze__walls").filter(pk=assignment_id).first()
+    if not assignment or _locked(assignment, student_id, current_time()):
+        raise NotFound()
+    progress = Progress.objects.filter(assignment=assignment, student_id=student_id).first()
+    if not progress:
+        raise NotFound()
+    cell = _cell(assignment.maze, progress)
+    if item_id is None and cell.enemy:
+        return cell.enemy.image
+    if item_id is not None and cell.kind == ObjectType.MERCHANT:
+        item = stock().only("image").filter(pk=item_id).first()
+        if item:
+            return item.image
+    raise NotFound()
 
 
 def _state(
-    assignment: Assignment, progress: Progress | None, steps: int, now: datetime, event: str | None
+    assignment: Assignment, progress: Progress, steps: int, now: datetime, event: str | None
 ) -> dict[str, Any]:
     maze = assignment.maze
-    position = _position(maze, progress)
-    visited = progress.visited if progress else [position]
-    cell = next((obj for obj in maze.placements if obj["index"] == position), None)
-    encounter = _encounter(cell)
-    cell_type = cell["type"] if cell else "EMPTY"
-    if encounter:
-        # В старых схемах мимики встречаются как MONSTER. Повторяем правило редактора.
-        cell_type = ObjectType.CHEST if encounter.kind == MonsterKind.MIMIC else ObjectType.MONSTER
-    mask = exit_mask(maze, position)
+    cell = _cell(maze, progress)
+    mask = 0 if cell.enemy else exit_mask(maze, progress.position)
     return {
         **_summary(assignment, progress, now),
         "steps": steps,
-        "revision": progress.moves if progress else 0,
-        "position": position,
-        "checkpoint": progress.checkpoint if progress else None,
+        "revision": progress.revision,
+        "position": progress.position,
+        "checkpoint": progress.checkpoint,
         "directions": [name for name, flag in DIRECTIONS.items() if mask & flag],
-        "cell": cell_type,
-        "visited": visited,
-        "visited_exits": [exit_mask(maze, index) for index in visited],
-        "encounter": encounter,
+        "cell": cell.kind,
+        "visited": progress.visited,
+        "visited_exits": [exit_mask(maze, index) for index in progress.visited],
+        "encounter": cell.enemy,
+        "can_open": cell.can_open,
+        "battle": battle_state(cell.enemy, progress) if cell.enemy else None,
+        "hero": hero(progress.student_id, progress),
+        "shop": merchant(progress.student_id) if cell.kind == ObjectType.MERCHANT else None,
         "event": event,
+        "log": progress.log,
     }
+
+
+def _act(maze: Maze, progress: Progress, action: str, item_id: int | None) -> str:
+    cell = _cell(maze, progress, lock=True)
+    progress.log = []
+    if action == "OPEN":
+        if not cell.can_open:
+            raise StateConflict("Здесь нет закрытого сундука.")
+        progress.battle = {"opened": True}
+        progress.log.append("В сундуке спрятался мимик!")
+        return action
+    if item_id is None:
+        raise StateConflict("Выбери предмет для действия.")
+    if action in ("ATTACK", "USE"):
+        return fight(progress, cell.enemy, action, item_id)
+    if cell.enemy:
+        raise StateConflict("Сначала заверши бой.")
+    if action != "CLAIM" and cell.kind != ObjectType.MERCHANT:
+        raise StateConflict("На этой клетке нет торговца.")
+    progress.log.append(trade(progress.student_id, action, item_id))
+    return action
 
 
 @transaction.atomic
 def play(
-    student: User, assignment_id: int, *, direction: str | None = None, revision: int | None = None
+    student: User, assignment_id: int, *, direction: str | None = None, revision: int | None = None,
+    action: str | None = None, item_id: int | None = None,
 ) -> dict[str, Any]:
-    move = direction is not None
+    changing = direction is not None or action is not None
     assignments = _assignments(student.pk)
-    if move:
+    if changing:
         # Общая строка назначения защищает первый финиш. Победителя читаем по FK
         # после блокировки: LEFT JOIN мог видеть старую версию во время ожидания.
         assignments = assignments.select_for_update(of=("self",))
     assignment = assignments.filter(pk=assignment_id).first()
     if assignment is None:
         raise NotFound("Лабиринт недоступен.")
-    if move:
+    if changing:
         if not Membership.objects.select_for_update().filter(
             group_id=assignment.group_id, student_id=student.pk
         ).exists():
@@ -156,35 +215,45 @@ def play(
 
     balances = StepBalance.objects.filter(student_id=student.pk)
     records = Progress.objects.filter(assignment=assignment, student_id=student.pk)
-    if move:
+    if changing:
         balances = balances.select_for_update()
         records = records.select_for_update()
     balance = balances.first()
     progress = records.first()
     steps = balance.steps if balance else 0
     now = current_time()
-    finished = progress and progress.finished_at
+    maze = assignment.maze
+    if progress is None:
+        start = next(cell["index"] for cell in maze.placements if cell["type"] == ObjectType.START)
+        progress = Progress(assignment=assignment, student=student, position=start, visited=[start])
+    finished = progress.finished_at
     if not finished and _locked(assignment, student.pk, now):
         raise StateConflict("Сначала пройди предыдущий лабиринт группы.")
-    if not move:
+    if not changing:
         return _state(assignment, progress, steps, now, None)
 
-    if revision != (progress.moves if progress else 0):
+    if revision != progress.revision:
         raise StateConflict("Этот ход уже обработан. Обнови состояние игры.")
     if finished:
         raise StateConflict("Ты уже на финише.")
     if assignment.won_at and now >= midnight(assignment.won_at, 1):
         raise StateConflict("Игра завершена.")
+    if action is not None:
+        event = _act(maze, progress, action, item_id)
+        progress.actions += 1
+        progress.save()
+        return _state(assignment, progress, steps, now, event)
+
+    if _cell(maze, progress, lock=True).enemy:
+        raise StateConflict("Сначала заверши бой.")
     if not balance or not balance.steps:
         raise StateConflict("Шагов больше нет.")
-    maze = assignment.maze
-    position = _position(maze, progress)
-    target = destination(maze, position, direction)
+    target = destination(maze, progress.position, direction)
     if target is None:
         raise StateConflict("В этом направлении нет прохода.")
 
-    if progress is None:
-        progress = Progress(assignment=assignment, student=student, visited=[position])
+    progress.log = []
+    progress.battle = {}
     progress.position = target
     progress.moves += 1
     if target not in progress.visited:
@@ -193,6 +262,8 @@ def play(
     cell = next((obj for obj in maze.placements if obj["index"] == target), None)
     if cell and cell["type"] == ObjectType.CAMP:
         progress.checkpoint = target
+        progress.wounds = 0
+        progress.log.append("Костёр. Здоровье восстановлено, точка возврата сохранена.")
         event = "CAMP"
     if cell and cell["type"] == ObjectType.FINISH:
         progress.finished_at = now
