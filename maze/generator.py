@@ -1,0 +1,146 @@
+"""Генерация заготовки без доступа к каталогу и без записи в базу."""
+
+from collections.abc import Mapping, Sequence
+from itertools import pairwise
+from random import Random
+
+from .limits import MAX_SIDE, MIN_SIDE
+
+
+def _open(walls: list[int], a: int, b: int) -> None:
+    # Общая стена записана только у клетки слева (бит 1) или снизу (бит 2).
+    walls[min(a, b)] &= ~(1 if abs(a - b) == 1 else 2)
+
+
+def _grow(width: int, height: int, route: list[int], rng: Random) -> tuple[list[int], int, int]:
+    """Продолжить обход в глубину из заданного пути. Возвращает стены, финиш и длину."""
+    walls = [
+        (1 if x + 1 < width else 0) | (2 if y + 1 < height else 0)
+        for y in range(height)
+        for x in range(width)
+    ]
+    seen = bytearray(width * height)
+    seen[route[0]] = 1
+    for a, b in pairwise(route):
+        _open(walls, a, b)
+        seen[b] = 1
+
+    # Открываем проходы только в новые клетки. Поэтому обход строит дерево,
+    # а глубина в стеке равна длине единственного пути от старта.
+    stack = route.copy()
+    finish, length = stack[-1], len(stack) - 1
+    while stack:
+        cell = stack[-1]
+        x = cell % width
+        choices = []
+        if x > 0 and not seen[cell - 1]:
+            choices.append(cell - 1)
+        if x + 1 < width and not seen[cell + 1]:
+            choices.append(cell + 1)
+        if cell >= width and not seen[cell - width]:
+            choices.append(cell - width)
+        if cell + width < len(seen) and not seen[cell + width]:
+            choices.append(cell + width)
+        if not choices:
+            stack.pop()
+            continue
+        target = rng.choice(choices)
+        _open(walls, cell, target)
+        seen[target] = 1
+        stack.append(target)
+        if len(stack) - 1 > length:
+            finish, length = target, len(stack) - 1
+    return walls, finish, length
+
+
+def _long_route(width: int, height: int, rng: Random) -> list[int]:
+    """Построить путь через все клетки без перебора даже для нечётных размеров."""
+    # В каждом квадрате 2×2 обходим четыре клетки по часовой стрелке.
+    # Присоединяем квадрат к соседу слева или снизу, меняя местами выходы
+    # на общей границе. Два цикла сливаются в один, клетки не повторяются.
+    successor = [0] * (width * height)
+    for y in range(0, height - 1, 2):
+        for x in range(0, width - 1, 2):
+            a = y * width + x
+            b, c, d = a + width, a + width + 1, a + 1
+            successor[a], successor[b], successor[c], successor[d] = b, c, d, a
+
+            # На нечётной стороне включаем в цикл ещё две соседние клетки
+            # вдоль свободного края блока. Это сохраняет выбор точки разрыва
+            # даже на узких полях шириной или высотой в две клетки.
+            if x + 3 == width:
+                successor[c], successor[c + 1], successor[d + 1] = c + 1, d + 1, d
+            if y + 3 == height:
+                successor[b], successor[b + width], successor[c + width] = b + width, c + width, c
+
+            if x and (not y or rng.randrange(2)):
+                i, j = a, b - 1
+            elif y:
+                i, j = d, a - width
+            else:
+                continue
+            successor[i], successor[j] = successor[j], successor[i]
+
+    # При двух нечётных сторонах остаётся одна угловая клетка.
+    # Из неё можно войти в цикл через любого из двух соседей.
+    size = width * height
+    route = []
+    if size % 2:
+        route.append(size - 1)
+        entry = rng.choice((size - 2, size - width - 1))
+    else:
+        entry = rng.randrange(size)
+    while len(route) < size:
+        route.append(entry)
+        entry = successor[entry]
+    if size % 2 and rng.randrange(2):
+        route = [size - 1 - cell for cell in route]  # Поворот на 180°.
+    return route
+
+
+def generate(
+    width: int,
+    height: int,
+    min_path: int,
+    camps: int = 0,
+    chests: int = 0,
+    merchants: int = 0,
+    monsters: Sequence[Mapping[str, int]] = (),
+    seed: int | None = None,
+) -> dict:
+    """Сгенерировать связную карту с путём не короче min_path шагов."""
+    size = width * height
+    if not (MIN_SIDE <= width <= MAX_SIDE and MIN_SIDE <= height <= MAX_SIDE):
+        raise ValueError("Недопустимый размер поля.")
+    if not 1 <= min_path < size:
+        raise ValueError("Недопустимая длина пути.")
+    counts = [camps, chests, merchants, *(row["count"] for row in monsters)]
+    total = sum(counts)
+    if min(counts) < 0 or total > size - 2:
+        raise ValueError("Недопустимое количество объектов.")
+
+    rng = Random(seed)
+    start = rng.randrange(size)
+    walls, finish, length = _grow(width, height, [start], rng)
+    if length < min_path:
+        # Вместо повторных попыток резервируем участок нужной длины.
+        # Второй обход лишь достраивает ветви и не может сократить маршрут.
+        route = _long_route(width, height, rng)
+        offset = rng.randrange(size - min_path)
+        start = route[offset]
+        walls, finish, _ = _grow(width, height, route[offset:offset + min_path + 1], rng)
+
+    if rng.randrange(2):
+        start, finish = finish, start
+    objects = [{"index": start, "type": "START"}, {"index": finish, "type": "FINISH"}]
+    if total:
+        free = [i for i in range(size) if i != start and i != finish]
+        slots = iter(rng.sample(free, total))
+        for kind, count in (("CAMP", camps), ("CHEST", chests), ("MERCHANT", merchants)):
+            objects.extend({"index": next(slots), "type": kind} for _ in range(count))
+        for monster in monsters:
+            objects.extend(
+                {"index": next(slots), "type": "MONSTER", "monster_id": monster["monster_id"]}
+                for _ in range(monster["count"])
+            )
+    return {"width": width, "height": height, "walls": walls, "objects": objects}

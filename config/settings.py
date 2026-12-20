@@ -32,10 +32,14 @@ INSTALLED_APPS = [
     "users.apps.UsersConfig",
     "catalog.apps.CatalogConfig",
     "inventory.apps.InventoryConfig",
+    "maze.apps.MazeConfig",
     "rest_framework_simplejwt.token_blacklist",
 ]
 
 AUTH_USER_MODEL = "users.User"
+
+# Сетка 200 × 200 с объектами и ID шаблонов может превысить стандартные 2,5 МиБ.
+DATA_UPLOAD_MAX_MEMORY_SIZE = 4 * 1024 * 1024
 
 REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
@@ -56,6 +60,8 @@ SIMPLE_JWT = {
 
 SPECTACULAR_SETTINGS = {
     "ENUM_NAME_OVERRIDES": {
+        "MazeStatusEnum": "maze.models.MazeStatus",
+        "MazeWriteStatusEnum": "maze.serializers.WRITABLE_STATUSES",
         "RoleEnum": "users.models.Role.Code",
         "UserCreationRoleEnum": "users.management_serializers.ADMISSION_ROLE_CHOICES",
     },

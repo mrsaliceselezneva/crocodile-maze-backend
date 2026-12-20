@@ -79,6 +79,8 @@ class TemplateViewSet(AdminViewSet):
         try:
             delete_template_permanently(template)
         except ProtectedError:
+            if isinstance(template, MonsterTemplate):
+                raise StateConflict("Сначала уберите монстра из лабиринтов.") from None
             raise StateConflict(
                 "Этот предмет выбран наградой мимика. Сначала измените награду."
             ) from None
