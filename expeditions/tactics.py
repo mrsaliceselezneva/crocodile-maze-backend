@@ -1,4 +1,4 @@
-"""Выбор действия по весам и личный опыт умного противника."""
+"""Изначально все приёмы равновероятны. Настроек вероятности в каталоге нет."""
 
 from random import choices
 
@@ -7,7 +7,7 @@ from catalog.models import (
 )
 
 
-def _smart(monster: MonsterTemplate) -> bool:
+def smart(monster: MonsterTemplate) -> bool:
     return monster.kind != MonsterKind.MIMIC and monster.intelligence == MonsterIntelligence.SMART
 
 
@@ -18,29 +18,32 @@ def _key(index: int, attack: MonsterAttack, player: dict) -> str:
     return f"{index}:{min(player['defense'], 4)}"
 
 
-def probabilities(monster: MonsterTemplate, memory: dict, player: dict, battle: dict) -> list[float]:
+def probabilities(
+    monster: MonsterTemplate, memory: dict, player: dict, battle: dict, budget: int = 2,
+) -> list[float]:
     weights = []
     for index, attack in enumerate(monster.attacks.all()):
-        factor = 1.0
-        if _smart(monster):
+        if attack.speed > budget:
+            weights.append(0)
+            continue
+        if smart(monster):
             key = _key(index, attack, player)
-            if key in memory:
-                factor = memory[key]
-                if attack.effect == AttackEffect.HEAL and battle["health"] >= monster.health:
-                    factor = 0.25
-        weights.append(attack.weight * factor)
+            factor = memory.get(key, 1.0)
+            if key in memory and attack.effect == AttackEffect.HEAL and battle["health"] >= monster.health:
+                factor = 0.25
+        else:
+            factor = 1 / (1 + battle.get("uses", {}).get(str(index), 0))
+        weights.append(factor)
     total = sum(weights)
-    return [100 * weight / total for weight in weights]
+    return [100 * weight / total for weight in weights] if total else weights
 
 
 def choose(chances: list[float]) -> int:
-    return choices(range(len(chances)), weights=chances)[0] if chances else -1
+    return choices(range(len(chances)), weights=chances)[0] if any(chances) else -1
 
 
-def learn(
-    monster: MonsterTemplate, memory: dict, player: dict, battle: dict, index: int, benefit: int,
-) -> None:
-    if not _smart(monster):
+def learn(monster: MonsterTemplate, memory: dict, player: dict, index: int, benefit: int) -> None:
+    if not smart(monster):
         return
     attacks = list(monster.attacks.all())
     if not 0 <= index < len(attacks):

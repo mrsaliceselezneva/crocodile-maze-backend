@@ -86,10 +86,14 @@ class TemplateSerializer(serializers.ModelSerializer):
         return request.build_absolute_uri(url) if request is not None else url
 
 
+PLAYABLE_CATEGORIES = [c for c in ItemCategory if c != ItemCategory.ACCESSORY]
+
+
 class ItemSerializer(TemplateSerializer):
+    category = serializers.ChoiceField(choices=PLAYABLE_CATEGORIES, read_only=True)
     image_route = "admin-item-image"
     hands_required = serializers.IntegerField(
-        read_only=True, help_text="Для оружия 1 или 2 руки, для остальных предметов 0."
+        read_only=True, help_text="Для оружия и щита 1 или 2 руки, для остальных предметов 0."
     )
     fits_in_pocket = serializers.BooleanField(
         read_only=True, help_text="Только маленькие предметы помещаются в карман."
@@ -106,13 +110,14 @@ class ItemSerializer(TemplateSerializer):
         read_only_fields = fields
 
 class ItemWriteSerializer(StrictModelSerializer):
+    category = serializers.ChoiceField(choices=PLAYABLE_CATEGORIES)
     damage = serializers.IntegerField(
         min_value=1, max_value=2_147_483_647, allow_null=True, required=False,
         help_text="Урон. Обязателен только у оружия.",
     )
     defense = serializers.IntegerField(
         min_value=1, max_value=2_147_483_647, allow_null=True, required=False,
-        help_text="Защита. Обязательна только у брони.",
+        help_text="Защита. Обязательна у брони и щита.",
     )
     effects = ItemEffectSerializer(many=True, required=False)
 
@@ -151,17 +156,17 @@ class ItemWriteSerializer(StrictModelSerializer):
 
         slot = {
             ItemCategory.WEAPON: "hands",
+            ItemCategory.SHIELD: "hands",
             ItemCategory.ARMOR: "body",
-            ItemCategory.ACCESSORY: "accessory",
         }.get(category, "")
         if self.instance is None and category in (ItemCategory.WEAPON, ItemCategory.ARMOR):
             attrs.setdefault("size", ItemSize.LARGE)
 
-        for field, owner, label in (
-            ("damage", ItemCategory.WEAPON, "урон"),
-            ("defense", ItemCategory.ARMOR, "защиту"),
+        for field, categories, label in (
+            ("damage", (ItemCategory.WEAPON,), "урон"),
+            ("defense", (ItemCategory.ARMOR, ItemCategory.SHIELD), "защиту"),
         ):
-            if category == owner:
+            if category in categories:
                 if attrs.get(field, getattr(self.instance, field, None)) is None:
                     raise serializers.ValidationError({field: [f"Укажите {label}."]})
             elif attrs.get(field) is not None:
@@ -184,11 +189,11 @@ class ItemWriteSerializer(StrictModelSerializer):
 
 
 class ItemListQuerySerializer(ListQuerySerializer):
-    category = serializers.ChoiceField(choices=ItemTemplate.Category.choices, required=False)
+    category = serializers.ChoiceField(choices=PLAYABLE_CATEGORIES, required=False)
     rarity = serializers.ChoiceField(choices=ItemTemplate.Rarity.choices, required=False)
     is_usable = serializers.BooleanField(required=False)
     is_equippable = serializers.BooleanField(required=False)
-    equipment_slot = serializers.ChoiceField(choices=("hands", "body", "accessory"), required=False)
+    equipment_slot = serializers.ChoiceField(choices=("hands", "body"), required=False)
     size = serializers.ChoiceField(choices=ItemSize.choices, required=False)
     action_type = serializers.ChoiceField(choices=ActionType.choices, required=False)
     is_archived = serializers.BooleanField(default=False, help_text="true — только архив.")
@@ -202,23 +207,18 @@ class ItemPageSerializer(AdminPageSerializer):
 
 
 class MonsterAttackSerializer(StrictModelSerializer):
-    weight = serializers.IntegerField(
-        min_value=1, max_value=100, required=False,
-        help_text="Вес действия от 1 до 100. По умолчанию 1. Шанс равен доле веса в общей сумме.",
-    )
-
     class Meta:
         model = MonsterAttack
-        fields = ("effect", "description", "value", "speed", "weight")
+        fields = ("effect", "description", "value", "speed")
 
     def to_internal_value(self, data: Any) -> dict[str, Any]:
         check_json_types(
-            data, description=(str,), effect=(str,), value=(int,), speed=(int,), weight=(int,)
+            data, description=(str,), effect=(str,), value=(int,), speed=(int,)
         )
         return super().to_internal_value(data)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        # PATCH шаблона заменяет список целиком. Пропустить можно описание и вес.
+        # PATCH шаблона заменяет список целиком. Пропустить можно только описание.
         missing = {
             key: ["Обязательное поле."]
             for key, field in self.fields.items() if field.required and key not in attrs
@@ -331,7 +331,7 @@ class MonsterWriteSerializer(StrictModelSerializer):
         if item_id != previous:
             # Блокируем предмет до записи связи. Архивирование не разрывает старую связь.
             try:
-                attrs["drop_item"] = ItemTemplate.objects.select_for_update().get(
+                attrs["drop_item"] = ItemTemplate.objects.select_for_update().exclude(category=ItemCategory.ACCESSORY).get(
                     pk=item_id, is_active=True, is_archived=False
                 )
             except ItemTemplate.DoesNotExist:

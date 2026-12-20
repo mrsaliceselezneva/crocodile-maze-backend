@@ -19,7 +19,6 @@ class Progress(models.Model):
     cleared = models.JSONField("Побеждённые противники по клеткам", default=list)
     # Ключом служит исходная клетка, даже если на карте несколько одинаковых монстров.
     patrols = models.JSONField("Позиции и история обхода монстров", default=dict)
-    lessons = models.JSONField("Опыт противников в этом прохождении", default=dict)
     battle = models.JSONField("Состояние боя", default=dict)
     log = models.JSONField("Последние события", default=list)
     visited = models.JSONField("Посещённые клетки", default=list)
@@ -35,4 +34,18 @@ class Progress(models.Model):
             models.UniqueConstraint(
                 fields=["assignment", "student"], name="progress_unique_student_assignment"
             ),
+        ]
+
+
+class MonsterExperience(models.Model):
+    """Опыт одного типа умного противника против конкретного ученика на всех картах."""
+
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    monster = models.ForeignKey("catalog.MonsterTemplate", on_delete=models.CASCADE)
+    attacks = models.JSONField("Порядок действий", default=list)
+    scores = models.JSONField("Результативность приёмов", default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["student", "monster"], name="unique_monster_experience"),
         ]

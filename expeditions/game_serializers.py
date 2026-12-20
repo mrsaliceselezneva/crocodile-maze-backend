@@ -12,21 +12,31 @@ from .game_rules import DIRECTION_CHOICES, GAME_ZONE
 class GameMoveSerializer(StrictSerializer):
     direction = serializers.ChoiceField(choices=DIRECTION_CHOICES)
     revision = JsonInteger(min_value=0, max_value=2**63 - 1)
+    confirmed = serializers.BooleanField(required=False, help_text="Подтверждён переход в занятую боем клетку.")
+
+    def validate_confirmed(self, value):
+        if type(self.initial_data["confirmed"]) is not bool:
+            raise serializers.ValidationError("Подтверждение должно быть логическим значением.")
+        return value
 
 
-ACTIONS = ["OPEN", "ATTACK", "USE", "BUY", "SELL", "CLAIM"]
+ACTIONS = ["OPEN", "ATTACK", "GUARD", "SWAP", "END_TURN", "USE", "BUY", "SELL", "CLAIM"]
 
 
 class GameActionSerializer(StrictSerializer):
     revision = JsonInteger(min_value=0, max_value=2**63 - 1)
     action = serializers.ChoiceField(choices=ACTIONS)
     item_id = JsonInteger(min_value=0, max_value=2**63 - 1, required=False)
+    hand_id = JsonInteger(min_value=1, max_value=2**63 - 1, required=False)
 
     def validate(self, attrs):
-        if attrs["action"] == "OPEN" and "item_id" in attrs:
-            raise serializers.ValidationError({"item_id": "Для открытия предмет не нужен."})
-        if attrs["action"] != "OPEN" and "item_id" not in attrs:
-            raise serializers.ValidationError({"item_id": "Укажите предмет."})
+        if ("hand_id" in attrs) != (attrs["action"] == "SWAP"):
+            raise serializers.ValidationError({"hand_id": ["Предмет в руке указывается только для обмена."]})
+        if attrs["action"] in ("OPEN", "END_TURN"):
+            if "item_id" in attrs:
+                raise serializers.ValidationError({"item_id": ["Для этого действия предмет не нужен."]})
+        elif "item_id" not in attrs:
+            raise serializers.ValidationError({"item_id": ["Укажите предмет."]})
         return attrs
 
 
@@ -72,7 +82,9 @@ class EncounterSerializer(MonsterSerializer):
 class BattleSerializer(serializers.Serializer):
     health = serializers.IntegerField()
     defense = serializers.IntegerField()
-    remaining = serializers.IntegerField()
+    monster_first = serializers.BooleanField()
+    round = serializers.IntegerField(min_value=1)
+    remaining = serializers.IntegerField(min_value=1, max_value=2, help_text="Остаток действий ученика в раунде.")
     attack_index = serializers.IntegerField()
     chances = serializers.ListField(child=serializers.FloatField(min_value=0, max_value=100))
     learned = serializers.BooleanField()
@@ -89,6 +101,14 @@ class CombatOptionSerializer(LootSerializer):
     speed = serializers.IntegerField()
 
 
+class SwapSerializer(serializers.Serializer):
+    item_id = serializers.IntegerField()
+    hand_id = serializers.IntegerField()
+    incoming = serializers.CharField()
+    outgoing = serializers.CharField()
+    to_bag = serializers.BooleanField()
+
+
 class HeroSerializer(serializers.Serializer):
     health = serializers.IntegerField()
     max_health = serializers.IntegerField()
@@ -96,6 +116,8 @@ class HeroSerializer(serializers.Serializer):
     coins = serializers.IntegerField()
     pending = LootSerializer(many=True)
     weapons = CombatOptionSerializer(many=True)
+    shields = CombatOptionSerializer(many=True)
+    swaps = SwapSerializer(many=True)
     potions = CombatOptionSerializer(many=True)
 
 

@@ -98,7 +98,7 @@ class Passages:
         return min(nearby, key=lambda i: seen[str(i)], default=start)
 
 
-def advance(maze: Maze, progress: Progress) -> None:
+def advance(maze: Maze, progress: Progress) -> bool:
     """Один успешный шаг игрока даёт каждому патрулю не более одного перехода."""
     cleared = set(progress.cleared)
     homes = {
@@ -106,7 +106,7 @@ def advance(maze: Maze, progress: Progress) -> None:
         if row.get("monster_id") and row["index"] not in cleared
     }
     if not homes:
-        return
+        return False
     templates = MonsterTemplate.objects.filter(
         pk__in=set(homes.values()), is_active=True, is_archived=False,
     ).only("kind", "intelligence", "radius").in_bulk()
@@ -128,6 +128,7 @@ def advance(maze: Maze, progress: Progress) -> None:
         elif at != progress.position:
             moving.append((home, template, at))
 
+    caught = False
     paths = Passages(maze, safe)
     for home, template, at in moving:
         free = [n for n in paths.neighbors(at) if n not in occupied]
@@ -159,4 +160,6 @@ def advance(maze: Maze, progress: Progress) -> None:
         state["at"] = to
         seen[str(to)] = progress.moves
         if to == progress.position:
+            caught = True
             progress.log.append("Монстр настиг тебя!" if hunting else "На пути появился монстр!")
+    return caught

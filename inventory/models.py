@@ -5,8 +5,9 @@ from django.dispatch import receiver
 
 HANDS = ("right_hand", "left_hand")
 POCKETS = ("pocket_1", "pocket_2")
-BAG = tuple(f"bag_{index}" for index in range(1, 7))
-SLOTS = (*HANDS, *POCKETS, *BAG, "armor", "accessory")
+BAG = ("bag_1", "bag_2")
+ARMOR = ("armor_1", "armor_2")
+SLOTS = (*HANDS, *POCKETS, *BAG, *ARMOR)
 
 
 class Inventory(models.Model):

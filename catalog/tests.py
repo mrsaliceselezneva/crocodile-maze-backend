@@ -168,6 +168,14 @@ class ItemCatalogTests(TestCase):
                 self.assertEqual(result.status_code, 400)
         self.assertFalse(ItemTemplate.objects.exists())
 
+    def test_accessories_are_hidden_and_cannot_be_created(self) -> None:
+        old = ItemTemplate.objects.create(name="Кольцо", category="ACCESSORY")
+        self.assertEqual(self.client.get(f"{ITEMS}{old.pk}/").status_code, 404)
+        self.assertEqual(self.client.get(ITEMS).json()["results"], [])
+        self.assertEqual(self.client.post(
+            ITEMS, {"name": "Кольцо", "category": "ACCESSORY"}, content_type=JSON
+        ).status_code, 400)
+
     def test_category_determines_slot_and_stats_on_changes(self) -> None:
         url = self.create(size="SMALL")
         weapon = self.client.get(url).json()
@@ -182,7 +190,6 @@ class ItemCatalogTests(TestCase):
         self.assertEqual(self.client.get(url).json(), weapon)
         for category, slot, stat in (
             ("ARMOR", "body", {"defense": 6}),
-            ("ACCESSORY", "accessory", {}),
             ("CONSUMABLE", "", {}),
             ("WEAPON", "hands", {"damage": 5}),
         ):
@@ -200,6 +207,20 @@ class ItemCatalogTests(TestCase):
             self.assertEqual(data["hands_required"], 1 if category == "WEAPON" else 0)
             self.assertTrue(data["fits_in_pocket"])
 
+    def test_shields_require_defense_and_can_share_hands_with_small_weapons(self) -> None:
+        data = {"name": "Щит", "category": "SHIELD"}
+        for bad in ({}, {"damage": 1, "defense": 1}, {"defense": 0}, {"defense": None}):
+            self.assertEqual(self.client.post(ITEMS, {**data, **bad}, content_type=JSON).status_code, 400)
+        response = self.client.post(ITEMS, {**data, "defense": 4}, content_type=JSON)
+        self.assertEqual(response.status_code, 201, response.content)
+        shield = response.json()
+        self.assertEqual((shield["equipment_slot"], shield["hands_required"]), ("hands", 1))
+        self.assertEqual((shield["size"], shield["action_type"]), ("SMALL", "QUICK"))
+        self.assertEqual(self.page(category="SHIELD", equipment_slot="hands")["count"], 1)
+        item = ItemTemplate.objects.get(pk=shield["id"])
+        self.assertTrue(can_hold_weapons(item, ItemTemplate(category="WEAPON", size="SMALL")))
+        self.assertFalse(can_hold_weapons(item, ItemTemplate(category="WEAPON", size="LARGE")))
+
     def test_weapon_size_controls_occupancy_without_a_preferred_hand(self) -> None:
         small = ItemTemplate(category="WEAPON", size="SMALL")
         other = ItemTemplate(category="WEAPON", size="SMALL")
@@ -214,19 +235,19 @@ class ItemCatalogTests(TestCase):
         self.assertFalse(can_hold_weapons(ItemTemplate(category="ARMOR", size="SMALL")))
 
     def test_size_and_action_are_independent_for_every_category(self) -> None:
-        for category in ItemTemplate.Category.values:
+        for category in ("WEAPON", "SHIELD", "ARMOR", "CONSUMABLE"):
             with self.subTest(category=category):
                 url = self.create(
                     category=category, damage=3 if category == "WEAPON" else None,
-                    defense=2 if category == "ARMOR" else None,
+                    defense=2 if category in ("SHIELD", "ARMOR") else None,
                 )
                 large = self.client.get(url).json()
-                self.assertEqual(large["hands_required"], 2 if category == "WEAPON" else 0)
+                self.assertEqual(large["hands_required"], 2 if category in ("WEAPON", "SHIELD") else 0)
                 self.assertFalse(large["fits_in_pocket"])
                 resized = self.client.patch(url, {"size": "SMALL"}, content_type=JSON).json()
                 self.assertEqual(resized["action_type"], "FULL")
                 self.assertTrue(resized["fits_in_pocket"])
-                self.assertEqual(resized["hands_required"], 1 if category == "WEAPON" else 0)
+                self.assertEqual(resized["hands_required"], 1 if category in ("WEAPON", "SHIELD") else 0)
                 changed = self.client.patch(url, {"action_type": "QUICK"}, content_type=JSON).json()
                 self.assertEqual(changed["size"], "SMALL")
                 self.assertEqual(changed["action_type"], "QUICK")

@@ -3,15 +3,16 @@
 from typing import Any
 from uuid import uuid4
 
-from catalog.models import ActionType, AttackEffect, ItemCategory, MonsterIntelligence, MonsterTemplate
+from catalog.models import ActionType, AttackEffect, ItemCategory, MonsterTemplate
 from catalog.rewards import award_victory
 from core.management_api import StateConflict
-from inventory.models import HANDS, POCKETS, InventoryItem
+from inventory.models import ARMOR, BAG, HANDS, POCKETS, InventoryItem
+from inventory.rules import move_plan
 from inventory.services import get_items
 from inventory.trade import receive_reward, wallet
 
 from . import tactics
-from .models import Progress
+from .models import MonsterExperience, Progress
 
 BASE_HEALTH = 10
 DAMAGE_EFFECTS = ("attack", "fire", "cold_damage", "poison")
@@ -30,11 +31,11 @@ def speed(item: dict[str, Any]) -> int:
 
 
 def equipment(items: list[InventoryItem], wounds: int) -> dict[str, Any]:
-    armor = [entry.snapshot for entry in items if entry.slot in ("armor", "accessory")]
+    armor = [entry.snapshot for entry in items if entry.slot in ARMOR]
     maximum = max(1, BASE_HEALTH + sum(effect(item, "health") for item in armor))
     defense = sum((item.get("defense") or 0) + effect(item, "defense") for item in armor)
     bonus = sum(effect(item, *DAMAGE_EFFECTS) for item in armor)
-    weapons, potions = [], []
+    weapons, shields, potions = [], [], []
     for entry in items:
         item = entry.snapshot
         option = {
@@ -44,63 +45,114 @@ def equipment(items: list[InventoryItem], wounds: int) -> dict[str, Any]:
         if entry.slot in HANDS and item["category"] == ItemCategory.WEAPON:
             damage = (item["damage"] or 0) + bonus + effect(item, *DAMAGE_EFFECTS)
             weapons.append({**option, "value": max(1, damage)})
+        if entry.slot in HANDS and item["category"] == ItemCategory.SHIELD:
+            protection = (item["defense"] or 0) + effect(item, "defense")
+            shields.append({**option, "value": max(1, protection)})
         if entry.slot in POCKETS and item["category"] == ItemCategory.CONSUMABLE:
             healing = effect(item, "health")
             if healing > 0:
                 potions.append({**option, "value": healing})
-    # Даже после продажи последнего оружия остаётся доступное действие.
-    weapons.append({
-        "id": 0, "name": "Удар рукой", "description": "Удар без оружия.",
-        "value": max(1, 1 + bonus), "speed": 1,
-    })
     return {
         "health": max(1, maximum - wounds), "max_health": maximum, "defense": max(0, defense),
-        "weapons": weapons, "potions": potions,
+        "weapons": weapons, "shields": shields, "potions": potions,
     }
+
+
+def _swaps(items: list[InventoryItem], *, weapons_only: bool = False):
+    held = [item for item in items if item.slot in HANDS]
+    for pocket in items:
+        if pocket.slot not in POCKETS or pocket.snapshot["category"] not in (
+            ItemCategory.WEAPON, ItemCategory.SHIELD,
+        ):
+            continue
+        if weapons_only and pocket.snapshot["category"] != ItemCategory.WEAPON:
+            continue
+        for hand in held:
+            try:
+                plan = move_plan(items, pocket, hand.slot)
+            except StateConflict:
+                continue
+            # Не оставляем бойца без оружия, если двуручный лук уйдёт в рюкзак.
+            if plan[hand] in BAG and pocket.snapshot["category"] != ItemCategory.WEAPON:
+                continue
+            yield {
+                "item_id": pocket.pk, "hand_id": hand.pk, "incoming": pocket.snapshot["name"],
+                "outgoing": hand.snapshot["name"], "to_bag": plan[hand] in BAG,
+            }, plan
 
 
 def hero(student_id: int, progress: Progress) -> dict[str, Any]:
+    items = get_items(student_id)
+    player = equipment(items, progress.wounds)
+    player["defense"] += progress.battle.get("guard", 0)
     return {
-        **equipment(get_items(student_id), progress.wounds),
-        **wallet(student_id),
+        **player, **wallet(student_id),
+        "swaps": [swap for swap, _ in _swaps(items)] if progress.battle else [],
     }
 
 
-def _memory(monster: MonsterTemplate, progress: Progress, home: int) -> dict[str, float]:
-    if monster.intelligence != MonsterIntelligence.SMART:
+def _memory(monster: MonsterTemplate, progress: Progress) -> dict[str, float]:
+    if not tactics.smart(monster):
         return {}
-    # При замене списка действий старые индексы не должны обучать новые приёмы.
-    version = [attack.pk for attack in monster.attacks.all()]
-    record = progress.lessons.get(str(home))
-    if not record or record["attacks"] != version:
-        record = {"attacks": version, "scores": {}}
-        progress.lessons[str(home)] = record
-    return record["scores"]
+    previous = MonsterExperience.objects.filter(
+        student_id=progress.student_id, monster=monster,
+    ).first()
+    if previous and previous.attacks == [a.pk for a in monster.attacks.all()]:
+        return previous.scores
+    return {}
 
 
-def engage(progress: Progress, monster: MonsterTemplate, home: int) -> None:
-    """Первое намерение фиксируется вместе с шагом или открытием сундука."""
-    memory = _memory(monster, progress, home)
-    player = equipment(get_items(progress.student_id), progress.wounds)
+def _remember(monster: MonsterTemplate, progress: Progress, memory: dict) -> None:
+    # play() уже заблокировал ученика. Прогресс других учеников независим.
+    if memory and tactics.smart(monster):
+        MonsterExperience.objects.update_or_create(
+            student_id=progress.student_id, monster=monster,
+            defaults={"attacks": [a.pk for a in monster.attacks.all()], "scores": memory},
+        )
+
+
+def engage(
+    progress: Progress, monster: MonsterTemplate, home: int, *, monster_first: bool = False,
+) -> bool:
+    """Начинает тот, кто вошёл в клетку. Возвращает True при гибели игрока."""
+    items = get_items(progress.student_id)
+    player = equipment(items, progress.wounds)
+    if not player["weapons"] and not any(_swaps(items, weapons_only=True)):
+        raise StateConflict("Для боя сначала возьми оружие в руку в разделе «Рюкзак».")
+    memory = _memory(monster, progress)
     chances = tactics.probabilities(monster, memory, player, {"health": monster.health})
-    index = tactics.choose(chances)
-    progress.battle = {"home": home, "attack_index": index}
+    progress.battle = {
+        "home": home, "attack_index": tactics.choose(chances), "round": 1, "remaining": 2,
+        "attacks": [a.pk for a in monster.attacks.all()], "monster_first": monster_first,
+    }
+    if not monster_first:
+        return False
+    progress.battle = _current_battle(monster, progress)
+    dead = _enemy_turn(progress, monster, player, memory)
+    _remember(monster, progress, memory)
+    if dead:
+        _respawn(progress)
+    return dead
 
 
 def _current_battle(monster: MonsterTemplate, progress: Progress) -> dict[str, Any]:
-    attacks = list(monster.attacks.all())
+    attacks = [a.pk for a in monster.attacks.all()]
     saved = progress.battle
+    unchanged = saved.get("attacks", attacks) == attacks
     # Для начатых до обновления боёв сохраняем уже показанное действие.
     index = saved.get("attack_index", 0) % len(attacks) if attacks else -1
-    duration = attacks[index].speed if attacks else 0
-    home = saved.get("home", progress.position)
     return {
-        "home": home,
+        "home": saved.get("home", progress.position),
         "attack_index": index,
-        "remaining": min(saved.get("remaining", duration), duration) or duration,
+        "round": saved.get("round", 1),
+        "monster_first": saved.get("monster_first", False),
+        "guard": saved.get("guard", 0),
+        "remaining": saved.get("remaining", 2) if "round" in saved else 2,
+        "attacks": attacks,
+        "uses": saved.get("uses", {}) if unchanged else {},
         "health": min(saved.get("health", monster.health), monster.health),
         "defense": saved.get("defense", monster.defense),
-        "shield": saved.get("shield"),
+        "shield": saved.get("shield") if unchanged else None,
     }
 
 
@@ -108,7 +160,7 @@ def battle_state(
     monster: MonsterTemplate, progress: Progress, player: dict[str, Any]
 ) -> dict[str, Any]:
     state = _current_battle(monster, progress)
-    memory = _memory(monster, progress, state["home"])
+    memory = _memory(monster, progress)
     return {
         **state,
         "chances": tactics.probabilities(monster, memory, player, state),
@@ -116,19 +168,20 @@ def battle_state(
     }
 
 
-def _enemy_turns(
-    progress: Progress, monster: MonsterTemplate, player: dict[str, Any], elapsed: int
+def _enemy_turn(
+    progress: Progress, monster: MonsterTemplate, player: dict[str, Any], memory: dict,
 ) -> bool:
-    """После каждого ответа выбираем новое действие, включая повторы."""
+    """Один полный приём или два быстрых. Убивший удар завершает бой сразу."""
     attacks = list(monster.attacks.all())
-    if not attacks:
-        return False
     battle = progress.battle
-    memory = _memory(monster, progress, battle["home"])
-    battle["remaining"] -= elapsed
-    while battle["remaining"] <= 0:
-        index = battle["attack_index"]
+    budget = 2
+    index = battle["attack_index"]
+    while budget and index >= 0:
         attack = attacks[index]
+        budget -= attack.speed
+        if not tactics.smart(monster):
+            uses = battle["uses"]
+            uses[str(index)] = uses.get(str(index), 0) + 1
         if attack.effect == AttackEffect.HEAL:
             benefit = min(monster.health - battle["health"], attack.value)
             battle["health"] += benefit
@@ -136,7 +189,7 @@ def _enemy_turns(
         elif attack.effect == AttackEffect.DEFENSE:
             # Эффективность щита станет известна только при следующем ударе игрока.
             if battle["shield"] is not None:
-                tactics.learn(monster, memory, player, battle, battle["shield"], 0)
+                tactics.learn(monster, memory, player, battle["shield"], 0)
             battle["shield"] = index
             battle["defense"] = monster.defense + attack.value
             progress.log.append(f"{monster.name} усиливает защиту до {battle['defense']} на один удар.")
@@ -146,12 +199,18 @@ def _enemy_turns(
             progress.wounds += benefit
             progress.log.append(f"{monster.name} · {attack.get_effect_display()}. Потеряно {benefit} ед. здоровья.")
         if attack.effect != AttackEffect.DEFENSE:
-            tactics.learn(monster, memory, player, battle, index, benefit)
+            tactics.learn(monster, memory, player, index, benefit)
         if progress.wounds >= player["max_health"]:
             return True
-        next_index = tactics.choose(tactics.probabilities(monster, memory, player, battle))
-        battle["attack_index"] = next_index
-        battle["remaining"] += attacks[next_index].speed
+        if budget:
+            index = tactics.choose(tactics.probabilities(monster, memory, player, battle, budget))
+
+    if not battle["monster_first"]:
+        battle["round"] += 1
+    battle["remaining"] = 2
+    player["defense"] -= battle["guard"]
+    battle["guard"] = 0
+    battle["attack_index"] = tactics.choose(tactics.probabilities(monster, memory, player, battle))
     return False
 
 
@@ -163,43 +222,87 @@ def _victory(progress: Progress, monster: MonsterTemplate) -> str:
     home = progress.battle["home"]
     progress.cleared.append(home)
     progress.patrols.pop(str(home), None)
-    progress.lessons.pop(str(home), None)
     progress.battle = {}
     progress.log.append(f"Победа над противником «{monster.name}»!")
     progress.log.append(receive_reward(progress.student_id, reward))
     return "VICTORY"
 
 
+def _respawn(progress: Progress) -> None:
+    progress.battle = {}
+    progress.wounds = 0
+    progress.position = progress.checkpoint if progress.checkpoint is not None else progress.visited[0]
+    place = "к последнему костру" if progress.checkpoint is not None else "на старт"
+    progress.log.append(f"Поражение. Возвращение {place} с полным здоровьем.")
+
+
 def fight(
-    progress: Progress, monster: MonsterTemplate | None, action: str, item_id: int
+    progress: Progress, monster: MonsterTemplate | None, action: str,
+    item_id: int | None, hand_id: int | None,
 ) -> str:
+    if action != "USE" and not monster:
+        raise StateConflict("На этой клетке нет противника.")
     items = get_items(progress.student_id)
     player = equipment(items, progress.wounds)
     if monster:
         progress.battle = _current_battle(monster, progress)
-    if action == "ATTACK":
-        if not monster:
-            raise StateConflict("На этой клетке нет противника.")
+        player["defense"] += progress.battle["guard"]
+    memory = _memory(monster, progress) if monster else {}
+
+    def spend(cost: int) -> None:
+        if monster:
+            if cost > progress.battle["remaining"]:
+                raise StateConflict("Осталось одно действие. Выбери быстрый приём.")
+            progress.battle["remaining"] -= cost
+
+    if action == "ATTACK" and monster:
         weapon = next((w for w in player["weapons"] if w["id"] == item_id), None)
         if not weapon:
             raise StateConflict("Возьми это оружие в руку.")
+        spend(weapon["speed"])
         battle = progress.battle
         damage = max(1, weapon["value"] - battle["defense"])
         if battle["shield"] is not None:
             prevented = max(1, weapon["value"] - monster.defense) - damage
-            memory = _memory(monster, progress, battle["home"])
-            tactics.learn(monster, memory, player, battle, battle["shield"], max(0, prevented))
+            tactics.learn(monster, memory, player, battle["shield"], max(0, prevented))
             battle["shield"] = None
         battle["health"] -= damage
         battle["defense"] = monster.defense
         progress.log.append(f"{weapon['name']} · нанесено {damage} ед. урона.")
         if battle["health"] <= 0:
+            _remember(monster, progress, memory)
             return _victory(progress, monster)
-        elapsed = weapon["speed"]
+    elif action == "GUARD":
+        shield = next((s for s in player["shields"] if s["id"] == item_id), None)
+        if not shield:
+            raise StateConflict("Возьми щит в руку.")
+        spend(shield["speed"])
+        progress.battle["guard"] += shield["value"]
+        player["defense"] += shield["value"]
+        progress.log.append(f"{shield['name']} · защита +{shield['value']} на следующий ход противника.")
+    elif action == "SWAP":
+        exchange = next((
+            (swap, plan) for swap, plan in _swaps(items)
+            if swap["item_id"] == item_id and swap["hand_id"] == hand_id
+        ), None)
+        if not exchange:
+            raise StateConflict("Выбери оружие в кармане и предмет в руке. Для лука нужен свободный рюкзак.")
+        spend(1)
+        swap, plan = exchange
+        for entry, destination in plan.items():
+            entry.slot = destination
+        InventoryItem.objects.bulk_update(list(plan), ["slot"])
+        progress.log.append(f"В руке теперь «{swap['incoming']}» вместо «{swap['outgoing']}».")
+    elif action == "END_TURN":
+        if progress.battle["remaining"] != 1:
+            raise StateConflict("Сначала выполни действие.")
+        spend(1)
+        progress.log.append("Ход завершён.")
     else:
         potion = next((p for p in player["potions"] if p["id"] == item_id), None)
         if not potion:
             raise StateConflict("Положи зелье здоровья в карман.")
+        spend(potion["speed"])
         restored = min(player["max_health"] - player["health"], potion["value"])
         if not restored:
             raise StateConflict("Здоровье уже полное.")
@@ -207,13 +310,16 @@ def fight(
         progress.wounds = player["max_health"] - player["health"] - restored
         next(entry for entry in items if entry.pk == item_id).delete()
         progress.log.append(f"{potion['name']} · восстановлено {restored} ед. здоровья.")
-        elapsed = potion["speed"]
 
-    if monster and _enemy_turns(progress, monster, player, elapsed):
-        progress.battle = {}
-        progress.wounds = 0
-        progress.position = progress.checkpoint if progress.checkpoint is not None else progress.visited[0]
-        place = "к последнему костру" if progress.checkpoint is not None else "на старт"
-        progress.log.append(f"Поражение. Возвращение {place} с полным здоровьем.")
+    if not monster:
+        return action
+    dead = False
+    if progress.battle["remaining"] == 0:
+        if progress.battle["monster_first"]:
+            progress.battle["round"] += 1
+        dead = _enemy_turn(progress, monster, player, memory)
+    _remember(monster, progress, memory)
+    if dead:
+        _respawn(progress)
         return "DEATH"
     return action

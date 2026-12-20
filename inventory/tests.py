@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from tempfile import TemporaryDirectory
 from threading import Barrier
 from urllib.parse import urlsplit
@@ -6,14 +7,18 @@ from urllib.parse import urlsplit
 from django.core.files.base import ContentFile
 from django.db import connections
 from django.test import Client, TestCase, override_settings, skipUnlessDBFeature
+from django.utils import timezone
 
-from catalog.models import ItemTemplate
+from catalog.models import ActionType, ItemCategory, ItemSize, ItemTemplate
+from expeditions.models import Membership, Progress, StudyGroup
+from expeditions.test_game import assign
 from users.models import Role, User
 from users.testing import RoleTransactionTestCase, bearer_client
 
 from .models import Inventory, InventoryItem
 from .rules import destinations
-from .services import get_items, move_item
+from .services import get_items, in_combat, move_item
+from .starter import POTION, item
 
 INVENTORY = "/api/inventory/"
 MOVE = f"{INVENTORY}move/"
@@ -44,9 +49,11 @@ class InventoryTests(TestCase):
         response = self.client.post(MOVE, {"id": source["id"], "slot": slot}, content_type=JSON)
         self.assertEqual(response.status_code, expected, response.content)
         after = self.contents()
-        if slot != source["slot"] and not (
-            illustration == "staff" and source["slot"].endswith("_hand") and slot.endswith("_hand")
-        ):
+        already_covered = source["item"]["size"] == "LARGE" and any(
+            slot in pair and source["slot"] in pair
+            for pair in (("right_hand", "left_hand"), ("armor_1", "armor_2"))
+        )
+        if slot != source["slot"] and not already_covered:
             self.assertEqual(slot in source["destinations"], expected == 200)
         if expected == 200:
             self.assertEqual(response.json(), {"items": after})
@@ -64,28 +71,27 @@ class InventoryTests(TestCase):
 
     def test_starter_once_per_player_even_after_emptying_backpack(self) -> None:
         student = self.contents()
-        self.assertEqual(len({entry["id"] for entry in student}), 8)
+        self.assertEqual(len({entry["id"] for entry in student}), 3)
         self.assertEqual(
             [(entry["slot"], entry["item"]["illustration"]) for entry in student],
-            [
-                ("right_hand", "sword"), ("left_hand", "axe"),
-                ("pocket_1", "potion"), ("pocket_1", "potion"), ("pocket_2", "dagger"),
-                ("bag_1", "staff"), ("bag_3", "armor"), ("bag_5", "ring"),
-            ],
+            [("right_hand", "bow"), ("pocket_1", "potion"), ("pocket_2", "dagger")],
         )
-        self.assertEqual(student[2]["item"]["effects"], [{"code": "health", "value": 2}])
-        self.assertEqual(student[5]["item"]["hands_required"], 2)
-        self.assertFalse(student[5]["item"]["fits_in_pocket"])
-        self.assertEqual(student[6]["item"]["defense"], 2)
+        bow, potion, dagger = [entry["item"] for entry in student]
+        self.assertEqual((bow["size"], bow["hands_required"], bow["damage"]), ("LARGE", 2, 2))
+        self.assertEqual((dagger["hands_required"], dagger["damage"]), (1, 1))
+        self.assertFalse(bow["fits_in_pocket"])
+        self.assertEqual(potion["effects"], [{"code": "health", "value": 2}])
+        self.assertEqual([bow["action_type"], potion["action_type"], dagger["action_type"]],
+                         ["FULL", "FULL", "QUICK"])
         self.assertTrue(all(entry["item"]["image"] is None for entry in student))
         self.assertEqual(student, self.contents())
         admin = bearer_client(self.admin).get(INVENTORY).json()["items"]
-        self.assertEqual(len(admin), 8)
+        self.assertEqual(len(admin), 3)
         self.assertTrue({row["id"] for row in student}.isdisjoint(row["id"] for row in admin))
         self.assertEqual(ItemTemplate.objects.count(), 0)
         self.student.inventory.items.all().delete()
         self.assertEqual(self.contents(), [])
-        self.assertEqual(self.admin.inventory.items.count(), 8)
+        self.assertEqual(self.admin.inventory.items.count(), 3)
 
     def test_permissions_and_ownership(self) -> None:
         session = Client()
@@ -100,17 +106,17 @@ class InventoryTests(TestCase):
         self.assertFalse(Inventory.objects.exists())
         student = self.contents()
         other = bearer_client(self.admin)
-        body = {"id": student[0]["id"], "slot": "bag_6"}
+        body = {"id": student[0]["id"], "slot": "bag_2"}
         self.assertEqual(other.post(MOVE, body, content_type=JSON).status_code, 404)
         self.assertEqual(student, self.contents())
         self.assertEqual(self.client.post(INVENTORY, {}, content_type=JSON).status_code, 405)
 
     def test_rejects_malformed_and_forged_data(self) -> None:
         original = self.contents()
-        base = {"id": original[0]["id"], "slot": "bag_6"}
+        base = {"id": original[0]["id"], "slot": "bag_2"}
         for changes in (
             {"id": True}, {"id": 0}, {"id": "1"}, {"id": 2**64},
-            {"slot": "bag_0"}, {"slot": "bag_7"}, {"slot": "pocket_3"},
+            {"slot": "bag_0"}, {"slot": "bag_3"}, {"slot": "armor"}, {"slot": "accessory"}, {"slot": "pocket_3"},
             {"slot": ["armor"]}, {"item": {}}, {"owner": self.admin.pk},
         ):
             with self.subTest(changes=changes):
@@ -119,85 +125,131 @@ class InventoryTests(TestCase):
         self.assertEqual(self.contents(), original)
 
     def test_two_handed_weapon_replaces_two_small_weapons_and_back(self) -> None:
-        slots = self.move("staff", "left_hand")
-        self.assertEqual(slots["sword"], "bag_1")
-        self.assertEqual(slots["axe"], "bag_2")
-        self.move("staff", "right_hand")
-        self.move("dagger", "left_hand", 409)
-        self.move("sword", "left_hand", 409)
-        slots = self.move("staff", "bag_1")
-        self.assertEqual((slots["sword"], slots["axe"]), ("right_hand", "left_hand"))
-        self.move("sword", "right_hand")
+        self.move("dagger", "bag_1")
+        self.student.inventory.items.create(slot="bag_2", snapshot=item(
+            "sword", "Меч", "", ItemCategory.WEAPON, ActionType.QUICK, damage=2,
+        ))
+        self.move("dagger", "right_hand", 409)
+        slots = self.move("bow", "bag_1")
+        self.assertEqual((slots["dagger"], slots["sword"]), ("right_hand", "left_hand"))
+        self.assertEqual(self.move("dagger", "left_hand")["sword"], "right_hand")
+        slots = self.move("bow", "left_hand")
+        self.assertEqual((slots["sword"], slots["dagger"]), ("bag_1", "bag_2"))
 
     def test_destinations_need_no_extra_queries(self) -> None:
         items = get_items(self.student.pk)
         with self.assertNumQueries(0):
-            options = [destinations(items, entry) for entry in items]
-        self.assertIn("armor", options[6])
-        self.assertIn("accessory", options[7])
+            bow, potion, dagger = [destinations(items, entry) for entry in items]
+        self.assertEqual(bow, ["bag_1"])
+        self.assertEqual(set(potion), {"pocket_2", "bag_1", "bag_2"})
+        self.assertEqual(set(dagger), {"left_hand", "right_hand", "bag_1", "bag_2", "pocket_1"})
 
-    def test_destinations_and_automatic_storage_for_two_handed_weapon(self) -> None:
-        self.move("staff", "right_hand")
-        staff, sword = (
-            next(entry for entry in self.contents() if entry["item"]["illustration"] == key)
-            for key in ("staff", "sword")
-        )
-        self.assertIn("bag_1", staff["destinations"])
-        self.assertTrue({"left_hand", "right_hand", "pocket_1"}.isdisjoint(staff["destinations"]))
-        self.assertNotIn("left_hand", sword["destinations"])
-        self.move("armor", "armor")
-        sword = next(entry for entry in self.contents() if entry["item"]["illustration"] == "sword")
-        self.assertIn("left_hand", sword["destinations"])
-        slots = self.move("sword", "left_hand")
-        self.assertEqual((slots["staff"], slots["axe"]), ("bag_3", "bag_2"))
+    def test_dagger_from_either_storage_slot_or_pocket_can_replace_bow(self) -> None:
+        self.move("dagger", "bag_2")
+        slots = self.move("dagger", "left_hand")
+        self.assertEqual(slots["bow"], "bag_1")
+        self.move("bow", "right_hand")
+        self.move("dagger", "pocket_2")
+        slots = self.move("dagger", "right_hand")
+        self.assertEqual(slots["bow"], "bag_1")
+        self.move("dagger", "pocket_2")
+        self.move("dagger", "left_hand")
+        self.move("bow", "bag_2", 409)
 
-    def test_swap_between_hands_and_pocket(self) -> None:
-        self.assertEqual(self.move("axe", "right_hand")["sword"], "left_hand")
-        self.assertEqual(self.move("dagger", "left_hand")["sword"], "pocket_2")
-        self.move("axe", "bag_6")
-        self.move("sword", "right_hand")
-        self.move("axe", "pocket_2")
+    def test_pockets_never_share_a_cell_even_with_identical_potions(self) -> None:
+        self.move("dagger", "bag_1")
+        self.student.inventory.items.create(slot="pocket_2", snapshot={**POTION, "illustration": "elixir"})
+        slots = self.move("potion", "pocket_2")
+        self.assertEqual(slots["elixir"], "pocket_1")
+        self.assertEqual(self.student.inventory.items.filter(slot="pocket_2").count(), 1)
+        slots = self.move("dagger", "pocket_1")
+        self.assertEqual(slots["elixir"], "bag_1")
+        self.move("bow", "pocket_1", 409)
 
-    def test_potions_are_independent_and_share_only_with_one_more_potion(self) -> None:
-        self.move("sword", "pocket_1", 409)
-        self.move("potion", "pocket_2", 409)
-        self.move("dagger", "bag_6")
-        self.move("potion", "pocket_2")
-        self.assertEqual(self.student.inventory.items.filter(slot="pocket_1").count(), 1)
-        self.move("potion", "pocket_1")
-        self.assertEqual(self.student.inventory.items.filter(slot="pocket_1").count(), 2)
-        extra = self.student.inventory.items.get(slot="bag_6")
-        extra.snapshot = {**self.contents()[2]["item"], "illustration": "elixir"}
-        extra.save(update_fields=["snapshot"])
-        self.move("elixir", "pocket_1", 409)
-        self.move("potion", "pocket_2")
-        self.move("elixir", "pocket_1")
-        self.assertEqual(self.student.inventory.items.filter(slot="pocket_1").count(), 2)
+    def test_armor_occupies_both_slots_or_one_per_piece(self) -> None:
+        self.contents()
+        entries = self.student.inventory.items
+        entries.filter(slot="pocket_2").delete()
+        for key, slot, size in (
+            ("plate", "armor_2", ItemSize.LARGE),
+            ("helm", "bag_1", ItemSize.SMALL),
+            ("gloves", "bag_2", ItemSize.SMALL),
+        ):
+            entries.create(slot=slot, snapshot=item(
+                key, key, "", ItemCategory.ARMOR, ActionType.FULL, size=size, defense=2,
+            ))
+        self.move("gloves", "armor_1", 409)
+        self.move("plate", "pocket_2", 409)
+        self.move("plate", "bag_2", 409)
+        self.move("plate", "right_hand", 409)
+        slots = self.move("plate", "bag_1")
+        self.assertEqual((slots["helm"], slots["gloves"]), ("armor_1", "armor_2"))
+        slots = self.move("plate", "armor_1")
+        self.assertEqual((slots["helm"], slots["gloves"]), ("bag_1", "bag_2"))
+        self.move("helm", "pocket_2")
+        slots = self.move("gloves", "armor_2")
+        self.assertEqual(slots["plate"], "bag_1")
+        self.move("helm", "armor_1")
 
-    def test_bag_footprint_and_swaps(self) -> None:
-        self.move("armor", "bag_6", 409)
-        self.move("ring", "bag_6")
-        self.move("ring", "bag_2", 409)
-        self.move("ring", "bag_5")
-        self.move("staff", "bag_3")
-        self.assertEqual(self.move("staff", "bag_4")["ring"], "bag_3")
-        self.move("staff", "bag_5")
-        self.move("sword", "bag_6", 409)
-        self.move("axe", "bag_4")
-        self.assertEqual(self.move("sword", "bag_6")["staff"], "right_hand")
-
-    def test_equip_and_unequip_armor_and_accessory(self) -> None:
+    def test_invalid_category_and_large_item_destinations(self) -> None:
         for illustration, slot in (
-            ("potion", "left_hand"), ("sword", "armor"), ("ring", "right_hand"),
-            ("armor", "accessory"), ("staff", "pocket_1"), ("armor", "pocket_2"),
+            ("potion", "left_hand"), ("potion", "armor_1"), ("dagger", "armor_2"),
+            ("bow", "armor_1"), ("bow", "pocket_1"), ("bow", "bag_2"),
         ):
             self.move(illustration, slot, 409)
-        self.move("armor", "armor")
-        self.move("ring", "accessory")
-        self.move("armor", "bag_5")
-        self.move("ring", "pocket_2", 409)
-        self.move("ring", "bag_4")
-        self.move("ring", "pocket_2")
+
+    def test_shield_in_hand_with_dagger_and_back_to_storage(self) -> None:
+        self.move("dagger", "right_hand")
+        self.student.inventory.items.create(slot="pocket_2", snapshot=item(
+            "shield", "Щит", "", ItemCategory.SHIELD, ActionType.QUICK, defense=3,
+        ))
+        self.move("shield", "armor_1", 409)
+        slots = self.move("shield", "left_hand")
+        self.assertEqual(slots["dagger"], "right_hand")
+        slots = self.move("bow", "right_hand")
+        self.assertEqual((slots["dagger"], slots["shield"]), ("bag_1", "bag_2"))
+
+    def test_inventory_locked_only_during_accessible_fights(self) -> None:
+        original = self.contents()
+        group = StudyGroup.objects.create(name="Игра")
+        Membership.objects.create(group=group, student=self.student)
+        previous = assign(group)
+        game = assign(group)
+        progress = Progress.objects.create(
+            assignment=game, student=self.student, position=3, visited=[0, 3], battle={"home": 3},
+        )
+        self.assertFalse(in_combat(self.student.pk))
+        Progress.objects.create(
+            assignment=previous, student=self.student, position=5, finished_at=timezone.now(),
+        )
+        self.assertTrue(in_combat(self.student.pk))
+        self.assertFalse(in_combat(self.student.pk, exclude_assignment=game.pk))
+        self.assertFalse(in_combat(self.admin.pk))
+        locked = self.client.get(INVENTORY).json()
+        self.assertTrue(locked["in_battle"])
+        self.assertFalse(any(row["destinations"] for row in locked["items"]))
+        body = {"id": original[2]["id"], "slot": "right_hand"}
+        self.assertEqual(self.client.post(MOVE, body, content_type=JSON).status_code, 409)
+        self.assertEqual(self.contents(), locked["items"])
+        now = timezone.now()
+        progress.finished_at = now
+        progress.save()
+        self.assertFalse(in_combat(self.student.pk))
+        progress.finished_at = None
+        progress.save()
+        game.winner, game.won_at = self.admin, now - timedelta(days=1)
+        game.save()
+        self.assertFalse(in_combat(self.student.pk))
+        game.won_at = now
+        game.save()
+        self.assertTrue(in_combat(self.student.pk))
+        group.memberships.all().delete()
+        self.assertFalse(in_combat(self.student.pk))
+        Membership.objects.create(group=group, student=self.student)
+        game.ended_at = now
+        game.save()
+        self.assertFalse(in_combat(self.student.pk))
+        self.move("dagger", "right_hand")
 
     def test_only_owner_can_download_an_instance_image(self) -> None:
         self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
@@ -205,7 +257,7 @@ class InventoryTests(TestCase):
         url = f"{INVENTORY}{pk}/image/"
         self.assertEqual(self.client.get(url).status_code, 404)
         entry = InventoryItem.objects.get(pk=pk)
-        entry.image.save("sword.png", ContentFile(b"image"))
+        entry.image.save("bow.png", ContentFile(b"image"))
         self.assertEqual(urlsplit(self.contents()[0]["item"]["image"]).path, url)
         self.assertEqual(bearer_client(self.admin).get(url).status_code, 404)
         response = self.client.get(url, headers={"Accept": "image/*"})
@@ -227,10 +279,10 @@ class ConcurrentInventoryTests(RoleTransactionTestCase):
             finally:
                 connections.close_all()
 
-        def move_to_six(item_id: int) -> None:
+        def move_to_second_bag_cell(item_id: int) -> None:
             try:
                 ready.wait()
-                move_item(owner.pk, item_id, "bag_6")
+                move_item(owner.pk, item_id, "bag_2")
             finally:
                 connections.close_all()
 
@@ -238,9 +290,9 @@ class ConcurrentInventoryTests(RoleTransactionTestCase):
             calls = [pool.submit(fetch_ids) for _ in range(2)]
             first, second = [call.result() for call in calls]
             self.assertEqual(first, second)
-            self.assertEqual(len(first), 8)
-            list(pool.map(move_to_six, first[:2]))
+            self.assertEqual(len(first), 3)
+            list(pool.map(move_to_second_bag_cell, first[1:]))
         inventory = owner.inventory
-        self.assertEqual(inventory.items.filter(slot="bag_6").count(), 1)
+        self.assertEqual(inventory.items.filter(slot="bag_2").count(), 1)
         self.assertEqual(inventory.items.filter(slot__in=("left_hand", "right_hand")).count(), 1)
-        self.assertEqual(inventory.items.count(), 8)
+        self.assertEqual(inventory.items.count(), 3)

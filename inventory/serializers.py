@@ -34,6 +34,8 @@ class InventoryItemSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_destinations(self, entry: InventoryItem) -> list[str]:
+        if self.context.get("in_battle"):
+            return []
         return destinations(self.context["items"], entry)
 
     @extend_schema_field(SnapshotSerializer)
@@ -47,6 +49,7 @@ class InventoryItemSerializer(serializers.ModelSerializer):
 
 class InventorySerializer(serializers.Serializer):
     items = InventoryItemSerializer(many=True)
+    in_battle = serializers.BooleanField(required=False, help_text="В бою инвентарь доступен для просмотра.")
 
 
 class MoveSerializer(StrictSerializer):

@@ -1,12 +1,14 @@
 from unittest.mock import patch
 
 from django.test import TestCase
+from django.utils.timezone import now
 
 from catalog.models import ItemTemplate, MonsterReward, MonsterTemplate
 from maze.models import Maze, MazeStatus
+from inventory.services import get_items
 from users.testing import bearer_client
 
-from .models import Progress, StudyGroup
+from .models import MonsterExperience, Progress, StudyGroup
 from .patrol import Passages, advance, location
 from .test_game import assign, move, path, student
 
@@ -34,11 +36,34 @@ class PatrolTests(TestCase):
         cls.enemy = MonsterTemplate.objects.create(
             name="Сова", intelligence="SMART", health=9, coins=5, radius=3
         )
-        cls.enemy.attacks.create(effect="DAMAGE", value=2, speed=1, weight=3)
-        cls.enemy.attacks.create(effect="POISON", value=1, speed=1, weight=1)
+        cls.enemy.attacks.create(effect="DAMAGE", value=2, speed=1)
+        cls.enemy.attacks.create(effect="POISON", value=1, speed=1)
 
     def setUp(self):
         self.client = bearer_client(self.alice)
+        self.bow = get_items(self.alice.pk)[0].pk
+
+    @patch("expeditions.tactics.choose", return_value=0)
+    def test_chaser_goes_first_once_on_the_step_that_catches_player(self, choose):
+        game = assign(self.group, board(4, [instance(2, self.enemy)]))
+        first = move(self.client, game, "RIGHT", 0).json()
+        self.assertTrue(first["battle"]["monster_first"])
+        self.assertEqual(first["hero"]["health"], 6)
+        self.assertEqual((first["battle"]["round"], first["battle"]["remaining"]), (1, 2))
+        self.assertEqual(self.client.get(path(game)).json()["hero"]["health"], 6)
+        result = self.hit(game, 1)
+        self.assertEqual(result["battle"]["round"], 2)
+        self.assertEqual(result["hero"]["health"], 2)
+        self.assertEqual(self.hit(game, 2)["event"], "DEATH")
+
+    @patch("expeditions.tactics.choose", return_value=0)
+    def test_ambush_can_kill_before_first_player_action_and_charges_one_step(self, choose):
+        self.enemy.attacks.update(value=10)
+        game = assign(self.group, board(4, [instance(2, self.enemy)]))
+        result = move(self.client, game, "RIGHT", 0).json()
+        self.assertEqual((result["event"], result["position"], result["steps"]), ("DEATH", 0, 19))
+        self.assertIsNone(result["battle"])
+        self.assertEqual(result["hero"]["health"], 10)
 
     def test_radius_uses_corridors_and_chase_routes_around_walls(self):
         # Между 1 и 2 стена. Обход проходит через 5 и 6.
@@ -106,24 +131,24 @@ class PatrolTests(TestCase):
 
     def hit(self, game, revision):
         reply = self.client.post(path(game) + "action/", {
-            "action": "ATTACK", "item_id": 0, "revision": revision,
+            "action": "ATTACK", "item_id": self.bow, "revision": revision,
         }, content_type="application/json")
         self.assertEqual(reply.status_code, 200, reply.content)
         return reply.json()
 
     @patch("expeditions.tactics.choose", return_value=0)
     def test_adapts_remembers_defeat_and_never_rerolls_on_refresh(self, choose):
-        self.enemy.attacks.filter(effect="DAMAGE").update(value=6)
-        game = assign(self.group, board(4, [instance(2, self.enemy)]))
+        self.enemy.attacks.filter(effect="DAMAGE").update(value=6, speed=2)
+        game = assign(self.group, board(4, [instance(1, self.enemy)]))
         first = move(self.client, game, "RIGHT", 0).json()
-        self.assertEqual(first["battle"]["chances"], [75, 25])
+        self.assertEqual(first["battle"]["chances"], [50, 50])
         self.assertFalse(first["battle"]["learned"])
         self.assertNotIn("home", first["battle"])
         self.assertEqual(first["directions"], [])
         self.assertEqual(move(self.client, game, "RIGHT", 1).status_code, 409)
         result = self.hit(game, 1)
         self.assertEqual(result["battle"]["attack_index"], 0)
-        self.assertGreater(result["battle"]["chances"][0], 75)
+        self.assertGreater(result["battle"]["chances"][0], 50)
         self.assertTrue(result["battle"]["learned"])
         for _ in range(2):
             restored = self.client.get(path(game)).json()
@@ -134,24 +159,46 @@ class PatrolTests(TestCase):
         retry = move(self.client, game, "RIGHT", 3).json()
         self.assertTrue(retry["battle"]["learned"])
         self.assertEqual(retry["battle"]["health"], 9)
-        other = move(bearer_client(self.bob), game, "RIGHT", 0).json()
-        self.assertEqual(other["battle"]["chances"], [75, 25])
+        other = bearer_client(self.bob).post(path(game) + "move/", {
+            "direction": "RIGHT", "revision": 0, "confirmed": True,
+        }, content_type="application/json").json()
+        self.assertEqual(other["battle"]["chances"], [50, 50])
         self.assertFalse(other["battle"]["learned"])
 
     @patch("expeditions.tactics.choose", return_value=1)
-    def test_mobile_repeats_a_weighted_action_without_learning(self, choose):
+    def test_mobile_avoids_repeats_until_the_end_of_the_fight(self, choose):
         self.enemy.intelligence = "MOBILE"
         self.enemy.save()
+        self.enemy.attacks.filter(effect="POISON").update(value=5, speed=2)
         game = assign(self.group, board(4, [instance(1, self.enemy)]))
         state = move(self.client, game, "RIGHT", 0).json()
-        self.assertEqual(state["battle"]["attack_index"], 1)
-        for revision in (1, 2):
-            answer = self.hit(game, revision)
-            self.assertEqual(answer["battle"]["attack_index"], 1)
-            self.assertEqual(answer["battle"]["chances"], [75, 25])
-            self.assertFalse(answer["battle"]["learned"])
-        self.assertEqual(choose.call_count, 3)
-        self.assertEqual(Progress.objects.get(assignment=game).lessons, {})
+        self.assertEqual(state["battle"]["chances"], [50, 50])
+        after = self.hit(game, 1)["battle"]
+        self.assertAlmostEqual(after["chances"][1], 100 / 3)
+        self.assertFalse(after["learned"])
+        self.assertEqual(self.client.get(path(game)).json()["battle"], after)
+        self.assertEqual(self.hit(game, 2)["event"], "DEATH")
+        retry = move(self.client, game, "RIGHT", 3).json()
+        self.assertEqual(retry["battle"]["chances"], [50, 50])
+        self.assertFalse(MonsterExperience.objects.exists())
+
+    @patch("expeditions.tactics.choose", return_value=0)
+    def test_smart_learning_survives_victory_and_new_map(self, choose):
+        self.enemy.health = 3
+        self.enemy.save()
+        game = assign(self.group, board(4, [instance(1, self.enemy)]))
+        move(self.client, game, "RIGHT", 0)
+        self.hit(game, 1)
+        self.assertEqual(self.hit(game, 2)["event"], "VICTORY")
+        game.ended_at = now()
+        game.save(update_fields=["ended_at"])
+        # Ученик вошёл на клетку сам. Противник на новой карте ещё не действовал.
+        second = assign(self.group, board(5, [instance(1, self.enemy)]))
+        state = move(self.client, second, "RIGHT", 0).json()
+        self.assertFalse(state["battle"]["monster_first"])
+        self.assertEqual(state["hero"]["health"], 10)
+        self.assertTrue(state["battle"]["learned"])
+        self.assertGreater(state["battle"]["chances"][0], 50)
 
     def test_static_and_mimic_do_not_patrol_and_block_their_cells(self):
         self.enemy.intelligence = "STATIC"
@@ -187,17 +234,17 @@ class PatrolTests(TestCase):
 
     @patch("expeditions.tactics.choose", side_effect=[1, 0, 0, 0])
     def test_shield_learns_from_prevented_damage_only_after_a_hit(self, choose):
-        self.enemy.attacks.filter(effect="POISON").update(effect="DEFENSE", value=2)
-        game = assign(self.group, board(4, [instance(2, self.enemy)]))
+        self.enemy.attacks.filter(effect="POISON").update(effect="DEFENSE", value=2, speed=2)
+        game = assign(self.group, board(4, [instance(1, self.enemy)]))
         first = move(self.client, game, "RIGHT", 0).json()
         state = self.hit(game, 1)
         self.assertFalse(state["battle"]["learned"])
         self.assertEqual(state["battle"]["defense"], 2)
-        axe = next(w for w in first["hero"]["weapons"] if w["value"] == 3)
+        bow = next(w for w in first["hero"]["weapons"] if w["value"] == 2)
         reply = self.client.post(path(game) + "action/", {
-            "action": "ATTACK", "item_id": axe["id"], "revision": 2,
+            "action": "ATTACK", "item_id": bow["id"], "revision": 2,
         }, content_type="application/json")
         self.assertEqual(reply.status_code, 200)
         self.assertTrue(reply.json()["battle"]["learned"])
-        scores = Progress.objects.get(assignment=game).lessons["2"]["scores"]
+        scores = MonsterExperience.objects.get(student=self.alice, monster=self.enemy).scores
         self.assertGreater(scores["1"], 1)

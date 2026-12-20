@@ -7,7 +7,7 @@ from .models import ItemEffect, ItemTemplate, MonsterAttack, MonsterTemplate
 
 
 def can_hold_weapons(*weapons: ItemTemplate) -> bool:
-    """Каждый аргумент соответствует одному экземпляру оружия."""
+    """Каждый аргумент соответствует одному экземпляру оружия или щита."""
     hands = [weapon.hands_required for weapon in weapons]
     return all(hands) and sum(hands) <= 2
 
@@ -42,14 +42,13 @@ class AttackData(TypedDict):
     effect: str
     value: int
     speed: int
-    weight: NotRequired[int]
 
 
 @transaction.atomic
 def save_monster(
     instance: MonsterTemplate | None, *, attacks: list[AttackData] | None = None, **fields: Any
 ) -> MonsterTemplate:
-    """Переданный список действий всегда заменяет предыдущий с сохранением порядка."""
+    """Сохраняем ID действий и боевой опыт, пока список приёмов не менялся."""
     if instance is None:
         instance = MonsterTemplate.objects.create(**fields)
     else:
@@ -57,6 +56,16 @@ def save_monster(
             setattr(instance, field, value)
         instance.save(update_fields=[*fields, "updated_at"])
         if attacks is not None:
+            current = [
+                (row.effect, row.description, row.value, row.speed)
+                for row in instance.attacks.all()
+            ]
+            incoming = [
+                (row["effect"], row.get("description", ""), row["value"], row["speed"])
+                for row in attacks
+            ]
+            if current == incoming:
+                return instance
             instance.attacks.all().delete()
             getattr(instance, "_prefetched_objects_cache", {}).pop("attacks", None)
 

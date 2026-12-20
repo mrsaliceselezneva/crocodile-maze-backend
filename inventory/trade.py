@@ -52,13 +52,16 @@ def _offer(
 
 def wallet(user_id: int) -> dict[str, Any]:
     coins = Inventory.objects.filter(pk=user_id).values_list("coins", flat=True).first()
-    pending = PendingLoot.objects.filter(inventory_id=user_id).values_list("pk", "snapshot__name")
+    pending = PendingLoot.objects.filter(inventory_id=user_id).exclude(
+        snapshot__category=ItemCategory.ACCESSORY
+    ).values_list("pk", "snapshot__name")
     return {"coins": coins or 0, "pending": [{"id": pk, "name": name} for pk, name in pending]}
 
 
 def stock():
     return ItemTemplate.objects.filter(
-        is_active=True, is_archived=False, category__in=ItemCategory.values
+        is_active=True, is_archived=False,
+        category__in=(ItemCategory.WEAPON, ItemCategory.SHIELD, ItemCategory.ARMOR, ItemCategory.CONSUMABLE),
     )
 
 
@@ -93,7 +96,7 @@ def trade(user_id: int, action: str, item_id: int) -> str:
     inventory, items = get_inventory(user_id)
     if action == "CLAIM":
         pending = inventory.pending.filter(pk=item_id).first()
-        if pending is None:
+        if pending is None or pending.snapshot["category"] == ItemCategory.ACCESSORY:
             raise StateConflict("Этой добычи нет или она уже получена.")
         entry = InventoryItem(inventory=inventory, snapshot=pending.snapshot, image=pending.image.name)
         slot = free_slot(items, entry)
@@ -153,6 +156,8 @@ def receive_reward(user_id: int, reward: MonsterReward) -> str:
     template = ItemTemplate.objects.select_for_update().filter(pk=reward.item_id).first()
     if template is None:
         raise StateConflict("Предмет награды недоступен. Повтори действие.")
+    if template.category == ItemCategory.ACCESSORY:
+        return message
     entry = InventoryItem(inventory=inventory, snapshot=_snapshot(template))
     slot = free_slot(items, entry)
     if slot:

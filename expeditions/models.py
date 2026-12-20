@@ -98,6 +98,9 @@ class CodeforcesSync(models.Model):
     handle = models.CharField(max_length=150)
     member_since = models.DateTimeField(null=True)
     last_sync = models.DateTimeField("Завершён полный обход", null=True)
+    settled_day = models.DateField("Последние рассчитанные сутки по Москве", null=True)
+    scan_day = models.DateField("Сутки незавершённого обхода", null=True)
+    staged = models.JSONField("Первая и последняя принятые отправки задач за сутки", default=dict)
     last_attempt = models.DateTimeField("Запрошена страница", null=True)
     offset = models.PositiveIntegerField(default=1)
     pending = models.BooleanField(default=False)
@@ -127,4 +130,4 @@ class CodeforcesSolve(models.Model):
         ]
 
 
-from .progress import Progress  # noqa: E402, F401
+from .progress import MonsterExperience, Progress  # noqa: E402, F401

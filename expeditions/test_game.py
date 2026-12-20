@@ -265,7 +265,7 @@ class GameTests(TestCase):
         self.assertEqual(first["encounter"], {
             "name": "Волк", "kind": "MONSTER", "intelligence": "MOBILE", "radius": 3,
             "health": 1, "defense": 0, "coins": 1, "has_image": False,
-            "attacks": [{"effect": "DAMAGE", "description": "", "value": 2, "speed": 1, "weight": 1}],
+            "attacks": [{"effect": "DAMAGE", "description": "", "value": 2, "speed": 1}],
             "drop_item_name": None, "drop_item_available": False, "drop_chance": 0,
         })
         def action(revision: int, name: str, **extra):
@@ -276,7 +276,7 @@ class GameTests(TestCase):
             self.assertEqual(response.status_code, 200, response.content)
             return response.json()
 
-        self.assertEqual(action(1, "ATTACK", item_id=0)["event"], "VICTORY")
+        self.assertEqual(action(1, "ATTACK", item_id=first["hero"]["weapons"][0]["id"])["event"], "VICTORY")
         closed = self.step("RIGHT", 2)
         self.assertTrue(closed["can_open"])
         self.assertIsNone(closed["encounter"])
@@ -285,7 +285,7 @@ class GameTests(TestCase):
         self.assertEqual(chest["encounter"]["kind"], "MIMIC")
         self.assertEqual(chest["encounter"]["drop_item_name"], "Зелье")
         self.assertEqual(chest["encounter"]["drop_chance"], 25)
-        self.assertEqual(action(4, "ATTACK", item_id=0)["event"], "VICTORY")
+        self.assertEqual(action(4, "ATTACK", item_id=first["hero"]["weapons"][0]["id"])["event"], "VICTORY")
         old = self.step("DOWN", 5)
         self.assertEqual(old["cell"], "CHEST")
         self.assertIsNone(old["encounter"])

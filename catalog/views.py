@@ -21,7 +21,7 @@ from core.management_api import (
 )
 
 from .images import ImageNegotiation, ImageUploadSerializer, read_image, replace_image
-from .models import ItemTemplate, MonsterIntelligence, MonsterTemplate
+from .models import ItemCategory, ItemTemplate, MonsterIntelligence, MonsterTemplate
 from .serializers import (
     ItemListQuerySerializer,
     ItemPageSerializer,
@@ -159,9 +159,9 @@ class TemplateViewSet(AdminViewSet):
     create=extend_schema(
         summary="Создать шаблон предмета",
         description=(
-            "Маленькое оружие занимает любую одну руку, большое — обе. "
+            "Оружие и щиты занимают одну руку при размере SMALL и обе при размере LARGE. "
             "Только маленькие предметы помещаются в карман. Тип действия QUICK или FULL. "
-            "Для оружия обязателен урон, для брони — защита. "
+            "Для оружия обязателен урон, для брони и щита — защита. "
             "Коды эффектов уникальны внутри шаблона. Изображение добавляется через PUT image/."
         ),
         request=ItemWriteSerializer,
@@ -182,7 +182,7 @@ class TemplateViewSet(AdminViewSet):
     image=extend_schema(methods=["PUT"], responses=ITEM_EDIT_RESPONSES),
 )
 class ItemViewSet(TemplateViewSet):
-    queryset = ItemTemplate.objects.prefetch_related("effects")
+    queryset = ItemTemplate.objects.exclude(category=ItemCategory.ACCESSORY).prefetch_related("effects")
     serializer_class = ItemSerializer
     list_serializer_class = ItemSerializer
     write_serializer_class = ItemWriteSerializer
@@ -197,7 +197,7 @@ ACTIONS = (
     "Мимик всегда статичен (STATIC). В attacks нужно хотя бы одно действие с уроном "
     "(DAMAGE, COLD_DAMAGE, FIRE или POISON). Доступны также защита (DEFENSE) и лечение (HEAL). "
     "Скорость speed равна 1 для быстрого действия и 2 для полного. "
-    "Вес weight задаётся от 1 до 100 и по умолчанию равен 1. Шанс равен весу, делённому на сумму весов. "
+    "Изначально действия равновероятны. Игра меняет шансы автоматически. "
     "Радиус radius для MOBILE и SMART от 1 до 20 клеток, по умолчанию 3. У STATIC и мимиков он равен 0. "
     "Описание description необязательно. Действия можно повторять. "
     "Переданный список действий заменяет все предыдущие."

@@ -30,34 +30,17 @@ def item(
 
 POTION = item(
     "potion", "Зелье здоровья", "Настой рябины и целебных трав.",
-    ItemCategory.CONSUMABLE, ActionType.QUICK, effect=("health", 2),
+    ItemCategory.CONSUMABLE, ActionType.FULL, effect=("health", 2),
 )
 STARTER = (
     ("right_hand", item(
-        "sword", "Короткий меч", "Клинок стражника у старых ворот.",
-        ItemCategory.WEAPON, ActionType.FULL, damage=2,
+        "bow", "Лук", "Двуручный лук из гибкого ясеня.",
+        ItemCategory.WEAPON, ActionType.FULL, size=ItemSize.LARGE, damage=2,
     )),
-    ("left_hand", item(
-        "axe", "Топорик", "По рукояти вьётся резной плющ.",
-        ItemCategory.WEAPON, ActionType.FULL, damage=3,
-    )),
-    ("pocket_1", POTION),
     ("pocket_1", POTION),
     ("pocket_2", item(
         "dagger", "Кинжал", "Тонкое лезвие из воронёной стали.",
         ItemCategory.WEAPON, ActionType.QUICK, damage=1,
-    )),
-    ("bag_1", item(
-        "staff", "Двуручный посох", "В навершии мерцает осколок лунного камня.",
-        ItemCategory.WEAPON, ActionType.FULL, size=ItemSize.LARGE, rarity=ItemRarity.UNCOMMON, damage=4,
-    )),
-    ("bag_3", item(
-        "armor", "Кожаная броня", "Прочная кожа с медными заклёпками.",
-        ItemCategory.ARMOR, ActionType.FULL, size=ItemSize.LARGE, defense=2,
-    )),
-    ("bag_5", item(
-        "ring", "Кольцо удачи", "Изумруд теплеет у тайных дверей.",
-        ItemCategory.ACCESSORY, ActionType.QUICK, rarity=ItemRarity.UNCOMMON, effect=("luck", 1),
     )),
 )
 

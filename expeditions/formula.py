@@ -1,6 +1,6 @@
 """Дневные бонусы в десятых долях шага, без округления отдельных наград."""
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -73,3 +73,18 @@ def bonus_status(bonus: dict, now: datetime) -> dict[str, int]:
         "multiplier_tenths": totals.multiplier, "remainder_tenths": totals.points % 10,
         "streak": streak, "today": count, "record_days": max(totals.best, streak),
     }
+
+
+def settled_status(bonus: dict, settled: date | None) -> dict[str, int]:
+    # До конца проверки нельзя понижать множитель, считая вчерашний день пропуском.
+    # До перехода на ночной расчёт дата последнего подсчёта была четвёртой в окне.
+    if settled:
+        effective = settled + timedelta(days=1)
+    elif "start" in bonus:
+        effective = date.fromordinal(bonus["start"] + 3)
+    else:
+        effective = datetime.now(MOSCOW).date()
+    summary = bonus_status(bonus, datetime.combine(effective, time.min, MOSCOW))
+    summary.pop("today")
+    summary["yesterday"] = bonus.get("days", {}).get(str(settled.toordinal()), 0) if settled else 0
+    return summary

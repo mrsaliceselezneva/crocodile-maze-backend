@@ -8,6 +8,7 @@ from django.db import models
 
 class ItemCategory(models.TextChoices):
     WEAPON = "WEAPON", "Оружие"
+    SHIELD = "SHIELD", "Щит"
     ARMOR = "ARMOR", "Броня"
     ACCESSORY = "ACCESSORY", "Аксессуар"
     CONSUMABLE = "CONSUMABLE", "Зелье"
@@ -81,14 +82,17 @@ class ItemTemplate(models.Model):
                 condition=models.Q(action_type__in=ActionType.values), name="catalog_item_action_type"
             ),
             models.CheckConstraint(
-                condition=~models.Q(category=ItemCategory.WEAPON) | models.Q(equipment_slot="hands"),
+                condition=~models.Q(category__in=[ItemCategory.WEAPON, ItemCategory.SHIELD])
+                | models.Q(equipment_slot="hands"),
                 name="catalog_weapon_hands",
             ),
             models.CheckConstraint(
                 condition=(
                     models.Q(category="WEAPON", damage__isnull=False, damage__gte=1, defense=None)
-                    | models.Q(category="ARMOR", defense__isnull=False, defense__gte=1, damage=None)
-                    | (~models.Q(category__in=["WEAPON", "ARMOR"]) & models.Q(damage=None, defense=None))
+                    | models.Q(
+                        category__in=["ARMOR", "SHIELD"], defense__isnull=False, defense__gte=1, damage=None
+                    )
+                    | (~models.Q(category__in=["WEAPON", "ARMOR", "SHIELD"]) & models.Q(damage=None, defense=None))
                 ),
                 name="catalog_item_combat_stats",
             ),
@@ -105,7 +109,7 @@ class ItemTemplate(models.Model):
 
     @property
     def hands_required(self) -> int:
-        if self.category != ItemCategory.WEAPON:
+        if self.category not in (ItemCategory.WEAPON, ItemCategory.SHIELD):
             return 0
         return 2 if self.size == ItemSize.LARGE else 1
 
@@ -239,7 +243,10 @@ class MonsterTemplate(models.Model):
 
     @property
     def drop_item_available(self) -> bool:
-        return bool(self.drop_item and self.drop_item.is_active and not self.drop_item.is_archived)
+        return bool(
+            self.drop_item and self.drop_item.is_active and not self.drop_item.is_archived
+            and self.drop_item.category != ItemCategory.ACCESSORY
+        )
 
     def __str__(self) -> str:
         return self.name
@@ -265,9 +272,6 @@ class MonsterAttack(models.Model):
     effect = models.CharField("Эффект", max_length=11, choices=AttackEffect.choices)
     value = models.PositiveIntegerField("Значение", validators=[MinValueValidator(1)])
     speed = models.PositiveIntegerField("Скорость", choices=AttackSpeed.choices)
-    weight = models.PositiveSmallIntegerField(
-        "Вес действия", default=1, validators=[MinValueValidator(1), MaxValueValidator(100)],
-    )
 
     class Meta:
         verbose_name = "Действие монстра"
@@ -280,9 +284,6 @@ class MonsterAttack(models.Model):
             models.CheckConstraint(
                 condition=models.Q(value__gte=1, speed__in=AttackSpeed.values),
                 name="catalog_attack_stats",
-            ),
-            models.CheckConstraint(
-                condition=models.Q(weight__range=(1, 100)), name="catalog_attack_weight",
             ),
         ]
 

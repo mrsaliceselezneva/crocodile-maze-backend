@@ -75,7 +75,7 @@ class GameMoveView(GameView):
 
 class GameActionView(GameView):
     @extend_schema(
-        summary="Открыть сундук, провести раунд боя, выпить зелье, торговать или забрать добычу",
+        summary="Действие в бою, обмен из кармана, зелье, сундук, торговля или добыча",
         request=GameActionSerializer,
         responses={400: INVALID, **STATE_RESPONSES},
     )

@@ -10,10 +10,12 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 
 from catalog.models import MonsterKind, MonsterTemplate
 from core.management_api import StateConflict
+from inventory.services import in_combat
 from inventory.trade import merchant, stock, trade
 from maze.models import Maze, MazeStatus, ObjectType
 from users.models import User
 
+from .busy import warn_if_busy
 from .combat import battle_state, engage, fight, hero
 from .game_rules import DIRECTIONS, destination, exit_mask, midnight
 from .models import Assignment, Membership, Progress, StepBalance
@@ -169,19 +171,22 @@ def _state(
     }
 
 
-def _act(maze: Maze, progress: Progress, action: str, item_id: int | None) -> str:
+def _act(
+    maze: Maze, progress: Progress, action: str, item_id: int | None, hand_id: int | None
+) -> str:
     cell = _cell(maze, progress, lock=True, opening=action == "OPEN")
-    progress.log = []
+    if not cell.enemy or progress.battle.get("remaining") != 1:
+        progress.log = []
     if action == "OPEN":
         if cell.kind != ObjectType.CHEST or not cell.enemy or cell.home is None or progress.battle:
             raise StateConflict("Здесь нет закрытого сундука.")
         engage(progress, cell.enemy, cell.home)
         progress.log.append("В сундуке спрятался мимик!")
         return action
+    if action in ("ATTACK", "USE", "SWAP", "GUARD", "END_TURN"):
+        return fight(progress, cell.enemy, action, item_id, hand_id)
     if item_id is None:
         raise StateConflict("Выбери предмет для действия.")
-    if action in ("ATTACK", "USE"):
-        return fight(progress, cell.enemy, action, item_id)
     if cell.enemy:
         raise StateConflict("Сначала заверши бой.")
     if action != "CLAIM" and cell.kind != ObjectType.MERCHANT:
@@ -193,7 +198,8 @@ def _act(maze: Maze, progress: Progress, action: str, item_id: int | None) -> st
 @transaction.atomic
 def play(
     student: User, assignment_id: int, *, direction: str | None = None, revision: int | None = None,
-    action: str | None = None, item_id: int | None = None,
+    action: str | None = None, item_id: int | None = None, hand_id: int | None = None,
+    confirmed: bool = False,
 ) -> dict[str, Any]:
     changing = direction is not None or action is not None
     assignments = _assignments(student.pk)
@@ -239,8 +245,10 @@ def play(
         raise StateConflict("Ты уже на финише.")
     if assignment.won_at and now >= midnight(assignment.won_at, 1):
         raise StateConflict("Игра завершена.")
+    if not progress.battle and in_combat(student.pk, exclude_assignment=assignment.pk):
+        raise StateConflict("Сначала заверши бой на другой карте.")
     if action is not None:
-        event = _act(maze, progress, action, item_id)
+        event = _act(maze, progress, action, item_id, hand_id)
         progress.actions += 1
         progress.save()
         return _state(assignment, progress, steps, now, event)
@@ -253,17 +261,19 @@ def play(
     if target is None:
         raise StateConflict("В этом направлении нет прохода.")
 
+    warn_if_busy(progress, target, confirmed)
     progress.log = []
     progress.battle = {}
     progress.position = target
     progress.moves += 1
     if target not in progress.visited:
         progress.visited.append(target)
-    advance(maze, progress)
+    caught = advance(maze, progress)
     event = "MOVE"
     cell = _cell(maze, progress, lock=True)
     if cell.enemy and cell.home is not None:
-        engage(progress, cell.enemy, cell.home)
+        if engage(progress, cell.enemy, cell.home, monster_first=caught):
+            event = "DEATH"
     if cell.kind == ObjectType.CAMP:
         progress.checkpoint = target
         progress.wounds = 0

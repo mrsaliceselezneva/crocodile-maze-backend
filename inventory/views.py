@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from catalog.images import ImageNegotiation, read_image
+from catalog.models import ItemCategory
 from core.management_api import ACCESS_ERRORS, CONFLICT, DETAIL_ERRORS, INVALID
 from users.authentication import SessionJWTAuthentication
 from users.models import Role
@@ -16,7 +17,7 @@ from users.serializers import DetailErrorSerializer
 
 from .models import InventoryItem
 from .serializers import InventorySerializer, MoveSerializer
-from .services import get_items, move_item
+from .services import get_items, in_combat, move_item
 
 PLAYER_ERRORS = {
     401: ACCESS_ERRORS[401],
@@ -25,8 +26,10 @@ PLAYER_ERRORS = {
 
 
 def inventory_response(request: Request, items: list[InventoryItem]) -> Response:
-    context = {"request": request, "items": items}
-    return Response(InventorySerializer({"items": items}, context=context).data)
+    data = {"items": items}
+    if in_combat(request.user.pk):
+        data["in_battle"] = True
+    return Response(InventorySerializer(data, context={"request": request, **data}).data)
 
 
 class IsPlayer(BasePermission):
@@ -84,5 +87,6 @@ class InventoryImageView(PlayerView):
         },
     )
     def get(self, request: Request, pk: int) -> FileResponse:
-        entry = get_object_or_404(InventoryItem, inventory_id=request.user.pk, pk=pk)
+        entries = InventoryItem.objects.exclude(snapshot__category=ItemCategory.ACCESSORY)
+        entry = get_object_or_404(entries, inventory_id=request.user.pk, pk=pk)
         return read_image(entry.image, request)
