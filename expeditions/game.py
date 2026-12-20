@@ -14,9 +14,10 @@ from inventory.trade import merchant, stock, trade
 from maze.models import Maze, MazeStatus, ObjectType
 from users.models import User
 
-from .combat import battle_state, fight, hero
+from .combat import battle_state, engage, fight, hero
 from .game_rules import DIRECTIONS, destination, exit_mask, midnight
 from .models import Assignment, Membership, Progress, StepBalance
+from .patrol import advance, object_at_player
 
 
 def _assignments(student_id: int) -> QuerySet[Assignment]:
@@ -98,12 +99,11 @@ class Cell:
     kind: str
     enemy: MonsterTemplate | None = None
     can_open: bool = False
+    home: int | None = None
 
 
-def _cell(maze: Maze, progress: Progress, *, lock: bool = False) -> Cell:
-    if progress.position in progress.cleared:
-        return Cell("EMPTY")
-    obj = next((row for row in maze.placements if row["index"] == progress.position), None)
+def _cell(maze: Maze, progress: Progress, *, lock: bool = False, opening: bool = False) -> Cell:
+    obj = object_at_player(maze, progress)
     if not obj:
         return Cell("EMPTY")
     if not obj.get("monster_id"):
@@ -118,10 +118,10 @@ def _cell(maze: Maze, progress: Progress, *, lock: bool = False) -> Cell:
         return Cell("EMPTY")
     if monster.kind == MonsterKind.MIMIC:
         # В старых схемах мимики встречаются как MONSTER. До открытия скрываем награду.
-        if not progress.battle:
+        if not progress.battle and not opening:
             return Cell(ObjectType.CHEST, can_open=True)
-        return Cell(ObjectType.CHEST, monster)
-    return Cell(ObjectType.MONSTER, monster)
+        return Cell(ObjectType.CHEST, monster, home=obj["index"])
+    return Cell(ObjectType.MONSTER, monster, home=obj["index"])
 
 
 def visible_image(student_id: int, assignment_id: int, item_id: int | None) -> FieldFile:
@@ -148,6 +148,7 @@ def _state(
     maze = assignment.maze
     cell = _cell(maze, progress)
     mask = 0 if cell.enemy else exit_mask(maze, progress.position)
+    player = hero(progress.student_id, progress)
     return {
         **_summary(assignment, progress, now),
         "steps": steps,
@@ -160,8 +161,8 @@ def _state(
         "visited_exits": [exit_mask(maze, index) for index in progress.visited],
         "encounter": cell.enemy,
         "can_open": cell.can_open,
-        "battle": battle_state(cell.enemy, progress) if cell.enemy else None,
-        "hero": hero(progress.student_id, progress),
+        "battle": battle_state(cell.enemy, progress, player) if cell.enemy else None,
+        "hero": player,
         "shop": merchant(progress.student_id) if cell.kind == ObjectType.MERCHANT else None,
         "event": event,
         "log": progress.log,
@@ -169,12 +170,12 @@ def _state(
 
 
 def _act(maze: Maze, progress: Progress, action: str, item_id: int | None) -> str:
-    cell = _cell(maze, progress, lock=True)
+    cell = _cell(maze, progress, lock=True, opening=action == "OPEN")
     progress.log = []
     if action == "OPEN":
-        if not cell.can_open:
+        if cell.kind != ObjectType.CHEST or not cell.enemy or cell.home is None or progress.battle:
             raise StateConflict("Здесь нет закрытого сундука.")
-        progress.battle = {"opened": True}
+        engage(progress, cell.enemy, cell.home)
         progress.log.append("В сундуке спрятался мимик!")
         return action
     if item_id is None:
@@ -258,14 +259,17 @@ def play(
     progress.moves += 1
     if target not in progress.visited:
         progress.visited.append(target)
+    advance(maze, progress)
     event = "MOVE"
-    cell = next((obj for obj in maze.placements if obj["index"] == target), None)
-    if cell and cell["type"] == ObjectType.CAMP:
+    cell = _cell(maze, progress, lock=True)
+    if cell.enemy and cell.home is not None:
+        engage(progress, cell.enemy, cell.home)
+    if cell.kind == ObjectType.CAMP:
         progress.checkpoint = target
         progress.wounds = 0
         progress.log.append("Костёр. Здоровье восстановлено, точка возврата сохранена.")
         event = "CAMP"
-    if cell and cell["type"] == ObjectType.FINISH:
+    if cell.kind == ObjectType.FINISH:
         progress.finished_at = now
         event = "FINISH"
         if assignment.won_at is None:

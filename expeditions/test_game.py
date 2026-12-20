@@ -263,9 +263,9 @@ class GameTests(TestCase):
         self.assertIsNone(self.client.get(path(self.first)).json()["encounter"])
         first = self.step("UP", 0)
         self.assertEqual(first["encounter"], {
-            "name": "Волк", "kind": "MONSTER", "intelligence": "MOBILE",
+            "name": "Волк", "kind": "MONSTER", "intelligence": "MOBILE", "radius": 3,
             "health": 1, "defense": 0, "coins": 1, "has_image": False,
-            "attacks": [{"effect": "DAMAGE", "description": "", "value": 2, "speed": 1}],
+            "attacks": [{"effect": "DAMAGE", "description": "", "value": 2, "speed": 1, "weight": 1}],
             "drop_item_name": None, "drop_item_available": False, "drop_chance": 0,
         })
         def action(revision: int, name: str, **extra):

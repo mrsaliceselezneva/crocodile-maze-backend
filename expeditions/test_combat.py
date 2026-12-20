@@ -1,4 +1,5 @@
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from django.core.files.base import ContentFile
 from django.test import TestCase, override_settings
@@ -19,7 +20,7 @@ class CombatTests(TestCase):
         cls.game = assign(cls.group)
         cls.student = student("forest", cls.group, steps=20)
         cls.other = student("river", cls.group, steps=20)
-        cls.enemy = MonsterTemplate.objects.create(name="Волк", health=5, coins=6)
+        cls.enemy = MonsterTemplate.objects.create(name="Волк", health=5, coins=6, intelligence="STATIC")
         cls.enemy.attacks.create(effect="DAMAGE", value=3, speed=2)
         cls.prize = ItemTemplate.objects.create(name="Амулет", category="ACCESSORY")
         cls.mimic = MonsterTemplate.objects.create(
@@ -114,7 +115,8 @@ class CombatTests(TestCase):
         self.assertIsNone(end["checkpoint"])
         self.assertEqual(end["visited"], [0, 3, 4])
 
-    def test_equipment_attack_sequence_and_one_hit_shield(self):
+    @patch("expeditions.tactics.choose", side_effect=[0, 1, 2, 3, 0])
+    def test_equipment_attack_sequence_and_one_hit_shield(self, choose):
         items = get_items(self.student.pk)
         armor = next(i for i in items if i.slot == "bag_3")
         move_item(self.student.pk, armor.pk, "armor")

@@ -17,6 +17,9 @@ class Progress(models.Model):
     actions = models.PositiveBigIntegerField("Действия без перемещения", default=0)
     wounds = models.PositiveIntegerField("Потерянное здоровье", default=0)
     cleared = models.JSONField("Побеждённые противники по клеткам", default=list)
+    # Ключом служит исходная клетка, даже если на карте несколько одинаковых монстров.
+    patrols = models.JSONField("Позиции и история обхода монстров", default=dict)
+    lessons = models.JSONField("Опыт противников в этом прохождении", default=dict)
     battle = models.JSONField("Состояние боя", default=dict)
     log = models.JSONField("Последние события", default=list)
     visited = models.JSONField("Посещённые клетки", default=list)

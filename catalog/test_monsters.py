@@ -17,8 +17,8 @@ from .models import ItemTemplate, MonsterAttack, MonsterTemplate
 from .tests import ITEMS, JSON, png
 
 MONSTERS = "/api/admin/monsters/"
-BITE = {"description": "Кусает за руку", "effect": "DAMAGE", "value": 7, "speed": 1}
-BLOCK = {"description": "", "effect": "DEFENSE", "value": 2, "speed": 2}
+BITE = {"description": "Кусает за руку", "effect": "DAMAGE", "value": 7, "speed": 1, "weight": 1}
+BLOCK = {"description": "", "effect": "DEFENSE", "value": 2, "speed": 2, "weight": 1}
 MONSTER = {"name": "Волк", "health": 10, "coins": 8, "attacks": [BITE, BLOCK]}
 
 
@@ -84,17 +84,68 @@ class MonsterCatalogTests(TestCase):
         self.assertEqual(response.json()["id"], data["id"])
 
     def test_actions_allow_optional_description_and_repeated_effects(self) -> None:
-        heal = {"effect": "HEAL", "value": 9, "speed": 2, "description": "а" * 150}
+        heal = {"effect": "HEAL", "value": 9, "speed": 2, "description": "а" * 150, "weight": 5}
         for effect in ("DAMAGE", "COLD_DAMAGE", "FIRE", "POISON"):
             with self.subTest(effect=effect):
                 attack = {"effect": effect, "value": 3, "speed": 1}
                 url = self.create(attacks=[attack, heal])
-                expected = {**attack, "description": ""}
+                expected = {**attack, "description": "", "weight": 1}
                 self.assertEqual(self.client.get(url).json()["attacks"], [expected, heal])
                 change = {"attacks": [attack, attack, BLOCK, heal]}
                 result = self.client.patch(url, change, content_type=JSON)
                 self.assertEqual(result.status_code, 200, result.content)
                 self.assertEqual(result.json()["attacks"], [expected, expected, BLOCK, heal])
+
+    def test_legacy_requests_and_weighted_actions_on_partial_update(self) -> None:
+        legacy = {"effect": "DAMAGE", "value": 4, "speed": 2}
+        url = self.create(attacks=[legacy])
+        initial = self.client.get(url).json()
+        self.assertEqual(initial["radius"], 3)
+        self.assertEqual(initial["attacks"], [{**legacy, "weight": 1, "description": ""}])
+        actions = [{**BITE, "weight": 100}, {**BLOCK, "weight": 30}, BITE]
+        changed = self.client.patch(url, {"radius": 20, "attacks": actions}, content_type=JSON)
+        self.assertEqual(changed.status_code, 200, changed.content)
+        self.assertEqual(changed.json()["attacks"], actions)
+        self.assertEqual(changed.json()["radius"], 20)
+        other = self.client.patch(url, {"intelligence": "SMART", "coins": 5}, content_type=JSON)
+        self.assertEqual(other.json()["radius"], 20)
+        self.assertEqual(other.json()["attacks"], actions)
+        self.client.patch(url, {"attacks": [legacy]}, content_type=JSON)
+        saved = self.client.get(url).json()
+        self.assertEqual(saved["radius"], 20)
+        self.assertEqual(saved["attacks"], initial["attacks"])
+
+    def test_radius_changes_with_movement_and_mimic_kind(self) -> None:
+        url = self.create(intelligence="SMART", radius=1)
+        self.assertEqual(self.client.get(url).json()["radius"], 1)
+        for change, expected in (
+            ({"intelligence": "STATIC"}, 0),
+            ({"intelligence": "MOBILE"}, 3),
+            ({"radius": 6}, 6),
+            (self.mimic, 0),
+            ({"radius": 9, "intelligence": "SMART"}, 0),
+            ({"kind": "MONSTER", "intelligence": "SMART"}, 3),
+            ({"intelligence": "STATIC", "radius": 4}, 0),
+            ({"intelligence": "MOBILE", "radius": 12}, 12),
+        ):
+            with self.subTest(change=change):
+                result = self.client.patch(url, change, content_type=JSON)
+                self.assertEqual(result.status_code, 200, result.content)
+                self.assertEqual(result.json()["radius"], expected)
+                self.assertEqual(self.client.get(url).json()["radius"], expected)
+
+    def test_invalid_radius_and_weight_keep_old_template_unchanged(self) -> None:
+        url = self.create(radius=7)
+        before = self.client.get(url).json()
+        for key, upper in (("radius", 20), ("weight", 100)):
+            for value in (0, -1, upper + 1, 1.5, "1", True, None):
+                change = {"radius": value} if key == "radius" else {
+                    "attacks": [BITE, {**BLOCK, "weight": value}]
+                }
+                with self.subTest(change=change):
+                    result = self.client.patch(url, {"name": "Другое", **change}, content_type=JSON)
+                    self.assertEqual(result.status_code, 400, result.content)
+                    self.assertEqual(self.client.get(url).json(), before)
 
     def test_invalid_templates_and_actions_are_not_saved(self) -> None:
         for bad in (
@@ -327,17 +378,44 @@ class MonsterCatalogTests(TestCase):
             {"kind": "MONSTER"},
             {"drop_item": None},
             {"drop_chance": 101},
+            {"radius": 1},
             {"intelligence": "MOBILE"},
             {"intelligence": "SMART"},
         ):
             with self.subTest(bad=bad), self.assertRaises(IntegrityError), transaction.atomic():
                 MonsterTemplate.objects.update(**bad)
-        for bad in ({"speed": 0}, {"speed": 3}, {"effect": "OTHER"}):
+        for bad in ({"speed": 0}, {"speed": 3}, {"effect": "OTHER"}, {"weight": 0}, {"weight": 101}):
             with self.subTest(bad=bad), self.assertRaises(IntegrityError), transaction.atomic():
                 MonsterAttack.objects.update(**bad)
+        moving = MonsterTemplate.objects.create(name="Лиса", health=2, coins=1)
+        for radius in (0, 21):
+            with self.subTest(radius=radius), self.assertRaises(IntegrityError), transaction.atomic():
+                MonsterTemplate.objects.filter(pk=moving.pk).update(radius=radius)
 
 
 class MonsterActionMigrationTests(TestCase):
+    def test_known_types_and_action_weights_migrate_without_changing_order(self) -> None:
+        before = MigrationExecutor(connection).migrate([("catalog", "0006_monster_actions")]).apps
+        monsters = before.get_model("catalog", "MonsterTemplate").objects
+        attacks = before.get_model("catalog", "MonsterAttack").objects
+        for level in ("STATIC", "MOBILE", "SMART"):
+            monster = monsters.create(name=level, intelligence=level, health=7, coins=2)
+            attacks.create(monster=monster, effect="DAMAGE", speed=1, value=2)
+        item = before.get_model("catalog", "ItemTemplate").objects.create(
+            name="Кольцо", category="ACCESSORY"
+        )
+        monsters.create(
+            name="Мимик", health=4, coins=3, kind="MIMIC", intelligence="STATIC",
+            drop_item=item, drop_chance=25, is_active=False, is_archived=True,
+        )
+        attack_ids = list(attacks.order_by("pk").values_list("pk", flat=True))
+        connection.check_constraints()
+        after = MigrationExecutor(connection).migrate([("catalog", "0007_monster_behavior")]).apps
+        rows = after.get_model("catalog", "MonsterTemplate").objects.order_by("pk")
+        self.assertEqual(list(rows.values_list("radius", flat=True)), [0, 3, 3, 0])
+        actions = after.get_model("catalog", "MonsterAttack").objects.order_by("pk")
+        self.assertEqual(list(actions.values_list("pk", "weight")), [(pk, 1) for pk in attack_ids])
+
     def test_existing_actions_keep_identity_order_and_descriptions(self) -> None:
         before = MigrationExecutor(connection).migrate([("catalog", "0005_monster_rewards")]).apps
         items = before.get_model("catalog", "ItemTemplate").objects

@@ -2,7 +2,7 @@ from sys import float_info
 from typing import Any
 
 from django.conf import settings
-from django.core.validators import MinValueValidator
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 
@@ -154,6 +154,8 @@ class MonsterIntelligence(models.TextChoices):
 
 class MonsterTemplate(models.Model):
     Kind = MonsterKind
+    DEFAULT_RADIUS = 3
+    MAX_RADIUS = 20
 
     name = models.CharField("Название", max_length=150)
     description = models.TextField("Описание", blank=True, default="")
@@ -162,6 +164,9 @@ class MonsterTemplate(models.Model):
     intelligence = models.CharField(
         "Интеллект", max_length=6, choices=MonsterIntelligence.choices,
         default=MonsterIntelligence.MOBILE,
+    )
+    radius = models.PositiveSmallIntegerField(
+        "Радиус движения", default=DEFAULT_RADIUS, validators=[MaxValueValidator(MAX_RADIUS)],
     )
     health = models.PositiveIntegerField("Здоровье", validators=[MinValueValidator(1)])
     defense = models.PositiveIntegerField("Защита", default=0)
@@ -193,6 +198,14 @@ class MonsterTemplate(models.Model):
                 name="catalog_mimic_static",
             ),
             models.CheckConstraint(
+                condition=models.Q(intelligence=MonsterIntelligence.STATIC, radius=0)
+                | models.Q(
+                    intelligence__in=[MonsterIntelligence.MOBILE, MonsterIntelligence.SMART],
+                    radius__range=(1, 20),
+                ),
+                name="catalog_monster_radius",
+            ),
+            models.CheckConstraint(
                 condition=models.Q(health__gte=1, coins__gte=1), name="catalog_monster_stats"
             ),
             models.CheckConstraint(
@@ -209,12 +222,19 @@ class MonsterTemplate(models.Model):
         ]
 
     def save(self, **kwargs: Any) -> None:
-        if self.kind == MonsterKind.MIMIC:
-            self.intelligence = MonsterIntelligence.STATIC
-            # При смене типа через PATCH поле intelligence может отсутствовать.
-            fields = kwargs.get("update_fields")
-            if fields and "kind" in fields:
-                kwargs["update_fields"] = {*fields, "intelligence"}
+        fields = kwargs.get("update_fields")
+        if fields is None or {"kind", "intelligence", "radius"}.intersection(fields):
+            if self.kind == MonsterKind.MIMIC:
+                self.intelligence = MonsterIntelligence.STATIC
+            if self.intelligence == MonsterIntelligence.STATIC:
+                self.radius = 0
+            elif self.radius == 0 and not self._state.adding:
+                # После STATIC убираем нулевой радиус, если в PATCH не выбрали новый.
+                self.radius = self.DEFAULT_RADIUS
+            if fields:
+                kwargs["update_fields"] = {*fields, "radius"}
+                if self.kind == MonsterKind.MIMIC:
+                    kwargs["update_fields"].add("intelligence")
         super().save(**kwargs)
 
     @property
@@ -245,6 +265,9 @@ class MonsterAttack(models.Model):
     effect = models.CharField("Эффект", max_length=11, choices=AttackEffect.choices)
     value = models.PositiveIntegerField("Значение", validators=[MinValueValidator(1)])
     speed = models.PositiveIntegerField("Скорость", choices=AttackSpeed.choices)
+    weight = models.PositiveSmallIntegerField(
+        "Вес действия", default=1, validators=[MinValueValidator(1), MaxValueValidator(100)],
+    )
 
     class Meta:
         verbose_name = "Действие монстра"
@@ -257,6 +280,9 @@ class MonsterAttack(models.Model):
             models.CheckConstraint(
                 condition=models.Q(value__gte=1, speed__in=AttackSpeed.values),
                 name="catalog_attack_stats",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(weight__range=(1, 100)), name="catalog_attack_weight",
             ),
         ]
 

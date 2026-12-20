@@ -1,0 +1,203 @@
+from unittest.mock import patch
+
+from django.test import TestCase
+
+from catalog.models import ItemTemplate, MonsterReward, MonsterTemplate
+from maze.models import Maze, MazeStatus
+from users.testing import bearer_client
+
+from .models import Progress, StudyGroup
+from .patrol import Passages, advance, location
+from .test_game import assign, move, path, student
+
+
+def board(width, placements, walls=None):
+    return Maze.objects.create(
+        width=width, height=2, walls=walls or [0] * (2 * width), status=MazeStatus.IN_USE,
+        placements=[
+            {"type": "START", "index": 0}, {"type": "FINISH", "index": 2 * width - 1},
+            *placements,
+        ], camps=0, merchants=0, chests=0, path_length=width,
+    )
+
+
+def instance(home, template):
+    return {"index": home, "type": "MONSTER", "monster_id": template.pk}
+
+
+class PatrolTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.group = StudyGroup.objects.create(name="Вечер")
+        cls.alice = student("alice", cls.group, steps=20)
+        cls.bob = student("bob", cls.group, steps=20)
+        cls.enemy = MonsterTemplate.objects.create(
+            name="Сова", intelligence="SMART", health=9, coins=5, radius=3
+        )
+        cls.enemy.attacks.create(effect="DAMAGE", value=2, speed=1, weight=3)
+        cls.enemy.attacks.create(effect="POISON", value=1, speed=1, weight=1)
+
+    def setUp(self):
+        self.client = bearer_client(self.alice)
+
+    def test_radius_uses_corridors_and_chase_routes_around_walls(self):
+        # Между 1 и 2 стена. Обход проходит через 5 и 6.
+        maze = board(4, [instance(2, self.enemy)], walls=[0, 1, 0, 0, 0, 0, 0, 0])
+        paths = Passages(maze, {0, 7})
+        self.assertNotIn(1, paths.territory(2, 2))
+        self.assertIn(1, paths.territory(2, 3))
+        progress = Progress(position=1)
+        for turn, expected in enumerate([6, 5, 1], 1):
+            progress.moves = turn
+            advance(maze, progress)
+            self.assertEqual(location(progress, 2), expected)
+        self.assertEqual(progress.log, ["Монстр настиг тебя!"])
+
+    def test_mobile_explores_in_radius_and_avoids_special_cells_and_occupied_tiles(self):
+        self.enemy.intelligence = "MOBILE"
+        self.enemy.radius = 2
+        self.enemy.save()
+        # Разрешённый участок 2—3—4—5—6, другие клетки отделены стенами или заняты.
+        maze = board(9, [
+            instance(4, self.enemy), {"index": 1, "type": "CAMP"},
+            {"index": 7, "type": "MERCHANT"}, {"index": 13, "type": "CHEST"},
+        ], walls=[2] * 9 + [0] * 9)
+        progress = Progress(position=0)
+        visited = set()
+        for turn in range(1, 22):
+            previous = location(progress, 4)
+            progress.moves = turn
+            advance(maze, progress)
+            current = location(progress, 4)
+            self.assertEqual(abs(current - previous), 1)
+            visited.add(current)
+        self.assertEqual(visited, {2, 3, 4, 5, 6})
+        self.assertEqual(set(progress.patrols["4"]["seen"]), {"2", "3", "4", "5", "6"})
+
+    def test_shared_template_no_collisions_and_one_reward_per_original_instance(self):
+        maze = board(6, [
+            instance(1, self.enemy), instance(3, self.enemy),
+            {"index": 8, "type": "CAMP"}, {"index": 4, "type": "MERCHANT"},
+            {"index": 7, "type": "CHEST"}, {"index": 9, "type": "CHEST"},
+        ])
+        self.enemy.health = 1
+        self.enemy.save()
+        progress = Progress(position=2, moves=1)
+        advance(maze, progress)
+        self.assertEqual({location(progress, 1), location(progress, 3)}, {2, 3})
+        self.assertNotIn(location(progress, 3), (4, 8, 9))
+
+        maze.placements = maze.placements[:2] + [instance(2, self.enemy), instance(4, self.enemy)]
+        maze.walls = [2] * 6 + [0] * 6
+        maze.save()
+        game = assign(self.group, maze)
+        for index in range(2):
+            run = move(self.client, game, "RIGHT", 2 * index).json()
+            self.assertEqual(run["encounter"]["name"], self.enemy.name)
+            won = self.hit(game, 2 * index + 1)
+            self.assertEqual(won["hero"]["coins"], 5 * (index + 1))
+        record = Progress.objects.get(assignment=game, student=self.alice)
+        self.assertEqual(record.cleared, [2, 4])
+        self.assertEqual(record.patrols, {})
+        self.assertEqual(MonsterReward.objects.count(), 2)
+        self.assertEqual(move(self.client, game, "RIGHT", 4).json()["cell"], "EMPTY")
+        self.assertEqual(move(self.client, game, "RIGHT", 5).json()["cell"], "EMPTY")
+        self.assertEqual(move(bearer_client(self.bob), game, "RIGHT", 0).json()["battle"]["health"], 1)
+
+    def hit(self, game, revision):
+        reply = self.client.post(path(game) + "action/", {
+            "action": "ATTACK", "item_id": 0, "revision": revision,
+        }, content_type="application/json")
+        self.assertEqual(reply.status_code, 200, reply.content)
+        return reply.json()
+
+    @patch("expeditions.tactics.choose", return_value=0)
+    def test_adapts_remembers_defeat_and_never_rerolls_on_refresh(self, choose):
+        self.enemy.attacks.filter(effect="DAMAGE").update(value=6)
+        game = assign(self.group, board(4, [instance(2, self.enemy)]))
+        first = move(self.client, game, "RIGHT", 0).json()
+        self.assertEqual(first["battle"]["chances"], [75, 25])
+        self.assertFalse(first["battle"]["learned"])
+        self.assertNotIn("home", first["battle"])
+        self.assertEqual(first["directions"], [])
+        self.assertEqual(move(self.client, game, "RIGHT", 1).status_code, 409)
+        result = self.hit(game, 1)
+        self.assertEqual(result["battle"]["attack_index"], 0)
+        self.assertGreater(result["battle"]["chances"][0], 75)
+        self.assertTrue(result["battle"]["learned"])
+        for _ in range(2):
+            restored = self.client.get(path(game)).json()
+            self.assertEqual(restored, {**result, "event": None})
+            self.assertFalse({"lessons", "patrols"} & restored.keys())
+        self.assertEqual(choose.call_count, 2)
+        self.assertEqual(self.hit(game, 2)["event"], "DEATH")
+        retry = move(self.client, game, "RIGHT", 3).json()
+        self.assertTrue(retry["battle"]["learned"])
+        self.assertEqual(retry["battle"]["health"], 9)
+        other = move(bearer_client(self.bob), game, "RIGHT", 0).json()
+        self.assertEqual(other["battle"]["chances"], [75, 25])
+        self.assertFalse(other["battle"]["learned"])
+
+    @patch("expeditions.tactics.choose", return_value=1)
+    def test_mobile_repeats_a_weighted_action_without_learning(self, choose):
+        self.enemy.intelligence = "MOBILE"
+        self.enemy.save()
+        game = assign(self.group, board(4, [instance(1, self.enemy)]))
+        state = move(self.client, game, "RIGHT", 0).json()
+        self.assertEqual(state["battle"]["attack_index"], 1)
+        for revision in (1, 2):
+            answer = self.hit(game, revision)
+            self.assertEqual(answer["battle"]["attack_index"], 1)
+            self.assertEqual(answer["battle"]["chances"], [75, 25])
+            self.assertFalse(answer["battle"]["learned"])
+        self.assertEqual(choose.call_count, 3)
+        self.assertEqual(Progress.objects.get(assignment=game).lessons, {})
+
+    def test_static_and_mimic_do_not_patrol_and_block_their_cells(self):
+        self.enemy.intelligence = "STATIC"
+        self.enemy.save()
+        ring = ItemTemplate.objects.create(name="Кольцо", category="ACCESSORY")
+        mimic = MonsterTemplate.objects.create(
+            name="Мимик", health=1, kind="MIMIC", coins=1, drop_item=ring, drop_chance=50,
+        )
+        scout = MonsterTemplate.objects.create(name="Патруль", health=4, coins=3)
+        maze = board(5, [
+            instance(1, self.enemy), instance(2, scout), instance(3, mimic),
+            {"index": 7, "type": "CAMP"},
+        ])
+        progress = Progress(position=0, moves=1)
+        advance(maze, progress)
+        self.assertEqual(progress.patrols, {})
+
+    def test_radius_reduced_during_run_does_not_strand_monster(self):
+        maze = board(6, [instance(1, self.enemy)], walls=[2] * 6 + [0] * 6)
+        progress = Progress(position=0)
+        for turn in range(1, 4):
+            progress.moves = turn
+            advance(maze, progress)
+        self.assertEqual(location(progress, 1), 4)
+        self.enemy.radius = 1
+        self.enemy.save()
+        advance(maze, progress)
+        self.assertEqual(location(progress, 1), 2)
+        self.enemy.intelligence = "STATIC"
+        self.enemy.save()
+        advance(maze, progress)
+        self.assertEqual(location(progress, 1), 1)
+
+    @patch("expeditions.tactics.choose", side_effect=[1, 0, 0, 0])
+    def test_shield_learns_from_prevented_damage_only_after_a_hit(self, choose):
+        self.enemy.attacks.filter(effect="POISON").update(effect="DEFENSE", value=2)
+        game = assign(self.group, board(4, [instance(2, self.enemy)]))
+        first = move(self.client, game, "RIGHT", 0).json()
+        state = self.hit(game, 1)
+        self.assertFalse(state["battle"]["learned"])
+        self.assertEqual(state["battle"]["defense"], 2)
+        axe = next(w for w in first["hero"]["weapons"] if w["value"] == 3)
+        reply = self.client.post(path(game) + "action/", {
+            "action": "ATTACK", "item_id": axe["id"], "revision": 2,
+        }, content_type="application/json")
+        self.assertEqual(reply.status_code, 200)
+        self.assertTrue(reply.json()["battle"]["learned"])
+        scores = Progress.objects.get(assignment=game).lessons["2"]["scores"]
+        self.assertGreater(scores["1"], 1)

@@ -63,7 +63,7 @@ class EncounterSerializer(MonsterSerializer):
     # Ученику нужны только характеристики встречи, без административных ссылок и ID.
     class Meta(MonsterSerializer.Meta):
         fields = (
-            "name", "kind", "intelligence", "has_image", "health", "defense", "coins", "attacks",
+            "name", "kind", "intelligence", "radius", "has_image", "health", "defense", "coins", "attacks",
             "drop_item_name", "drop_chance", "drop_item_available",
         )
         read_only_fields = fields
@@ -74,6 +74,8 @@ class BattleSerializer(serializers.Serializer):
     defense = serializers.IntegerField()
     remaining = serializers.IntegerField()
     attack_index = serializers.IntegerField()
+    chances = serializers.ListField(child=serializers.FloatField(min_value=0, max_value=100))
+    learned = serializers.BooleanField()
 
 
 class LootSerializer(serializers.Serializer):

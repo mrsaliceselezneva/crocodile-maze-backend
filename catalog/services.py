@@ -42,6 +42,7 @@ class AttackData(TypedDict):
     effect: str
     value: int
     speed: int
+    weight: NotRequired[int]
 
 
 @transaction.atomic

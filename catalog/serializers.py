@@ -202,16 +202,23 @@ class ItemPageSerializer(AdminPageSerializer):
 
 
 class MonsterAttackSerializer(StrictModelSerializer):
+    weight = serializers.IntegerField(
+        min_value=1, max_value=100, required=False,
+        help_text="Вес действия от 1 до 100. По умолчанию 1. Шанс равен доле веса в общей сумме.",
+    )
+
     class Meta:
         model = MonsterAttack
-        fields = ("effect", "description", "value", "speed")
+        fields = ("effect", "description", "value", "speed", "weight")
 
     def to_internal_value(self, data: Any) -> dict[str, Any]:
-        check_json_types(data, description=(str,), effect=(str,), value=(int,), speed=(int,))
+        check_json_types(
+            data, description=(str,), effect=(str,), value=(int,), speed=(int,), weight=(int,)
+        )
         return super().to_internal_value(data)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        # PATCH шаблона заменяет список целиком. Пропустить можно лишь описание.
+        # PATCH шаблона заменяет список целиком. Пропустить можно описание и вес.
         missing = {
             key: ["Обязательное поле."]
             for key, field in self.fields.items() if field.required and key not in attrs
@@ -226,6 +233,7 @@ MONSTER_FIELDS = (
     "description",
     "kind",
     "intelligence",
+    "radius",
     "health",
     "defense",
     "coins",
@@ -254,6 +262,10 @@ class MonsterSerializer(TemplateSerializer):
 
 class MonsterWriteSerializer(StrictModelSerializer):
     attacks = MonsterAttackSerializer(many=True, allow_empty=False)
+    radius = serializers.IntegerField(
+        min_value=0, max_value=MonsterTemplate.MAX_RADIUS, required=False,
+        help_text="Для MOBILE и SMART от 1 до 20 клеток, по умолчанию 3. Для STATIC и мимика 0.",
+    )
     drop_item_id = serializers.IntegerField(
         min_value=1, max_value=9_223_372_036_854_775_807, allow_null=True, required=False,
         help_text="Для мимика выберите активный предмет вне архива.",
@@ -274,6 +286,7 @@ class MonsterWriteSerializer(StrictModelSerializer):
             description=(str,),
             kind=(str,),
             intelligence=(str,),
+            radius=(int,),
             health=(int,),
             defense=(int,),
             coins=(int,),
@@ -293,6 +306,13 @@ class MonsterWriteSerializer(StrictModelSerializer):
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         kind = attrs.get("kind", getattr(self.instance, "kind", MonsterKind.MONSTER))
         if kind == MonsterKind.MONSTER:
+            intelligence = attrs.get(
+                "intelligence", getattr(self.instance, "intelligence", MonsterIntelligence.MOBILE)
+            )
+            if intelligence != MonsterIntelligence.STATIC and attrs.get("radius") == 0:
+                raise serializers.ValidationError(
+                    {"radius": ["Укажите радиус движения от 1 до 20 клеток."]}
+                )
             if attrs.get("drop_item_id") is not None or attrs.get("drop_chance"):
                 raise serializers.ValidationError(
                     {"drop_item_id": ["Выбрать предмет можно только для мимика."]}
@@ -332,7 +352,7 @@ class MonsterListQuerySerializer(ListQuerySerializer):
     intelligence = serializers.ChoiceField(choices=MonsterIntelligence.choices, required=False)
     is_archived = serializers.BooleanField(default=False, help_text="true — только архив.")
     ordering = ordering_field(
-        "id", "name", "kind", "intelligence", "health", "defense", "coins", "is_active",
+        "id", "name", "kind", "intelligence", "radius", "health", "defense", "coins", "is_active",
         "created_at", "updated_at",
     )
 
