@@ -5,7 +5,7 @@ from django.test import Client, SimpleTestCase, TestCase
 from django.test.utils import CaptureQueriesContext
 from drf_spectacular.generators import SchemaGenerator
 
-from catalog.models import MonsterTemplate
+from catalog.models import ItemTemplate, MonsterTemplate
 from users.models import Role, User
 from users.testing import bearer_client
 
@@ -28,6 +28,11 @@ class MazeApiTests(TestCase):
         cls.admin = User.objects.create_user(username="admin", role=Role.objects.get(code="ADMIN"))
         cls.wolf = MonsterTemplate.objects.create(name="Волк", health=5, coins=1)
         cls.monster = {"type": "MONSTER", "monster_id": cls.wolf.pk}
+        cls.potion = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
+        cls.mimic = MonsterTemplate.objects.create(
+            name="Мимик", health=7, coins=1, kind="MIMIC", drop_item=cls.potion, drop_chance=30
+        )
+        cls.chest = {"type": "CHEST", "monster_id": cls.mimic.pk}
 
     def setUp(self) -> None:
         self.client = bearer_client(self.admin)
@@ -67,7 +72,7 @@ class MazeApiTests(TestCase):
         update = {
             **READY, "revision": 1,
             "objects": [
-                START, FINISH, {"index": 1, "type": "CAMP"}, {"index": 2, "type": "CHEST"},
+                START, FINISH, {"index": 1, "type": "CAMP"}, {**self.chest, "index": 2},
                 {"index": 3, "type": "MERCHANT"}, {**self.monster, "index": 4},
             ],
         }
@@ -81,6 +86,9 @@ class MazeApiTests(TestCase):
         self.assertEqual((detail["camps"], detail["chests"], detail["merchants"]), (1, 1, 1))
         self.assertEqual(
             detail["monsters"], [{"monster_id": self.wolf.pk, "name": "Волк", "count": 1}]
+        )
+        self.assertEqual(
+            detail["mimics"], [{"monster_id": self.mimic.pk, "name": "Мимик", "count": 1}]
         )
         self.assertEqual(detail["objects"], update["objects"])
         self.assertEqual(self.client.get(url).json(), detail)
@@ -233,7 +241,7 @@ class MazeApiTests(TestCase):
             **READY, "revision": 1, "generation": "FULL", "min_path": 4,
             "walls": [1, 0, 0, 0, 0, 0],
             "objects": [
-                START, FINISH, {"index": 1, "type": "CAMP"}, {"index": 2, "type": "CHEST"},
+                START, FINISH, {"index": 1, "type": "CAMP"}, {**self.chest, "index": 2},
                 {**self.monster, "index": 3}, {**self.monster, "index": 4},
             ],
         }
@@ -291,7 +299,8 @@ class MazeApiTests(TestCase):
     def test_generation_is_repeatable_and_saves_only_after_editing(self) -> None:
         old = self.create(READY)
         request = {
-            **PARAMS, "seed": 22, "merchants": 1, "camps": 1, "chests": 1,
+            **PARAMS, "seed": 22, "merchants": 1, "camps": 1,
+            "mimics": [{"monster_id": self.mimic.pk, "count": 1}],
             "monsters": [{"monster_id": self.wolf.pk, "count": 1}],
         }
         response = self.client.post(GENERATE, request, content_type=JSON)
@@ -313,7 +322,11 @@ class MazeApiTests(TestCase):
 
     def test_generation_rejects_invalid_input_without_saving(self) -> None:
         monster = {"monster_id": self.wolf.pk, "count": 1}
+        mimic = {"monster_id": self.mimic.pk, "count": 1}
         for changes in (
+            {"chests": 1}, {"monsters": [mimic]}, {"mimics": [monster]},
+            {"mimics": [mimic, mimic]}, {"mimics": [{**mimic, "count": 0}]},
+            {"mimics": [mimic], "monsters": [monster], "camps": 3},
             {"width": 1}, {"height": 201}, {"min_path": 6}, {"min_path": 0},
             {"seed": -1}, {"seed": 2**32}, {"camps": -1}, {"chests": False},
             {"merchants": 4, "monsters": [monster]}, {"monsters": [monster, monster]},
@@ -324,6 +337,98 @@ class MazeApiTests(TestCase):
                 response = self.client.post(GENERATE, {**PARAMS, **changes}, content_type=JSON)
                 self.assertEqual(response.status_code, 400)
         self.assertFalse(Maze.objects.exists())
+
+    def test_generate_and_save_multiple_mimic_types_without_counting_them_as_monsters(self) -> None:
+        second = MonsterTemplate.objects.create(
+            name="Золотой мимик", health=8, coins=2, kind="MIMIC",
+            drop_item=self.potion, drop_chance=90,
+        )
+        params = {
+            **PARAMS, "chests": 0, "monsters": [{"monster_id": self.wolf.pk, "count": 1}],
+            "mimics": [{"monster_id": self.mimic.pk, "count": 2}, {"monster_id": second.pk, "count": 1}],
+        }
+        result = self.client.post(GENERATE, params, content_type=JSON)
+        self.assertEqual(result.status_code, 200, result.content)
+        data = result.json()
+        self.assertEqual(len({obj["index"] for obj in data["objects"]}), 6)
+        ids = [obj["monster_id"] for obj in data["objects"] if obj["type"] == "CHEST"]
+        self.assertCountEqual(ids, [self.mimic.pk, self.mimic.pk, second.pk])
+        saved = self.create({**data, "generation": "FULL", "min_path": 5, "status": "READY"})
+        for row in (saved, self.client.get(MAZES).json()["results"][0]):
+            self.assertEqual(row["chests"], 3)
+            self.assertEqual(row["monsters"], [
+                {"monster_id": self.wolf.pk, "name": self.wolf.name, "count": 1}
+            ])
+            self.assertEqual(row["mimics"], [
+                {"monster_id": self.mimic.pk, "name": self.mimic.name, "count": 2},
+                {"monster_id": second.pk, "name": second.name, "count": 1},
+            ])
+        remove = f"/api/admin/monsters/{second.pk}/permanent/"
+        self.assertEqual(self.client.delete(remove).status_code, 409)
+
+    def test_chest_requires_an_active_mimic_and_monster_requires_an_ordinary_template(self) -> None:
+        for obj in (
+            {"type": "CHEST"}, {"type": "CHEST", "monster_id": self.wolf.pk},
+            {"type": "MONSTER", "monster_id": self.mimic.pk},
+            {"type": "CHEST", "monster_id": None}, {"type": "CHEST", "monster_id": 2**62},
+            {"type": "CAMP", "monster_id": self.mimic.pk},
+        ):
+            with self.subTest(obj=obj):
+                draft = {**DRAFT, "objects": [{**obj, "index": 0}]}
+                self.assertEqual(self.client.post(MAZES, draft, content_type=JSON).status_code, 400)
+        for archived in (False, True):
+            MonsterTemplate.objects.filter(pk=self.mimic.pk).update(is_active=False, is_archived=archived)
+            draft = {**DRAFT, "objects": [{**self.chest, "index": 0}]}
+            params = {**PARAMS, "mimics": [{"monster_id": self.mimic.pk, "count": 1}]}
+            for path, data in ((MAZES, draft), (GENERATE, params)):
+                self.assertEqual(self.client.post(path, data, content_type=JSON).status_code, 400)
+        self.assertFalse(Maze.objects.exists())
+
+    def test_old_chest_stays_unassigned_until_selected_even_in_a_copy(self) -> None:
+        pk = self.create(DRAFT)["id"]
+        legacy = [{"type": "CHEST", "index": 1}]
+        Maze.objects.filter(pk=pk).update(placements=legacy, chests=1)
+        url = f"{MAZES}{pk}/"
+        old = self.client.get(url).json()
+        self.assertEqual(old["objects"], legacy)
+        self.assertEqual(old["mimics"], [])
+        self.assertEqual(old["chests"], 1)
+        result = self.client.post(url + "copy/", {"revision": 1}, content_type=JSON)
+        self.assertEqual(result.status_code, 201)
+        row = result.json()
+        self.assertEqual(row["mimics"], [])
+        self.assertEqual(row["chests"], 1)
+        copy_url = f"{MAZES}{row['id']}/"
+        self.assertEqual(self.client.get(copy_url).json()["objects"], legacy)
+
+        data = {**DRAFT, "revision": 1, "objects": legacy}
+        self.assertEqual(self.client.put(copy_url, data, content_type=JSON).status_code, 400)
+        data["objects"] = [{**self.chest, "index": 1}]
+        changed = self.client.put(copy_url, data, content_type=JSON)
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(changed.json()["chests"], 1)
+        self.assertEqual(changed.json()["mimics"][0]["monster_id"], self.mimic.pk)
+        self.assertEqual(self.client.get(url).json(), old)
+
+    def test_read_uses_current_template_type_without_rewriting_old_or_changed_layouts(self) -> None:
+        chest = {**self.chest, "index": 1}
+        old_monster = {**chest, "type": "MONSTER"}
+        pk = self.create({**DRAFT, "objects": [chest]})["id"]
+        url = f"{MAZES}{pk}/"
+        Maze.objects.filter(pk=pk).update(placements=[old_monster])
+        for obj, raw, expected_count in ((chest, old_monster, 1), (old_monster, chest, 0)):
+            if not expected_count:
+                MonsterTemplate.objects.filter(pk=self.mimic.pk).update(
+                    kind="MONSTER", drop_item=None, drop_chance=0
+                )
+                Maze.objects.filter(pk=pk).update(placements=[chest])
+            detail = self.client.get(url).json()
+            self.assertEqual(detail["objects"], [obj])
+            for row in (detail, self.client.get(MAZES).json()["results"][0]):
+                self.assertEqual(row["chests"], expected_count)
+                self.assertEqual(len(row["mimics"]), expected_count)
+                self.assertEqual(len(row["monsters"]), 1 - expected_count)
+            self.assertEqual(Maze.objects.get(pk=pk).placements, [raw])
 
     def test_catalog_links_protect_monsters_and_require_active_templates(self) -> None:
         saved = self.create({**DRAFT, "objects": [{**self.monster, "index": 0}]})
@@ -400,6 +505,10 @@ class MazeApiTests(TestCase):
         self.assertNotIn("revision", models["MazeCreate"]["properties"])
         self.assertIn("revision", models["MazeUpdate"]["required"])
         self.assertEqual(models["MazeWriteStatusEnum"]["enum"], ["DRAFT", "READY"])
+        self.assertIn("mimics", models["MazeGenerate"]["properties"])
+        self.assertEqual(models["MazeGenerate"]["properties"]["chests"]["maximum"], 0)
+        for model in ("MazeRow", "MazeDetail"):
+            self.assertIn("mimics", models[model]["required"])
         self.assertNotIn("objects", models["MazeRow"]["properties"])
         self.assertEqual(set(models["MazeLayout"]["required"]), {"width", "height", "walls", "objects"})
 

@@ -38,7 +38,8 @@ from .services import check_layout, check_revision, copy_maze, with_monsters
         description=(
             "DRAFT допускает незавершённое поле. Для READY нужны один старт, один финиш "
             "и путь между ними. Нумерация клеток от нуля, слева направо, снизу вверх. "
-            "Одна клетка вмещает один объект. Размеры карты после записи неизменны."
+            "Одна клетка вмещает один объект. Для CHEST нужен ID активного мимика, "
+            "для MONSTER — обычного монстра. Размеры карты после записи неизменны."
         ),
         request=MazeCreateSerializer,
         responses={201: MazeDetailSerializer, 400: INVALID, **ACCESS_ERRORS},
@@ -127,7 +128,8 @@ class MazeViewSet(AdminViewSet):
         summary="Получить заготовку без сохранения",
         description=(
             "min_path от 1 до width × height − 1. Старт и финиш занимают две клетки. "
-            "Укажите каждый шаблон монстра один раз. Одинаковый seed воспроизводит результат."
+            "Укажите каждый шаблон один раз. В monsters передавайте обычных монстров, "
+            "в mimics — мимиков для сундуков. Одинаковый seed воспроизводит результат."
         ),
         request=MazeGenerateSerializer,
         responses={200: MazeLayoutSerializer, 400: INVALID, **ACCESS_ERRORS},

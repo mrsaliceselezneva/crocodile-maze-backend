@@ -103,9 +103,9 @@ def generate(
     height: int,
     min_path: int,
     camps: int = 0,
-    chests: int = 0,
     merchants: int = 0,
     monsters: Sequence[Mapping[str, int]] = (),
+    mimics: Sequence[Mapping[str, int]] = (),
     seed: int | None = None,
 ) -> dict:
     """Сгенерировать связную карту с путём не короче min_path шагов."""
@@ -114,7 +114,8 @@ def generate(
         raise ValueError("Недопустимый размер поля.")
     if not 1 <= min_path < size:
         raise ValueError("Недопустимая длина пути.")
-    counts = [camps, chests, merchants, *(row["count"] for row in monsters)]
+    groups = (("MONSTER", monsters), ("CHEST", mimics))
+    counts = [camps, merchants, *(row["count"] for _, rows in groups for row in rows)]
     total = sum(counts)
     if min(counts) < 0 or total > size - 2:
         raise ValueError("Недопустимое количество объектов.")
@@ -136,11 +137,12 @@ def generate(
     if total:
         free = [i for i in range(size) if i != start and i != finish]
         slots = iter(rng.sample(free, total))
-        for kind, count in (("CAMP", camps), ("CHEST", chests), ("MERCHANT", merchants)):
+        for kind, count in (("CAMP", camps), ("MERCHANT", merchants)):
             objects.extend({"index": next(slots), "type": kind} for _ in range(count))
-        for monster in monsters:
-            objects.extend(
-                {"index": next(slots), "type": "MONSTER", "monster_id": monster["monster_id"]}
-                for _ in range(monster["count"])
-            )
+        for kind, rows in groups:
+            for row in rows:
+                objects.extend(
+                    {"index": next(slots), "type": kind, "monster_id": row["monster_id"]}
+                    for _ in range(row["count"])
+                )
     return {"width": width, "height": height, "walls": walls, "objects": objects}

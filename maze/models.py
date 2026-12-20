@@ -1,6 +1,6 @@
 from django.db import models
 
-from catalog.models import MonsterTemplate
+from catalog.models import MonsterKind, MonsterTemplate
 
 from .limits import MAX_SIDE, MIN_SIDE
 
@@ -41,6 +41,7 @@ class Maze(models.Model):
     # Список карт не загружает сетки и не обходит десятки тысяч клеток на каждый запрос.
     path_length = models.PositiveIntegerField("Длина кратчайшего пути", null=True)
     camps = models.PositiveIntegerField("Костры")
+    # Только старые сундуки без ID. Сундуки с мимиками учитываются в MazeMonster.
     chests = models.PositiveIntegerField("Сундуки")
     merchants = models.PositiveIntegerField("Торговцы")
 
@@ -64,6 +65,14 @@ class Maze(models.Model):
     @property
     def code(self) -> str:
         return f"MZ-{self.pk:04d}"
+
+    @property
+    def regular_monsters(self) -> list["MazeMonster"]:
+        return [row for row in self.monsters.all() if row.monster.kind == MonsterKind.MONSTER]
+
+    @property
+    def mimics(self) -> list["MazeMonster"]:
+        return [row for row in self.monsters.all() if row.monster.kind == MonsterKind.MIMIC]
 
 
 class MazeMonster(models.Model):

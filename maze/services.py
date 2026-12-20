@@ -5,7 +5,7 @@ from django.db import transaction
 from django.db.models import Prefetch, QuerySet
 from rest_framework.exceptions import ValidationError
 
-from catalog.models import MonsterTemplate
+from catalog.models import MonsterKind, MonsterTemplate
 from core.management_api import StateConflict
 
 from .models import Maze, MazeMonster, MazeStatus, ObjectType
@@ -80,20 +80,26 @@ def check_layout(
     return distance
 
 
-def check_monsters(ids: set[int], *, lock: bool, field: str) -> None:
+def check_monsters(monsters: set[int], mimics: set[int], *, for_save: bool) -> None:
+    ids = monsters | mimics
     if not ids:
         return
     active = MonsterTemplate.objects.filter(pk__in=ids, is_active=True, is_archived=False)
-    if lock:
-        # Архивирование не должно опередить запись ссылок. Блокируем всегда в порядке ID.
+    if for_save:
+        # Обе группы блокируем за один запрос в порядке ID до записи всех связей.
         active = active.order_by("pk").select_for_update()
-    if set(active.values_list("pk", flat=True)) != ids:
-        raise ValidationError({field: ["Выберите действующих монстров из каталога."]})
+    kinds = dict(active.values_list("pk", "kind"))
+    if any(kinds.get(pk) != MonsterKind.MONSTER for pk in monsters):
+        field = "objects" if for_save else "monsters"
+        raise ValidationError({field: ["Выберите активного обычного монстра из каталога."]})
+    if any(kinds.get(pk) != MonsterKind.MIMIC for pk in mimics):
+        field = "objects" if for_save else "mimics"
+        raise ValidationError({field: ["Для сундука выберите активного мимика из каталога."]})
 
 
 def with_monsters() -> QuerySet[Maze]:
     rows = MazeMonster.objects.select_related("monster").only(
-        "maze_id", "count", "monster__name"
+        "maze_id", "count", "monster__name", "monster__kind"
     ).order_by("monster_id")
     return Maze.objects.prefetch_related(Prefetch("monsters", queryset=rows))
 
@@ -133,11 +139,13 @@ def save_maze(
 ) -> Maze:
     counts = Counter(obj["type"] for obj in objects)
     monsters = Counter(obj["monster_id"] for obj in objects if obj["type"] == ObjectType.MONSTER)
-    check_monsters(set(monsters), lock=True, field="objects")
+    mimics = Counter(obj["monster_id"] for obj in objects if obj["type"] == ObjectType.CHEST)
+    check_monsters(set(monsters), set(mimics), for_save=True)
     fields.update(
         placements=objects,
         camps=counts[ObjectType.CAMP],
-        chests=counts[ObjectType.CHEST],
+        # После проверки все сундуки привязаны к мимикам. Старых без ID больше нет.
+        chests=0,
         merchants=counts[ObjectType.MERCHANT],
     )
     if instance is None:
@@ -150,7 +158,7 @@ def save_maze(
         instance.save()
         instance.monsters.all().delete()
     MazeMonster.objects.bulk_create(
-        [MazeMonster(maze=instance, monster_id=pk, count=n) for pk, n in monsters.items()]
+        [MazeMonster(maze=instance, monster_id=pk, count=n) for pk, n in (monsters + mimics).items()]
     )
     # Перечитываем сводку после замены ссылок, чтобы вернуть имена одной выборкой.
     return with_monsters().get(pk=instance.pk)

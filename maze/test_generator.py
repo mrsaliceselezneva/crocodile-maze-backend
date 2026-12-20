@@ -55,7 +55,8 @@ class GeneratorTests(TestCase):
 
     def test_full_generation_can_fill_every_remaining_cell(self):
         board = generate(
-            4, 3, 10, camps=2, chests=1, merchants=2,
+            4, 3, 10, camps=1, merchants=1,
+            mimics=[{"monster_id": 7, "count": 2}, {"monster_id": 3, "count": 1}],
             monsters=[{"monster_id": 45, "count": 3}, {"monster_id": 8, "count": 2}],
             seed=14,
         )
@@ -63,8 +64,8 @@ class GeneratorTests(TestCase):
         self.assertEqual(
             Counter((obj["type"], obj.get("monster_id")) for obj in board["objects"]),
             {
-                ("START", None): 1, ("FINISH", None): 1, ("CAMP", None): 2,
-                ("CHEST", None): 1, ("MERCHANT", None): 2,
+                ("START", None): 1, ("FINISH", None): 1, ("CAMP", None): 1,
+                ("CHEST", 7): 2, ("CHEST", 3): 1, ("MERCHANT", None): 1,
                 ("MONSTER", 45): 3, ("MONSTER", 8): 2,
             },
         )
@@ -87,6 +88,6 @@ class GeneratorTests(TestCase):
                 self.assertGreater(len(layouts), 1)
 
     def test_impossible_parameters_are_rejected(self):
-        for args in ((1, 3, 2), (2, 201, 2), (2, 2, 0), (2, 2, 4), (2, 2, 1, -1), (2, 2, 1, 1, 1, 1)):
+        for args in ((1, 3, 2), (2, 201, 2), (2, 2, 0), (2, 2, 4), (2, 2, 1, -1), (2, 2, 1, 1, 2)):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 generate(*args)

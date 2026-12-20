@@ -22,14 +22,21 @@ class MazeObjectSerializer(StrictSerializer):
     index = JsonInteger(min_value=0, max_value=MAX_CELLS - 1)
     type = serializers.ChoiceField(choices=ObjectType.choices)
     monster_id = JsonInteger(
-        min_value=1, max_value=2**63 - 1, required=False, help_text="Только для MONSTER."
+        min_value=1, max_value=2**63 - 1, required=False,
+        help_text=(
+            "При записи MONSTER требует ID обычного монстра, CHEST — ID мимика. "
+            "У старых сундуков ID может отсутствовать при чтении."
+        ),
     )
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        if (attrs["type"] == ObjectType.MONSTER) != ("monster_id" in attrs):
-            raise serializers.ValidationError(
-                {"monster_id": ["ID шаблона нужен только для монстра."]}
-            )
+        kind = attrs["type"]
+        if kind == ObjectType.CHEST and "monster_id" not in attrs:
+            raise serializers.ValidationError({"monster_id": ["Выберите мимика для сундука."]})
+        if kind == ObjectType.MONSTER and "monster_id" not in attrs:
+            raise serializers.ValidationError({"monster_id": ["Выберите монстра."]})
+        if kind not in (ObjectType.MONSTER, ObjectType.CHEST) and "monster_id" in attrs:
+            raise serializers.ValidationError({"monster_id": ["Для этой клетки шаблон не нужен."]})
         return attrs
 
 
@@ -101,24 +108,34 @@ class MonsterCountSerializer(StrictSerializer):
 class MazeGenerateSerializer(MazeDimensionsSerializer):
     min_path = JsonInteger(min_value=1, max_value=MAX_CELLS - 1, help_text="Минимум шагов.")
     camps = JsonInteger(min_value=0, max_value=MAX_CELLS - 2, default=0)
-    chests = JsonInteger(min_value=0, max_value=MAX_CELLS - 2, default=0)
+    chests = JsonInteger(
+        min_value=0, max_value=0, required=False,
+        help_text="Устаревший параметр. Допустим только 0. Для сундуков используйте mimics.",
+        error_messages={"max_value": "Выберите мимиков для сундуков в списке mimics."},
+    )
     merchants = JsonInteger(min_value=0, max_value=MAX_CELLS - 2, default=0)
     monsters = MonsterCountSerializer(many=True, default=list, max_length=MAX_CELLS - 2)
+    mimics = MonsterCountSerializer(many=True, default=list, max_length=MAX_CELLS - 2)
     seed = JsonInteger(min_value=0, max_value=2**32 - 1, required=False)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         size = attrs["width"] * attrs["height"]
         if attrs["min_path"] >= size:
             raise serializers.ValidationError({"min_path": ["Путь длиннее доступного поля."]})
+        attrs.pop("chests", None)
         monsters = attrs["monsters"]
-        ids = {row["monster_id"] for row in monsters}
-        if len(ids) != len(monsters):
+        mimics = attrs["mimics"]
+        monster_ids = {row["monster_id"] for row in monsters}
+        mimic_ids = {row["monster_id"] for row in mimics}
+        if len(monster_ids) != len(monsters):
             raise serializers.ValidationError({"monsters": ["Объедините одинаковых монстров."]})
-        count = attrs["camps"] + attrs["chests"] + attrs["merchants"]
+        if len(mimic_ids) != len(mimics):
+            raise serializers.ValidationError({"mimics": ["Объедините одинаковых мимиков."]})
+        count = attrs["camps"] + attrs["merchants"]
         # Старт и финиш занимают две отдельные клетки.
-        if count + sum(row["count"] for row in monsters) > size - 2:
+        if count + sum(row["count"] for row in monsters + mimics) > size - 2:
             raise serializers.ValidationError("На поле не хватает клеток для всех объектов.")
-        check_monsters(ids, lock=False, field="monsters")
+        check_monsters(monster_ids, mimic_ids, for_save=False)
         return attrs
 
 
@@ -128,13 +145,22 @@ class MazeMonsterSerializer(MonsterCountSerializer):
 
 class MazeRowSerializer(serializers.ModelSerializer):
     code = serializers.CharField(read_only=True)
-    monsters = MazeMonsterSerializer(many=True)
+    monsters = MazeMonsterSerializer(many=True, source="regular_monsters", read_only=True)
+    mimics = MazeMonsterSerializer(many=True, read_only=True)
+    chests = serializers.IntegerField(
+        read_only=True, help_text="Все сундуки, включая старые без выбранного мимика."
+    )
+
+    def to_representation(self, instance: Maze) -> dict[str, Any]:
+        row = super().to_representation(instance)
+        row["chests"] += sum(link["count"] for link in row["mimics"])
+        return row
 
     class Meta:
         model = Maze
         fields = (
             "id", "code", "revision", "status", "width", "height", "path_length",
-            "camps", "chests", "merchants", "monsters",
+            "camps", "chests", "merchants", "monsters", "mimics",
         )
         read_only_fields = fields
 
@@ -142,6 +168,16 @@ class MazeRowSerializer(serializers.ModelSerializer):
 class MazeDetailSerializer(MazeRowSerializer):
     walls = serializers.ListField(child=serializers.IntegerField(min_value=0, max_value=3))
     objects = MazeObjectSerializer(many=True, source="placements")
+
+    def to_representation(self, instance: Maze) -> dict[str, Any]:
+        data = super().to_representation(instance)
+        # В старых схемах мимик мог быть MONSTER, а тип шаблона могли сменить позднее.
+        # Нормализуем только ответ. Сундуки без привязки остаются без ID.
+        mimics = {link["monster_id"] for link in data["mimics"]}
+        for obj in data["objects"]:
+            if obj.get("monster_id") is not None:
+                obj["type"] = ObjectType.CHEST if obj["monster_id"] in mimics else ObjectType.MONSTER
+        return data
 
     class Meta(MazeRowSerializer.Meta):
         fields = (*MazeRowSerializer.Meta.fields, "walls", "objects", "generation", "min_path")
