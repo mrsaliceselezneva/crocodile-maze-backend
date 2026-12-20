@@ -1,0 +1,308 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from threading import Barrier
+from typing import Any
+from unittest.mock import patch
+from uuid import uuid4
+
+from django.db import connection, connections
+from django.test import Client, TestCase
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+from drf_spectacular.generators import SchemaGenerator
+
+from maze.models import Maze, MazeStatus
+from users.models import Role, User
+from users.testing import RoleTransactionTestCase, bearer_client
+
+from .game import game_list
+from .group_services import MAX_STEPS
+from .models import Assignment, Membership, Progress, StepBalance, StepGrant, StudyGroup
+
+GROUPS = "/api/admin/groups/"
+JSON = "application/json"
+
+
+def maze(status: str = MazeStatus.READY) -> Maze:
+    return Maze.objects.create(
+        status=status, width=2, height=2, walls=[0] * 4,
+        placements=[{"index": 0, "type": "START"}, {"index": 1, "type": "FINISH"}],
+        path_length=1, camps=0, chests=0, merchants=0,
+    )
+
+
+class GroupApiTests(TestCase):
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.admin = User.objects.create_user(username="admin", role=Role.objects.get(code="ADMIN"))
+        cls.student = User.objects.create_user(
+            username="student", first_name="Кира", role=Role.objects.get(code="STUDENT")
+        )
+        cls.group = StudyGroup.objects.create(name="Вторник")
+        cls.url = f"{GROUPS}{cls.group.pk}/"
+
+    def setUp(self) -> None:
+        self.client = bearer_client(self.admin)
+
+    def post(self, url: str, data: dict[str, Any], status: int = 200) -> dict[str, Any]:
+        response = self.client.post(url, data, content_type=JSON)
+        self.assertEqual(response.status_code, status, response.content[:500])
+        return response.json()
+
+    def test_endpoints_require_admin_jwt(self) -> None:
+        clients = [(Client(), 401), (bearer_client(self.student), 403)]
+        for code in ("GUEST", "TEACHER"):
+            user = User.objects.create_user(username=code, role=Role.objects.get(code=code))
+            clients.append((bearer_client(user), 403))
+        for url, verbs in (
+            (GROUPS, ("GET", "POST")),
+            (self.url, ("GET", "PATCH")),
+            (self.url + "students/", ("POST",)),
+            (self.url + "students/1/", ("DELETE",)),
+            (self.url + "mazes/", ("POST",)),
+            (self.url + "mazes/1/", ("DELETE",)),
+            (self.url + "steps/", ("POST",)),
+        ):
+            for verb in verbs:
+                for client, expected in clients:
+                    with self.subTest(url=url, verb=verb, expected=expected):
+                        self.assertEqual(client.generic(verb, url).status_code, expected)
+        self.assertFalse(StepGrant.objects.exists())
+
+    def test_create_rename_search_and_paginate_groups(self) -> None:
+        created = self.post(GROUPS, {"name": "  Первая группа  "}, 201)
+        self.assertEqual(created, {
+            "id": created["id"], "name": "Первая группа", "students": [], "assignments": [],
+            "student_count": 0, "maze_count": 0,
+        })
+        url = f"{GROUPS}{created['id']}/"
+        for name in ("", "  ", 17, "а" * 151, "пеРвая ГРУППА"):
+            self.post(GROUPS, {"name": name}, 400)
+        for data in ({}, {"name": "вторник"}, {"name": " ", "id": 5}):
+            self.assertEqual(self.client.patch(url, data, content_type=JSON).status_code, 400)
+        changed = self.client.patch(url, {"name": "Четверг"}, content_type=JSON)
+        self.assertEqual(changed.json(), {**created, "name": "Четверг"})
+        self.assertEqual(self.client.get(url).json(), changed.json())
+        self.assertEqual(self.client.get(GROUPS, {"search": "четВ"}).json()["count"], 1)
+        page = self.client.get(GROUPS, {"page": 2, "page_size": 1}).json()
+        self.assertEqual(page, {"count": 2, "results": [{
+            "id": self.group.pk, "name": "Вторник", "student_count": 0, "maze_count": 0,
+        }]})
+        self.assertEqual(self.client.get(GROUPS, {"page": 0}).status_code, 400)
+        self.assertEqual(self.client.delete(url).status_code, 405)
+
+    def test_add_and_remove_students_with_atomic_validation(self) -> None:
+        invalid = User.objects.create_user(username="disabled", role=self.student.role, is_active=False)
+        url = self.url + "students/"
+        pk = self.student.pk
+        for ids in ([], [pk, pk], [True], [str(pk)], [pk, self.admin.pk], [pk, invalid.pk], [pk, 2**62]):
+            self.post(url, {"student_ids": ids}, 400)
+        self.assertFalse(Membership.objects.exists())
+        group = self.post(url, {"student_ids": [pk]})
+        self.assertEqual(group["student_count"], 1)
+        self.assertEqual(group["students"][0]["steps"], 0)
+        self.assertEqual(group["students"][0]["first_name"], "Кира")
+        self.assertIn("dice_type", group["students"][0]["avatar"])
+        self.assertEqual(self.post(url, {"student_ids": [pk]}), group)
+        self.assertEqual(Membership.objects.count(), 1)
+        other = self.post(GROUPS, {"name": "Вторая"}, 201)
+        self.post(f"{GROUPS}{other['id']}/students/", {"student_ids": [pk]})
+        User.objects.filter(pk=pk).update(is_active=False)
+        self.assertEqual(self.client.delete(f"{url}{pk}/").json()["students"], [])
+        self.assertEqual(self.client.delete(f"{url}{pk}/").status_code, 404)
+        self.assertEqual(Membership.objects.get().group_id, other["id"])
+
+    def test_ordered_batch_is_atomic_and_retries_do_not_change_order(self) -> None:
+        first, second, draft = maze(), maze(), maze(MazeStatus.DRAFT)
+        url = self.url + "mazes/"
+        for ids in ([first.pk, draft.pk], [first.pk, 2**62], [first.pk, first.pk], [], [True]):
+            self.post(url, {"maze_ids": ids}, 400)
+        self.assertFalse(Assignment.objects.exists())
+        first.refresh_from_db()
+        self.assertEqual(first.status, MazeStatus.READY)
+        details = self.post(url, {"maze_ids": [second.pk, first.pk]})
+        self.assertEqual([a["maze_id"] for a in details["assignments"]], [second.pk, first.pk])
+        self.assertEqual(details["assignments"][0], {
+            "id": details["assignments"][0]["id"], "maze_id": second.pk, "code": second.code,
+            "width": 2, "height": 2, "path_length": 1, "winner": None, "won_at": None,
+            "closed": False, "closes_at": None, "progress": [],
+        })
+        self.assertEqual(self.post(url, {"maze_ids": [first.pk, second.pk]}), details)
+        self.assertEqual(Assignment.objects.count(), 2)
+        first.refresh_from_db()
+        self.assertEqual((first.status, first.revision), (MazeStatus.IN_USE, 2))
+        self.assertEqual(self.client.delete(f"/api/admin/mazes/{first.pk}/").status_code, 409)
+        self.assertEqual(self.client.get(GROUPS).json()["results"][0]["maze_count"], 2)
+
+    def test_group_closes_at_the_same_moscow_midnight_as_student_game(self) -> None:
+        leader = User.objects.create_user(username="leader", role=self.student.role)
+        self.post(self.url + "students/", {"student_ids": [self.student.pk, leader.pk]})
+        self.post(self.url + "mazes/", {"maze_ids": [maze().pk, maze().pk]})
+        first = Assignment.objects.order_by("pk")[0]
+        midnight_utc = datetime(2026, 12, 31, 21, tzinfo=UTC)
+        first.won_at = midnight_utc - timedelta(minutes=5)
+        first.winner = leader
+        first.save()
+        Progress.objects.create(student=leader, assignment=first, position=1, moves=1, finished_at=first.won_at)
+        for seconds, closed in ((-1, False), (0, True), (3600, True)):
+            moment = midnight_utc + timedelta(seconds=seconds)
+            with (
+                self.subTest(moment=moment),
+                patch("expeditions.group_serializers.current_time", return_value=moment),
+                patch("expeditions.game.current_time", return_value=moment),
+            ):
+                assignments = self.client.get(self.url).json()["assignments"]
+                queue = game_list(self.student.pk)["results"]
+                self.assertEqual(assignments[0]["closes_at"], "2027-01-01T00:00:00+03:00")
+                self.assertEqual(assignments[0]["closed"], closed)
+                self.assertEqual(assignments[0]["closed"], queue[0]["closed"])
+                self.assertEqual(queue[1]["locked"], not closed)
+                self.assertFalse(game_list(leader.pk)["results"][1]["locked"])
+                self.assertIsNone(assignments[1]["closes_at"])
+                self.assertFalse(assignments[1]["closed"])
+
+    def test_multiple_groups_release_only_their_own_last_assignment(self) -> None:
+        ready, external = maze(), maze(MazeStatus.IN_USE)
+        other = StudyGroup.objects.create(name="Другая")
+        for group in (self.group, other):
+            self.post(f"{GROUPS}{group.pk}/mazes/", {"maze_ids": [ready.pk, external.pk]})
+        for remaining, group in ((1, self.group), (0, other)):
+            for board in (ready, external):
+                url = f"{GROUPS}{group.pk}/mazes/{board.pk}/"
+                self.assertEqual(self.client.delete(url).status_code, 200)
+                self.assertEqual(self.client.delete(url).status_code, 404)
+                self.assertEqual(board.assignments.filter(ended_at=None).count(), remaining)
+            ready.refresh_from_db()
+            external.refresh_from_db()
+            expected = (MazeStatus.IN_USE, 2) if remaining else (MazeStatus.READY, 3)
+            self.assertEqual((ready.status, ready.revision), expected)
+            self.assertEqual((external.status, external.revision), (MazeStatus.IN_USE, 1))
+        self.assertEqual(Assignment.objects.filter(ended_at__isnull=False).count(), 4)
+
+    def test_rejoining_restores_progress_and_unassigning_preserves_history(self) -> None:
+        board = maze()
+        self.post(self.url + "mazes/", {"maze_ids": [board.pk]})
+        student_ids = {"student_ids": [self.student.pk]}
+        self.post(self.url + "students/", student_ids)
+        assignment = Assignment.objects.get()
+        finished = timezone.now()
+        assignment.winner = self.student
+        assignment.won_at = finished
+        assignment.save()
+        progress = Progress.objects.create(
+            student=self.student, assignment=assignment, position=1, moves=3, finished_at=finished
+        )
+        details = self.client.get(self.url).json()
+        row = details["assignments"][0]
+        self.assertEqual(row["winner"], self.student.username)
+        self.assertEqual(row["progress"], [{
+            "student_id": self.student.pk, "moves": 3, "finished_at": row["won_at"],
+        }])
+        removed = self.client.delete(f"{self.url}students/{self.student.pk}/").json()
+        self.assertEqual(removed["assignments"][0]["progress"], [])
+        self.assertEqual(self.post(self.url + "students/", student_ids), details)
+        self.assertEqual(self.client.delete(f"{self.url}mazes/{board.pk}/").json()["maze_count"], 0)
+        self.assertEqual(self.client.get(GROUPS).json()["results"][0]["maze_count"], 0)
+        again = self.post(self.url + "mazes/", {"maze_ids": [board.pk]})["assignments"][0]
+        self.assertNotEqual(again["id"], assignment.pk)
+        self.assertIsNone(again["winner"])
+        self.assertEqual(again["progress"], [])
+        self.client.delete(f"{self.url}mazes/{board.pk}/")
+        self.assertEqual(self.client.delete(f"/api/admin/mazes/{board.pk}/").status_code, 204)
+        assignment.refresh_from_db()
+        self.assertIsNotNone(assignment.ended_at)
+        self.assertEqual(assignment.maze_code, board.code)
+        self.assertIsNone(assignment.maze_id)
+        self.assertEqual(Progress.objects.get().pk, progress.pk)
+
+    def test_grants_are_idempotent_per_request_and_balance_is_personal(self) -> None:
+        other = StudyGroup.objects.create(name="Другая")
+        for group in (self.group, other):
+            Membership.objects.create(group=group, student=self.student)
+        first = {"student_id": self.student.pk, "amount": 5, "request_id": str(uuid4())}
+        url = self.url + "steps/"
+        self.assertEqual(self.post(url, first)["students"][0]["steps"], 5)
+        self.assertEqual(self.post(url, first)["students"][0]["steps"], 5)
+        self.post(url, {**first, "amount": 9}, 409)
+        other_url = f"{GROUPS}{other.pk}/steps/"
+        self.post(other_url, first, 409)
+        self.post(other_url, {**first, "request_id": str(uuid4())})
+        self.assertEqual(self.client.get(self.url).json()["students"][0]["steps"], 10)
+        self.assertEqual(StepGrant.objects.count(), 2)
+        self.assertEqual(StepGrant.objects.get(request_id=first["request_id"]).administrator, self.admin)
+
+    def test_grants_validate_membership_activity_amount_and_cap_before_commit(self) -> None:
+        url = self.url + "steps/"
+        data = {"student_id": self.student.pk, "amount": 1, "request_id": str(uuid4())}
+        self.post(url, data, 404)
+        Membership.objects.create(group=self.group, student=self.student)
+        for changes in (
+            {"amount": 0}, {"amount": True}, {"amount": MAX_STEPS + 1},
+            {"request_id": "bad"}, {"request_id": True}, {"request_id": 1},
+        ):
+            self.post(url, {**data, **changes}, 400)
+        User.objects.filter(pk=self.student.pk).update(is_active=False)
+        self.post(url, data, 404)
+        User.objects.filter(pk=self.student.pk).update(is_active=True, role=self.admin.role)
+        self.post(url, data, 404)
+        User.objects.filter(pk=self.student.pk).update(role=self.student.role)
+        StepBalance.objects.create(student=self.student, steps=MAX_STEPS)
+        self.post(url, data, 409)
+        self.assertFalse(StepGrant.objects.exists())
+        self.assertEqual(StepBalance.objects.get().steps, MAX_STEPS)
+
+    def test_group_details_skip_grids_and_visit_history(self) -> None:
+        second = User.objects.create_user(username="second", role=self.student.role)
+        self.post(self.url + "students/", {"student_ids": [self.student.pk, second.pk]})
+        self.post(self.url + "mazes/", {"maze_ids": [maze().pk, maze().pk]})
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        for query in queries.captured_queries:
+            self.assertNotIn('"walls"', query["sql"])
+            self.assertNotIn('"placements"', query["sql"])
+            self.assertNotIn('"visited"', query["sql"])
+        summary = self.client.get(GROUPS).json()["results"][0]
+        self.assertEqual((summary["student_count"], summary["maze_count"]), (2, 2))
+
+    def test_schema_includes_only_group_operations(self) -> None:
+        schema = SchemaGenerator().get_schema(public=True)
+        assert schema is not None
+        paths = schema["paths"]
+        self.assertEqual(set(paths[GROUPS]), {"post", "get"})
+        self.assertEqual(set(paths[GROUPS + "{id}/"]), {"patch", "get"})
+        for suffix, method in (
+            ("mazes/", "post"), ("mazes/{maze_id}/", "delete"),
+            ("students/", "post"), ("students/{student_id}/", "delete"), ("steps/", "post"),
+        ):
+            operation = paths[GROUPS + "{id}/" + suffix][method]
+            self.assertEqual(operation["security"], [{"jwtAuth": []}])
+            self.assertTrue({"200", "401", "403", "404"} <= operation["responses"].keys())
+
+
+class ConcurrentGrantsTests(RoleTransactionTestCase):
+    def test_concurrent_grants_share_a_balance_and_ignore_a_repeated_request(self) -> None:
+        admin = User.objects.create_user(username="admin", role=Role.objects.get(code="ADMIN"))
+        student = User.objects.create_user(username="student", role=Role.objects.get(code="STUDENT"))
+        first, second = (StudyGroup.objects.create(name=label) for label in ("А", "Б"))
+        for group in (first, second):
+            Membership.objects.create(group=group, student=student)
+        barrier = Barrier(3)
+
+        def send(grant: tuple[int, str, int]) -> int:
+            group_id, key, amount = grant
+            data = {"student_id": student.pk, "amount": amount, "request_id": key}
+            try:
+                barrier.wait(timeout=10)
+                return bearer_client(admin).post(
+                    f"{GROUPS}{group_id}/steps/", data, content_type=JSON
+                ).status_code
+            finally:
+                connections.close_all()
+
+        request = (first.pk, str(uuid4()), 3)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            codes = list(pool.map(send, [request, request, (second.pk, str(uuid4()), 5)]))
+        self.assertEqual(codes, [200] * 3)
+        self.assertEqual(StepBalance.objects.get(student=student).steps, 8)
+        self.assertEqual(StepGrant.objects.count(), 2)

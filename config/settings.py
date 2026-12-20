@@ -33,6 +33,7 @@ INSTALLED_APPS = [
     "catalog.apps.CatalogConfig",
     "inventory.apps.InventoryConfig",
     "maze.apps.MazeConfig",
+    "expeditions.apps.ExpeditionsConfig",
     "rest_framework_simplejwt.token_blacklist",
 ]
 
@@ -60,6 +61,7 @@ SIMPLE_JWT = {
 
 SPECTACULAR_SETTINGS = {
     "ENUM_NAME_OVERRIDES": {
+        "GameDirectionEnum": "expeditions.game_rules.DIRECTION_CHOICES",
         "MazeStatusEnum": "maze.models.MazeStatus",
         "MazeWriteStatusEnum": "maze.serializers.WRITABLE_STATUSES",
         "RoleEnum": "users.models.Role.Code",

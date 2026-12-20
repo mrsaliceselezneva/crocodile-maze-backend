@@ -1,0 +1,130 @@
+from django.conf import settings
+from django.db import models
+from django.db.models.functions import Lower
+
+from maze.models import Maze
+
+
+class StudyGroup(models.Model):
+    name = models.CharField("Название", max_length=150)
+    created_at = models.DateTimeField("Создана", auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(Lower("name"), name="study_group_unique_name"),
+            models.CheckConstraint(
+                condition=models.Q(name__regex=r"\S"), name="study_group_nonempty_name"
+            ),
+        ]
+
+
+class Membership(models.Model):
+    created_at = models.DateTimeField("Вступил", auto_now_add=True)
+    group = models.ForeignKey(StudyGroup, on_delete=models.CASCADE, related_name="memberships")
+    student = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="memberships"
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["group", "student"], name="membership_unique_student"),
+        ]
+
+
+class Assignment(models.Model):
+    group = models.ForeignKey(StudyGroup, on_delete=models.PROTECT, related_name="assignments")
+    # После снятия карта может быть удалена. История прохождения остаётся у группы.
+    maze = models.ForeignKey(Maze, on_delete=models.SET_NULL, null=True, related_name="assignments")
+    maze_code = models.CharField("Код при назначении", max_length=32)
+    created_at = models.DateTimeField("Назначен", auto_now_add=True)
+    ended_at = models.DateTimeField("Снят", null=True)
+    winner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, related_name="won_assignments"
+    )
+    won_at = models.DateTimeField("Первая победа", null=True)
+    # Карты, уже помеченные IN_USE внешним процессом, не разблокируем автоматически.
+    manages_status = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["group", "maze"], condition=models.Q(ended_at=None),
+                name="assignment_unique_active_maze",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(ended_at__isnull=False) | models.Q(maze__isnull=False),
+                name="assignment_active_has_maze",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(winner=None, won_at=None)
+                | models.Q(winner__isnull=False, won_at__isnull=False),
+                name="assignment_winner_and_time",
+            ),
+        ]
+
+
+class StepBalance(models.Model):
+    student = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="step_balance", primary_key=True
+    )
+    steps = models.PositiveIntegerField("Остаток шагов", default=0)
+
+
+class StepGrant(models.Model):
+    request_id = models.UUIDField("Идентификатор начисления", primary_key=True)
+    group = models.ForeignKey(StudyGroup, on_delete=models.PROTECT)
+    student = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="step_grants"
+    )
+    administrator = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="issued_step_grants"
+    )
+    amount = models.PositiveIntegerField("Начислено")
+    created_at = models.DateTimeField("Время начисления", auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="step_grant_positive"),
+        ]
+
+
+class CodeforcesSync(models.Model):
+    student = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="codeforces_sync", primary_key=True
+    )
+    # Итоги сохраняются при очистке временных ключей задач и смене состава групп.
+    solved = models.PositiveBigIntegerField("Зачтено задач за всё время", default=0)
+    bonus = models.JSONField(default=dict)
+    handle = models.CharField(max_length=150)
+    member_since = models.DateTimeField(null=True)
+    last_sync = models.DateTimeField("Завершён полный обход", null=True)
+    last_attempt = models.DateTimeField("Запрошена страница", null=True)
+    offset = models.PositiveIntegerField(default=1)
+    pending = models.BooleanField(default=False)
+    error = models.CharField(max_length=400, blank=True)
+    # Устаревший ответ не должен перезаписать результат более нового запроса.
+    token = models.UUIDField(null=True)
+
+
+class CodeforcesGate(models.Model):
+    """Единственная строка для общего ограничения частоты запросов между процессами."""
+
+    next_at = models.DateTimeField(null=True)
+
+
+class CodeforcesSolve(models.Model):
+    """Для защиты от повтора достаточно ключа задачи и времени последнего OK."""
+
+    student = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="codeforces_solves"
+    )
+    problem = models.CharField(max_length=255)
+    accepted_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["student", "problem"], name="codeforces_unique_solve"),
+        ]
+
+
+from .progress import Progress  # noqa: E402, F401

@@ -7,11 +7,13 @@ from drf_spectacular.views import (
 from rest_framework.routers import SimpleRouter
 
 from catalog.views import ItemViewSet, MonsterViewSet
+from expeditions.group_views import GroupViewSet
 from inventory.views import InventoryImageView, InventoryView, MoveView
 from maze.views import MazeViewSet
 from users.management_views import UserManagementViewSet
 
 admin_api = SimpleRouter(use_regex_path=False)
+admin_api.register("groups", GroupViewSet, basename="admin-group")
 admin_api.register("mazes", MazeViewSet, basename="admin-maze")
 admin_api.register("users", UserManagementViewSet, basename="admin-user")
 admin_api.register("items", ItemViewSet, basename="admin-item")
@@ -30,5 +32,6 @@ urlpatterns = [
     path("api/inventory/", InventoryView.as_view(), name="inventory"),
     path("api/inventory/move/", MoveView.as_view(), name="inventory-move"),
     path("api/inventory/<int:pk>/image/", InventoryImageView.as_view(), name="inventory-image"),
+    path("api/game/", include("expeditions.game_urls")),
     path("api/admin/", include(admin_api.urls)),
 ]

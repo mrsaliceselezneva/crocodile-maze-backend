@@ -1,0 +1,127 @@
+from datetime import datetime
+from functools import cached_property
+from typing import Any
+from uuid import UUID
+
+from django.utils.timezone import now as current_time
+from rest_framework import serializers
+
+from core.management_api import AdminPageSerializer, StrictSerializer
+from maze.serializers import JsonInteger
+from users.serializers import AvatarSerializer, PositivePageField
+
+from .game_rules import midnight
+from .group_services import MAX_STEPS, describe_group, save_group
+from .models import Assignment, StudyGroup
+
+
+class GroupListQuerySerializer(StrictSerializer):
+    page = PositivePageField(min_value=1, default=1)
+    page_size = PositivePageField(min_value=1, max_value=100, default=10)
+    search = serializers.CharField(default="", allow_blank=True, max_length=150)
+
+
+class GroupRowSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    student_count = serializers.IntegerField()
+    maze_count = serializers.IntegerField()
+
+
+class GroupPageSerializer(AdminPageSerializer):
+    results = GroupRowSerializer(many=True)
+
+
+class GroupStudentSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    username = serializers.CharField()
+    first_name = serializers.CharField()
+    last_name = serializers.CharField()
+    avatar = AvatarSerializer(allow_null=True)
+    steps = serializers.IntegerField(min_value=0)
+
+
+class GroupProgressSerializer(serializers.Serializer):
+    student_id = serializers.IntegerField()
+    moves = serializers.IntegerField()
+    finished_at = serializers.DateTimeField(allow_null=True)
+
+
+class GroupAssignmentSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    maze_id = serializers.IntegerField()
+    code = serializers.CharField(source="maze.code")
+    width = serializers.IntegerField(source="maze.width")
+    height = serializers.IntegerField(source="maze.height")
+    path_length = serializers.IntegerField(source="maze.path_length")
+    winner = serializers.CharField(source="winner.username", allow_null=True)
+    won_at = serializers.DateTimeField(allow_null=True)
+    closes_at = serializers.SerializerMethodField(help_text="Полночь по Москве после первой победы.")
+    closed = serializers.SerializerMethodField()
+    progress = GroupProgressSerializer(many=True)
+
+    @cached_property
+    def day_start(self) -> datetime:
+        # Как при проверке очереди ученика, все назначения сравниваем с одной границей дня.
+        return midnight(current_time())
+
+    def get_closes_at(self, obj: Assignment) -> datetime | None:
+        return midnight(obj.won_at, 1) if obj.won_at else None
+
+    def get_closed(self, obj: Assignment) -> bool:
+        return obj.won_at is not None and obj.won_at < self.day_start
+
+
+class GroupDetailSerializer(GroupRowSerializer):
+    students = GroupStudentSerializer(many=True)
+    assignments = GroupAssignmentSerializer(many=True)
+
+    def to_representation(self, instance: StudyGroup) -> dict[str, Any]:
+        return super().to_representation(describe_group(instance))
+
+
+class GroupWriteSerializer(StrictSerializer):
+    name = serializers.CharField(max_length=150)
+
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
+        if isinstance(data, dict) and "name" in data and not isinstance(data["name"], str):
+            raise serializers.ValidationError({"name": ["Введите название группы."]})
+        return super().to_internal_value(data)
+
+    def create(self, validated_data: dict[str, Any]) -> StudyGroup:
+        return save_group(None, **validated_data)
+
+    def update(self, instance: StudyGroup, validated_data: dict[str, Any]) -> StudyGroup:
+        return save_group(instance, **validated_data)
+
+
+class UniqueIds(serializers.ListField):
+    child = JsonInteger(min_value=1, max_value=2**63 - 1)
+
+    def to_internal_value(self, data: Any) -> list[int]:
+        ids = super().to_internal_value(data)
+        if len(set(ids)) != len(ids):
+            raise serializers.ValidationError("Каждый идентификатор укажите один раз.")
+        return ids
+
+
+class GroupStudentsSerializer(StrictSerializer):
+    student_ids = UniqueIds(allow_empty=False, max_length=1000)
+
+
+class GroupMazesSerializer(StrictSerializer):
+    maze_ids = UniqueIds(allow_empty=False, max_length=1000)
+
+
+class RequestIdField(serializers.UUIDField):
+    def to_internal_value(self, data: Any) -> UUID:
+        # UUIDField допускает целые числа (в том числе true), а клиент передаёт строку UUID.
+        if not isinstance(data, str):
+            self.fail("invalid")
+        return super().to_internal_value(data)
+
+
+class GroupGrantSerializer(StrictSerializer):
+    student_id = JsonInteger(min_value=1, max_value=2**63 - 1)
+    amount = JsonInteger(min_value=1, max_value=MAX_STEPS)
+    request_id = RequestIdField(help_text="Повтор запроса требует того же UUID.")
