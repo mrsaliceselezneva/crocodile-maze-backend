@@ -5,6 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 from django.core.files.uploadedfile import UploadedFile
+from django.db.models.fields.files import FieldFile
 from django.http import FileResponse, Http404
 from django.utils.datastructures import MultiValueDict
 from drf_spectacular.types import OpenApiTypes
@@ -72,14 +73,14 @@ class ImageUploadSerializer(StrictSerializer):
         return upload
 
 
-def read_image(item: ItemTemplate | MonsterTemplate, request: Request) -> FileResponse:
-    if not item.image.name:
+def read_image(image: FieldFile, request: Request) -> FileResponse:
+    if not image.name:
         raise Http404
-    mime, _ = guess_type(item.image.name)
+    mime, _ = guess_type(image.name)
     if not mime or not request.accepts(mime):
         raise NotAcceptable("Запрошенный формат изображения недоступен.")
     try:
-        stream = item.image.storage.open(item.image.name, "rb")
+        stream = image.storage.open(image.name, "rb")
     except FileNotFoundError as exc:
         raise Http404 from exc
     return FileResponse(

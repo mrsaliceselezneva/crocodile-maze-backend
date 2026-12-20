@@ -1,0 +1,88 @@
+from django.http import FileResponse
+from django.shortcuts import get_object_or_404
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiResponse, extend_schema
+from rest_framework.parsers import JSONParser
+from rest_framework.permissions import BasePermission
+from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from catalog.images import ImageNegotiation, read_image
+from core.management_api import ACCESS_ERRORS, CONFLICT, DETAIL_ERRORS, INVALID
+from users.authentication import SessionJWTAuthentication
+from users.models import Role
+from users.serializers import DetailErrorSerializer
+
+from .models import InventoryItem
+from .serializers import InventorySerializer, MoveSerializer
+from .services import get_items, move_item
+
+PLAYER_ERRORS = {
+    401: ACCESS_ERRORS[401],
+    403: OpenApiResponse(DetailErrorSerializer, description="Требуется роль STUDENT или ADMIN."),
+}
+
+
+def inventory_response(request: Request, items: list[InventoryItem]) -> Response:
+    context = {"request": request, "items": items}
+    return Response(InventorySerializer({"items": items}, context=context).data)
+
+
+class IsPlayer(BasePermission):
+    message = "Рюкзак доступен ученикам и администраторам."
+
+    def has_permission(self, request: Request, view: APIView) -> bool:
+        user = request.user
+        return user.is_authenticated and user.role.code in (Role.Code.STUDENT, Role.Code.ADMIN)
+
+
+@extend_schema(tags=["Инвентарь"])
+class PlayerView(APIView):
+    authentication_classes = [SessionJWTAuthentication]
+    permission_classes = [IsPlayer]
+    parser_classes = [JSONParser]
+
+
+class InventoryView(PlayerView):
+    @extend_schema(
+        summary="Свой рюкзак и экипировка",
+        responses={200: InventorySerializer, **PLAYER_ERRORS},
+    )
+    def get(self, request: Request) -> Response:
+        items = get_items(request.user.pk)
+        return inventory_response(request, items)
+
+
+class MoveView(PlayerView):
+    @extend_schema(
+        summary="Переместить свой предмет или обменять предметы местами",
+        request=MoveSerializer,
+        responses={
+            200: InventorySerializer, 400: INVALID, 404: DETAIL_ERRORS[404],
+            409: CONFLICT, **PLAYER_ERRORS,
+        },
+    )
+    def post(self, request: Request) -> Response:
+        form = MoveSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        data = form.validated_data
+        items = move_item(request.user.pk, data["id"], data["slot"])
+        return inventory_response(request, items)
+
+
+class InventoryImageView(PlayerView):
+    content_negotiation_class = ImageNegotiation
+
+    @extend_schema(
+        summary="Изображение своего экземпляра",
+        responses={
+            **{(200, f"image/{fmt}"): OpenApiTypes.BINARY for fmt in ("png", "jpeg", "webp")},
+            **PLAYER_ERRORS,
+            404: DETAIL_ERRORS[404],
+            406: OpenApiResponse(OpenApiTypes.OBJECT, description="Формат недоступен."),
+        },
+    )
+    def get(self, request: Request, pk: int) -> FileResponse:
+        entry = get_object_or_404(InventoryItem, inventory_id=request.user.pk, pk=pk)
+        return read_image(entry.image, request)
