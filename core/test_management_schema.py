@@ -37,6 +37,20 @@ class AdminSchemaTests(SimpleTestCase):
         self.assertNotIn("role", create["required"])
         self.assertEqual(create["properties"]["role"]["default"], "STUDENT")
         self.assertEqual(models["UserCreationRoleEnum"]["enum"], ["STUDENT", "TEACHER"])
+        requests = "/api/auth/registration-requests/{user_id}/"
+        for path in (requests + "approve/", requests + "accept/", "/api/admin/users/{id}/approve/"):
+            with self.subTest(path=path):
+                decision = paths[path]["post"]
+                self.assertEqual(decision["security"], [{"jwtAuth": []}])
+                self.assertTrue({"204", "400", "401", "403"} <= decision["responses"].keys())
+                body = decision["requestBody"]
+                self.assertFalse(body.get("required"))
+                self.assertEqual(
+                    body["content"]["application/json"]["schema"]["$ref"],
+                    "#/components/schemas/Admission",
+                )
+        self.assertEqual(models["Admission"]["properties"]["role"], create["properties"]["role"])
+        self.assertNotIn("requestBody", paths[requests + "reject/"]["post"])
         self.assertNotIn("role", models["Registration"]["properties"])
         upload = paths["/api/admin/items/{id}/image/"]["put"]["requestBody"]
         self.assertIn("multipart/form-data", upload["content"])

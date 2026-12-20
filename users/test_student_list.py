@@ -10,6 +10,13 @@ from django.urls import reverse
 from .models import Role, User, UserAvatar
 from .testing import RoleTransactionTestCase, UserMigrationTestCase, bearer_client
 
+JSON = "application/json"
+APPROVAL_ENDPOINTS = (
+    ("approve-registration-request", "PENDING"),
+    ("accept-registration-request", "REJECTED"),
+    ("admin-user-approve", "PENDING"),
+)
+
 
 class StudentListTests(TestCase):
     admin: User
@@ -182,6 +189,55 @@ class StudentListTests(TestCase):
         self.assertEqual(self.page("REJECTED")["count"], 1)
         self.assertEqual(self.page()["pending_count"], 11)
 
+    def test_approval_role_is_visible_without_new_login_and_keeps_avatar(self) -> None:
+        profile = reverse("current-user")
+        guest_role = Role.objects.get(code="GUEST")
+        choices: tuple[tuple[dict[str, str], str], ...] = (
+            ({}, "STUDENT"),
+            ({"role": "STUDENT"}, "STUDENT"),
+            ({"role": "TEACHER"}, "TEACHER"),
+        )
+        for endpoint, status in APPROVAL_ENDPOINTS:
+            for index, (data, role) in enumerate(choices):
+                with self.subTest(endpoint=endpoint, data=data):
+                    guest = User.objects.create_user(
+                        username=f"{endpoint}_{index}", role=guest_role, registration_status=status
+                    )
+                    account = bearer_client(guest)
+                    before = account.get(profile).json()
+                    url = reverse(endpoint, args=[guest.pk])
+                    self.assertEqual(account.post(url, data, content_type=JSON).status_code, 403)
+                    response = self.client.post(url, data, content_type=JSON)
+                    self.assertEqual((response.status_code, response.content), (204, b""))
+                    self.assertEqual(
+                        account.get(profile).json(),
+                        {**before, "role": role, "registration_status": None},
+                    )
+                    self.assertEqual(account.get(self.url).status_code, 403)
+                    self.assertEqual(self.page(status, search=guest.username)["count"], 0)
+                    approved = self.page("APPROVED", search=guest.username)
+                    self.assertEqual(approved["pending_count"], 11)
+                    self.assertEqual(approved["count"], int(role == "STUDENT"))
+
+    def test_invalid_approval_body_cannot_change_role_or_registration_status(self) -> None:
+        for endpoint, status in APPROVAL_ENDPOINTS:
+            guest = self.rejected if status == "REJECTED" else self.pending[0]
+            url = reverse(endpoint, args=[guest.pk])
+            for data in (
+                {"role": "ADMIN"},
+                {"role": "GUEST"},
+                {"role": None},
+                {"role": "TEACHER", "is_staff": True},
+                {"role_id": self.admin.role_id},
+            ):
+                with self.subTest(endpoint=endpoint, data=data):
+                    response = self.client.post(url, data, content_type=JSON)
+                    self.assertEqual(response.status_code, 400)
+                    guest.refresh_from_db()
+                    self.assertEqual(guest.role.code, "GUEST")
+                    self.assertEqual(guest.registration_status, status)
+                    self.assertFalse(guest.is_staff or guest.is_superuser)
+
     def test_pagination_limits_and_invalid_parameters(self) -> None:
         self.assertEqual(self.page(page_size=1, page=3)["results"][0]["id"], self.pending[2].pk)
         self.assertEqual(len(self.page(page_size=100)["results"]), 11)
@@ -245,6 +301,8 @@ class ConcurrentRegistrationTests(RoleTransactionTestCase):
             try:
                 url = reverse(f"{action}-registration-request", args=[guest.pk])
                 ready.wait()
+                if action == "approve":
+                    return client.post(url, {"role": "TEACHER"}, content_type=JSON).status_code
                 return client.post(url).status_code
             finally:
                 connections.close_all()
@@ -254,5 +312,5 @@ class ConcurrentRegistrationTests(RoleTransactionTestCase):
         guest.refresh_from_db()
         self.assertIn(
             (codes, guest.role.code, guest.registration_status),
-            [((204, 409), "STUDENT", None), ((404, 204), "GUEST", "REJECTED")],
+            [((204, 409), "TEACHER", None), ((404, 204), "GUEST", "REJECTED")],
         )

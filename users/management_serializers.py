@@ -11,6 +11,7 @@ from core.management_api import (
 )
 
 from .models import Role, User
+from .registration import ADMISSION_ROLES
 from .serializers import (
     RegistrationRequestSerializer,
     UserCreateSerializer,
@@ -69,16 +70,30 @@ class AdminProfileSerializer(StrictSerializer):
         return value
 
 
-CREATION_ROLE_CHOICES = [(code.value, code.label) for code in (Role.Code.STUDENT, Role.Code.TEACHER)]
+ADMISSION_ROLE_CHOICES = [(code.value, code.label) for code in ADMISSION_ROLES]
 
 
-class AdminUserCreateSerializer(UserCreateSerializer, AdminProfileSerializer):
-    role = serializers.ChoiceField(
-        choices=CREATION_ROLE_CHOICES,
+def admission_role_field() -> serializers.ChoiceField:
+    return serializers.ChoiceField(
+        choices=ADMISSION_ROLE_CHOICES,
         default=Role.Code.STUDENT.value,
         write_only=True,
         error_messages={"invalid_choice": "Выберите роль ученика или учителя."},
     )
+
+
+class AdminUserCreateSerializer(UserCreateSerializer, AdminProfileSerializer):
+    role = admission_role_field()
+
+
+class AdmissionSerializer(StrictSerializer):
+    role = admission_role_field()
+
+    @classmethod
+    def parse_role(cls, data: Any) -> Role.Code:
+        serializer = cls(data=data)
+        serializer.is_valid(raise_exception=True)
+        return Role.Code(serializer.validated_data["role"])
 
 
 class ProfileEditSerializer(UserProfileFieldsSerializer, AdminProfileSerializer):

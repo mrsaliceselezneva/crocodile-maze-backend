@@ -7,6 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.settings import api_settings
 
 from core.management_api import (
     ACCESS_ERRORS,
@@ -19,6 +20,7 @@ from core.management_api import (
 )
 
 from .management_serializers import (
+    AdmissionSerializer,
     AdminUserCreateSerializer,
     ProfileEditSerializer,
     SetPasswordSerializer,
@@ -90,12 +92,17 @@ class UserManagementViewSet(AdminViewSet):
         return user
 
     @extend_schema(
-        summary="Принять гостя с открытой заявкой PENDING", request=None, responses=ROLE_RESPONSES
+        summary="Принять гостя с открытой заявкой PENDING",
+        description="Назначает STUDENT (по умолчанию) или TEACHER и очищает статус заявки.",
+        request=AdmissionSerializer,
+        responses={400: INVALID, **ROLE_RESPONSES},
     )
-    @action(detail=True, methods=["post"])
+    @action(detail=True, methods=["post"], parser_classes=api_settings.DEFAULT_PARSER_CLASSES)
     @transaction.atomic
     def approve(self, request: Request, pk: int) -> Response:
-        if not decide_registration(self.other_account().pk, action="approve"):
+        user = self.other_account()
+        role = AdmissionSerializer.parse_role(request.data)
+        if not decide_registration(user.pk, action="approve", role=role):
             raise StateConflict("Нет открытой заявки для подтверждения.")
         return Response(status=204)
 

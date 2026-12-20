@@ -6,6 +6,8 @@ from django.db.models.functions import Concat
 
 from .models import Role, User
 
+ADMISSION_ROLES = (Role.Code.STUDENT, Role.Code.TEACHER)
+
 
 @dataclass(frozen=True)
 class RegistrationPage:
@@ -50,7 +52,12 @@ def registration_page(*, status: str, search: str, page: int, page_size: int) ->
     return RegistrationPage(count=count, pending_count=pending_count, results=results)
 
 
-def decide_registration(user_id: int, *, action: Literal["approve", "reject", "accept"]) -> bool:
+def decide_registration(
+    user_id: int,
+    *,
+    action: Literal["approve", "reject", "accept"],
+    role: Role.Code = Role.Code.STUDENT,
+) -> bool:
     # Только явное решение из «Отказов» может отменить отказ. Проверяем
     # исходный статус в том же UPDATE, чтобы запоздавший запрос его не перезаписал.
     expected = (
@@ -60,5 +67,7 @@ def decide_registration(user_id: int, *, action: Literal["approve", "reject", "a
     applicant = User.objects.filter(pk=user_id, role=guest, registration_status=expected)
     if action == "reject":
         return bool(applicant.update(registration_status=User.RegistrationStatus.REJECTED))
-    student = Role.objects.get(code=Role.Code.STUDENT)
-    return bool(applicant.update(role=student, registration_status=None))
+    if role not in ADMISSION_ROLES:
+        raise ValueError("Можно принять только ученика или учителя.")
+    target = Role.objects.get(code=role)
+    return bool(applicant.update(role=target, registration_status=None))

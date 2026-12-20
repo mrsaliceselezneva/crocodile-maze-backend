@@ -31,7 +31,10 @@ from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from core.management_api import INVALID
+
 from .authentication import SessionJWTAuthentication, check_session_version
+from .management_serializers import AdmissionSerializer
 from .models import Role, User
 from .permissions import IsMazeAdmin
 from .registration import decide_registration, registration_page, registration_rows
@@ -349,11 +352,15 @@ def registration_request_list(request: Request) -> Response:
 
 
 @extend_schema(
-    summary="Подтвердить заявку ученика",
-    description="Подтверждает только открытую заявку PENDING. Для принятия после отказа есть accept.",
-    request=None,
+    summary="Подтвердить заявку гостя",
+    description=(
+        "Для открытой заявки PENDING назначает STUDENT (по умолчанию) или TEACHER. "
+        "Для принятия после отказа есть accept."
+    ),
+    request=AdmissionSerializer,
     responses={
-        204: OpenApiResponse(description="Пользователю назначена роль STUDENT."),
+        204: OpenApiResponse(description="Роль назначена, статус заявки очищен."),
+        400: INVALID,
         **ADMIN_ERRORS,
         404: OpenApiResponse(
             response=DetailErrorSerializer,
@@ -365,14 +372,15 @@ def registration_request_list(request: Request) -> Response:
 @authentication_classes([SessionJWTAuthentication])
 @permission_classes([IsMazeAdmin])
 def approve_registration_request(request: Request, user_id: int) -> Response:
-    if not decide_registration(user_id, action="approve"):
+    role = AdmissionSerializer.parse_role(request.data)
+    if not decide_registration(user_id, action="approve", role=role):
         return Response({"detail": "Открытая заявка не найдена."}, status=404)
 
     return Response(status=204)
 
 
 @extend_schema(
-    summary="Отказать в регистрации ученика",
+    summary="Отказать гостю в регистрации",
     description="Закрывает открытую заявку. Гость сохраняет аккаунт, хендл и возможность входа.",
     request=None,
     responses={
@@ -393,14 +401,15 @@ def reject_registration_request(request: Request, user_id: int) -> Response:
 
 
 @extend_schema(
-    summary="Принять ученика после отказа",
+    summary="Принять гостя после отказа",
     description=(
-        "Гость со статусом REJECTED становится учеником STUDENT. "
+        "Для гостя со статусом REJECTED назначает STUDENT (по умолчанию) или TEACHER. "
         "Статус заявки становится null, число ожидающих заявок не меняется."
     ),
-    request=None,
+    request=AdmissionSerializer,
     responses={
-        204: OpenApiResponse(description="Ученик принят. Тело ответа пустое."),
+        204: OpenApiResponse(description="Роль назначена, статус заявки очищен."),
+        400: INVALID,
         409: OpenApiResponse(DetailErrorSerializer, description="Заявка с отказом не найдена."),
         **ADMIN_ERRORS,
     },
@@ -409,6 +418,7 @@ def reject_registration_request(request: Request, user_id: int) -> Response:
 @authentication_classes([SessionJWTAuthentication])
 @permission_classes([IsMazeAdmin])
 def accept_registration_request(request: Request, user_id: int) -> Response:
-    if not decide_registration(user_id, action="accept"):
+    role = AdmissionSerializer.parse_role(request.data)
+    if not decide_registration(user_id, action="accept", role=role):
         return Response({"detail": "Заявка с отказом не найдена."}, status=409)
     return Response(status=204)
