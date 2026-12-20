@@ -11,9 +11,11 @@ class Post(models.Model):
     )
     created_at = models.DateTimeField("Опубликовано", auto_now_add=True)
     is_rules = models.BooleanField("Правила лабиринта", default=False)
+    revision = models.PositiveIntegerField("Версия", default=1)
 
     class Meta:
-        ordering = ["-created_at", "-id"]
+        ordering = ["-is_rules", "-created_at", "-id"]
+        indexes = [models.Index(fields=ordering, name="posts_feed_order")]
         verbose_name = "Публикация"
         verbose_name_plural = "Публикации"
         constraints = [

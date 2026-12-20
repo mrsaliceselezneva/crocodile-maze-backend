@@ -4,7 +4,7 @@ from catalog.models import MonsterTemplate
 from users.testing import bearer_client
 
 from .models import Progress, StepBalance, StudyGroup
-from .test_game import assign, move, path, student
+from .test_game import assign, camp_answer, move, path, student
 
 
 class BusyCellTests(TestCase):
@@ -61,13 +61,25 @@ class BusyCellTests(TestCase):
         self.assertEqual(self.enter().status_code, 409)
         camp = move(self.client, self.game, "RIGHT").json()
         self.assertEqual((camp["position"], camp["steps"]), (1, 2))
-        self.assertEqual(move(self.client, self.game, "LEFT", 1).status_code, 200)
+        self.assertEqual(camp_answer(self.client, self.game, 1).status_code, 200)
+        self.assertEqual(move(self.client, self.game, "LEFT", 2).status_code, 200)
         before = self.client.get(self.url).json()
-        self.assertEqual(self.enter(revision=2).status_code, 409)
+        self.assertEqual(self.enter(revision=3).status_code, 409)
         self.assertEqual(self.client.get(self.url).json(), before)
         self.finish_fight()
-        own = self.enter(revision=2).json()
+        own = self.enter(revision=3).json()
         self.assertEqual((own["position"], own["steps"], own["battle"]["health"]), (3, 0, 1))
+
+    def test_warning_keeps_facing_until_confirming_the_same_absolute_exit(self):
+        self.enter(direction="RIGHT")
+        self.assertEqual(camp_answer(self.client, self.game, 1).status_code, 200)
+        previous = self.enter(direction="LEFT", revision=2).json()
+        self.assertEqual(previous["facing"], "LEFT")
+        self.assertEqual(self.enter(revision=3).json()["code"], "busy_cell")
+        self.assertEqual(self.client.get(self.url).json(), {**previous, "event": None})
+        confirmed = self.enter(revision=3, confirmed=True).json()
+        self.assertEqual((confirmed["position"], confirmed["facing"], confirmed["steps"]), (3, "UP", 0))
+        self.assertEqual(self.client.get(self.url).json(), {**confirmed, "event": None})
 
     def test_same_map_in_other_group_and_removed_fighter_do_not_warn(self):
         group = StudyGroup.objects.create(name="Вторая")

@@ -6,7 +6,7 @@ from .models import Inventory, InventoryItem
 
 
 def item(
-    illustration: str, name: str, description: str, category: ItemCategory, action: ActionType,
+    illustration: str | None, name: str, description: str, category: ItemCategory, action: ActionType,
     *, size: ItemSize = ItemSize.SMALL, rarity: ItemRarity = ItemRarity.COMMON,
     damage: int | None = None, defense: int | None = None, effect: tuple[str, int] | None = None,
 ) -> dict[str, Any]:
@@ -32,17 +32,15 @@ POTION = item(
     "potion", "Зелье здоровья", "Настой рябины и целебных трав.",
     ItemCategory.CONSUMABLE, ActionType.QUICK, effect=("health", 2),
 )
-STARTER = (
-    ("right_hand", item(
-        "bow", "Лук", "Двуручный лук из гибкого ясеня.",
-        ItemCategory.WEAPON, ActionType.FULL, size=ItemSize.LARGE, damage=2,
-    )),
-    ("pocket_1", POTION),
-    ("pocket_2", item(
-        "dagger", "Кинжал", "Тонкое лезвие из воронёной стали.",
-        ItemCategory.WEAPON, ActionType.QUICK, damage=1,
-    )),
+BOW = item(
+    "bow", "Лук", "Двуручный лук из гибкого ясеня.",
+    ItemCategory.WEAPON, ActionType.FULL, size=ItemSize.LARGE, damage=2,
 )
+DAGGER = item(
+    "dagger", "Кинжал", "Тонкое лезвие из воронёной стали.",
+    ItemCategory.WEAPON, ActionType.QUICK, damage=1,
+)
+STARTER = (("right_hand", BOW), ("pocket_1", POTION), ("pocket_2", DAGGER))
 
 
 def starter_items(inventory: Inventory) -> list[InventoryItem]:

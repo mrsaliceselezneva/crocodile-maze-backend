@@ -13,12 +13,18 @@ class PostQuerySerializer(StrictSerializer):
     page_size = PositivePageField(min_value=1, max_value=100, default=10)
 
 
+class PostRevisionQuerySerializer(StrictSerializer):
+    revision = PositivePageField(
+        min_value=1, max_value=2**31 - 1, help_text="Версия записи из последнего ответа сервера.",
+    )
+
+
 class PostSerializer(serializers.ModelSerializer):
     author = serializers.CharField(source="author.username", read_only=True, allow_null=True)
 
     class Meta:
         model = Post
-        fields = ("id", "title", "body", "author", "created_at", "is_rules")
+        fields = ("id", "title", "body", "author", "created_at", "is_rules", "revision")
         read_only_fields = fields
 
 

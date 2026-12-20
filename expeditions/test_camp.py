@@ -1,0 +1,160 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Barrier
+from unittest.mock import patch
+
+from django.db import connections
+from django.test import TestCase, skipUnlessDBFeature
+from django.utils import timezone
+
+from catalog.models import MonsterTemplate
+from users.testing import RoleTransactionTestCase, bearer_client
+
+from .models import Membership, Progress, StepBalance, StudyGroup
+from .test_game import GAMES, assign, camp_answer, move, path, student
+
+
+class CampTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.group = StudyGroup.objects.create(name="Север")
+        south = StudyGroup.objects.create(name="Юг")
+        cls.game = assign(cls.group)
+        cls.other_map = assign(south)
+        cls.player = student("river", cls.group, south, steps=8)
+        cls.other = student("forest", cls.group, steps=8)
+
+    def setUp(self):
+        self.client = bearer_client(self.player)
+
+    def test_arrival_heals_and_reload_keeps_a_private_choice_on_last_step(self):
+        StepBalance.objects.filter(student=self.player).update(steps=1)
+        run = Progress.objects.create(
+            assignment=self.game, student=self.player, position=0, visited=[0], wounds=7,
+        )
+        self.assertNotIn("camp_assignment_id", self.client.get(GAMES).json())
+        state = move(self.client, self.game).json()
+        self.assertTrue(state["camp_pending"])
+        self.assertEqual((state["event"], state["directions"], state["checkpoint"]), ("CAMP", [], None))
+        self.assertEqual((state["hero"]["health"], state["steps"], state["moves"]), (10, 0, 1))
+        self.assertEqual(self.client.get(GAMES).json()["camp_assignment_id"], self.game.pk)
+        self.assertEqual(self.client.get(path(self.game)).json(), {**state, "event": None})
+        other = bearer_client(self.other)
+        self.assertNotIn("camp_assignment_id", other.get(GAMES).json())
+        self.assertEqual(camp_answer(other, self.game, 0).status_code, 409)
+        with patch("expeditions.game.advance") as advance:
+            declined = camp_answer(self.client, self.game, 1, "SKIP_CAMP").json()
+            advance.assert_not_called()
+        self.assertEqual((declined["event"], declined["directions"]), ("SKIP_CAMP", ["DOWN", "RIGHT"]))
+        self.assertFalse(declined["camp_pending"])
+        self.assertIsNone(declined["checkpoint"])
+        self.assertNotIn("camp_assignment_id", self.client.get(GAMES).json())
+        self.assertEqual((declined["revision"], declined["moves"], declined["steps"]), (2, 1, 0))
+        run.refresh_from_db()
+        self.assertEqual((run.position, run.wounds, run.checkpoint, run.camp_membership_id), (3, 0, None, None))
+        self.assertEqual(camp_answer(self.client, self.game, 1).status_code, 409)
+        self.assertEqual(camp_answer(self.client, self.game, 2).status_code, 409)
+
+    def test_unanswered_camp_blocks_all_maps_and_rejects_spoofed_parameters(self):
+        self.assertEqual(camp_answer(self.client, self.game, 0).status_code, 409)
+        Progress.objects.create(
+            assignment=self.other_map, student=self.player, position=2, moves=4, visited=[0, 3, 4, 1, 2],
+        )
+        self.assertIsNotNone(self.client.get(path(self.other_map)).json()["shop"])
+        state = move(self.client, self.game).json()
+        other = self.client.get(path(self.other_map)).json()
+        self.assertFalse(other["camp_pending"])
+        self.assertIsNone(other["shop"])
+        self.assertEqual(other["directions"], [])
+        self.assertEqual(camp_answer(self.client, self.other_map, 4).status_code, 409)
+        for game, revision, direction in ((self.game, 1, "RIGHT"), (self.other_map, 4, "LEFT")):
+            self.assertEqual(move(self.client, game, direction, revision).status_code, 409)
+            for action, extra in (("OPEN", {}), ("BUY", {"item_id": 0}), ("USE", {"item_id": 1})):
+                response = camp_answer(self.client, game, revision, action, **extra)
+                self.assertEqual(response.status_code, 409)
+        for field in ({"item_id": 0}, {"hand_id": 1}, {"discard_ids": []}, {"checkpoint": 1}):
+            for action in ("SAVE_CAMP", "SKIP_CAMP"):
+                self.assertEqual(camp_answer(self.client, self.game, 1, action, **field).status_code, 400)
+        self.assertEqual(self.client.get(path(self.game)).json(), {**state, "event": None})
+        with patch("expeditions.game.advance") as advance:
+            saved = camp_answer(self.client, self.game, 1).json()
+            advance.assert_not_called()
+        self.assertEqual((saved["event"], saved["checkpoint"], saved["revision"]), ("SAVE_CAMP", 3, 2))
+        self.assertFalse(saved["camp_pending"])
+        for field in ("moves", "position", "facing", "visited", "steps", "hero"):
+            self.assertEqual(saved[field], state[field])
+        self.assertIsNotNone(self.client.get(path(self.other_map)).json()["shop"])
+        self.assertEqual(move(self.client, self.other_map, "LEFT", 4).status_code, 200)
+
+    def test_skipping_second_camp_preserves_respawn_point_without_another_prompt(self):
+        monster = MonsterTemplate.objects.create(name="Волк", health=5, coins=1, intelligence="STATIC")
+        monster.attacks.create(effect="DAMAGE", value=10, speed=2)
+        maze = self.game.maze
+        maze.placements[-1] = {"index": 2, "type": "MONSTER", "monster_id": monster.pk}
+        maze.save(update_fields=["placements"])
+        move(self.client, self.game)
+        camp_answer(self.client, self.game, 1)
+        move(self.client, self.game, "RIGHT", 2)
+        second = move(self.client, self.game, "DOWN", 3).json()
+        self.assertEqual((second["camp_pending"], second["position"], second["checkpoint"]), (True, 1, 3))
+        declined = camp_answer(self.client, self.game, 4, "SKIP_CAMP").json()
+        self.assertEqual(declined["checkpoint"], 3)
+        enemy = move(self.client, self.game, "RIGHT", 5).json()
+        bow = enemy["hero"]["weapons"][0]["id"]
+        end = camp_answer(self.client, self.game, 6, "ATTACK", item_id=bow).json()
+        self.assertEqual((end["event"], end["position"], end["checkpoint"]), ("DEATH", 3, 3))
+        self.assertFalse(end["camp_pending"])
+        self.assertNotIn("camp_assignment_id", self.client.get(GAMES).json())
+        self.assertEqual(camp_answer(self.client, self.game, 7).status_code, 409)
+        self.assertEqual(move(self.client, self.game, "DOWN", 7).status_code, 200)
+        self.assertTrue(move(self.client, self.game, "UP", 8).json()["camp_pending"])
+
+    def test_closed_removed_or_reassigned_map_cannot_leave_a_pending_choice(self):
+        move(self.client, self.game)
+        self.game.winner = self.other
+        self.game.won_at = timezone.now() - timedelta(days=1)
+        self.game.save()
+        self.assertNotIn("camp_assignment_id", self.client.get(GAMES).json())
+        self.assertFalse(self.client.get(path(self.game)).json()["camp_pending"])
+        self.assertEqual(camp_answer(self.client, self.game, 1).status_code, 409)
+        self.assertEqual(move(self.client, self.other_map).status_code, 200)
+        self.other_map.ended_at = timezone.now()
+        self.other_map.save(update_fields=["ended_at"])
+        replacement = assign(self.other_map.group, self.other_map.maze)
+        self.assertNotIn("camp_assignment_id", self.client.get(GAMES).json())
+        self.assertEqual(camp_answer(self.client, self.other_map, 1).status_code, 404)
+        self.assertEqual(camp_answer(self.client, replacement, 0).status_code, 409)
+        self.assertEqual(move(self.client, replacement).status_code, 200)
+
+    def test_rejoining_group_does_not_restore_an_old_choice(self):
+        move(self.client, self.game)
+        self.group.memberships.filter(student=self.player).delete()
+        Membership.objects.create(student=self.player, group=self.group)
+        self.assertNotIn("camp_assignment_id", self.client.get(GAMES).json())
+        self.assertEqual(camp_answer(self.client, self.game, 1).status_code, 409)
+        self.assertEqual(move(self.client, self.game, "RIGHT", 1).status_code, 200)
+
+
+@skipUnlessDBFeature("has_select_for_update")
+class ConcurrentCampTests(RoleTransactionTestCase):
+    def test_one_answer_wins_when_two_tabs_submit_opposite_choices(self):
+        group = StudyGroup.objects.create(name="Группа")
+        player = student("river", group, steps=1)
+        game = assign(group)
+        self.assertEqual(move(bearer_client(player), game).status_code, 200)
+        barrier = Barrier(2, timeout=10)
+
+        def answer(action):
+            try:
+                client = bearer_client(player)
+                barrier.wait()
+                return camp_answer(client, game, 1, action).status_code
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(answer, ["SAVE_CAMP", "SKIP_CAMP"]))
+        self.assertCountEqual(results, [200, 409])
+        run = Progress.objects.get(student=player)
+        self.assertEqual((run.actions, run.checkpoint), (1, 3 if results[0] == 200 else None))
+        self.assertIsNone(run.camp_membership_id)

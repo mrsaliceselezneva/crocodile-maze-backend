@@ -57,7 +57,7 @@ def get_items(user_id: int) -> list[InventoryItem]:
 
 
 def ensure_weapon(items: list[InventoryItem]) -> None:
-    """Проверить оставшиеся вещи после продажи, выбрасывания или обмена."""
+    """Проверить оставшиеся вещи после выбрасывания или обмена."""
     if not any(item.snapshot["category"] == ItemCategory.WEAPON for item in items):
         raise StateConflict("Оставь хотя бы одно оружие для боя.")
 

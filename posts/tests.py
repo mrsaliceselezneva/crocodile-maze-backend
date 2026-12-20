@@ -1,14 +1,16 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from importlib import import_module
+from threading import Barrier
 
 from django.apps import apps
-from django.db import IntegrityError, connection, transaction
-from django.test import Client, TestCase
+from django.db import IntegrityError, connection, connections, transaction
+from django.test import Client, TestCase, skipUnlessDBFeature
 from django.test.utils import CaptureQueriesContext
 from drf_spectacular.generators import SchemaGenerator
 
 from users.models import Role, User
-from users.testing import bearer_client
+from users.testing import RoleTransactionTestCase, bearer_client
 
 from .models import Post
 
@@ -22,6 +24,7 @@ class PostTests(TestCase):
         # После flush в TransactionTestCase при --keepdb миграции повторно не запускаются.
         if not Post.objects.exists():
             import_module("posts.migrations.0002_rules").publish_rules(apps, connection.schema_editor())
+            import_module("posts.migrations.0004_update_rules").update_rules(apps, connection.schema_editor())
         cls.users = {
             code: User.objects.create_user(username=code.lower(), role=Role.objects.get(code=code))
             for code in ("STUDENT", "TEACHER", "ADMIN", "GUEST")
@@ -38,16 +41,50 @@ class PostTests(TestCase):
             page = response.json()
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
-            self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules"})
+            self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
+            self.assertEqual(rules["revision"], 2)
             self.assertGreater(rules["id"], 0)
             self.assertTrue(rules["is_rules"])
             self.assertEqual(rules["title"], "Правила лабиринта")
             self.assertIsNone(rules["author"])
             self.assertTrue(rules["body"].strip())
+            self.assertIn("После шага ты смотришь в сторону движения.", rules["body"])
+            self.assertIn("Верхняя стрелка ведёт вперёд", rules["body"])
+            self.assertIn("нижняя разворачивает тебя и возвращает на предыдущую клетку", rules["body"])
+            self.assertIn("У торговца можно покупать вещи за золото.", rules["body"])
+            self.assertIn("У каждого торговца один запас на всех игроков.", rules["body"])
+            self.assertIn("в полночь по местному времени (UTC+4)", rules["body"])
+            self.assertIn("двух зелий здоровья и трёх случайных предметов", rules["body"])
+            self.assertIn("У костра здоровье полностью восстанавливается.", rules["body"])
+            self.assertIn("Если откажешься, прежняя точка возврата останется.", rules["body"])
+            self.assertNotIn("прода", rules["body"])
             self.assertLessEqual(len(rules["body"]), 10_000)
             self.assertIsNotNone(datetime.fromisoformat(rules["created_at"]).tzinfo)
         with self.assertRaises(IntegrityError), transaction.atomic():
             Post.objects.create(title="Другие правила", body="Текст", is_rules=True)
+
+    def test_rules_migration_only_rewrites_untouched_system_post(self):
+        migration = import_module("posts.migrations.0004_update_rules")
+        seed = import_module("posts.migrations.0002_rules").RULES.strip()
+        original = {
+            "title": "Правила лабиринта", "body": seed, "author_id": None, "revision": 1, "is_rules": True,
+        }
+        for edits in (
+            {"title": "Договорённости"}, {"body": seed + "\nМои правки"}, {"revision": 3},
+            {"author_id": self.users["ADMIN"].pk}, {"is_rules": False},
+        ):
+            with self.subTest(fields=list(edits)):
+                expected = {**original, **edits}
+                Post.objects.update(**expected)
+                migration.update_rules(apps, connection.schema_editor())
+                self.assertEqual(Post.objects.values(*expected).get(), expected)
+        Post.objects.update(**original)
+        migration.update_rules(apps, connection.schema_editor())
+        self.assertEqual(Post.objects.get().body, migration.RULES)
+        self.assertEqual(Post.objects.get().revision, 2)
+        Post.objects.all().delete()
+        migration.update_rules(apps, connection.schema_editor())
+        self.assertFalse(Post.objects.exists())
 
     def test_authentication_and_admin_only_publication(self):
         session = Client()
@@ -78,8 +115,9 @@ class PostTests(TestCase):
         self.assertEqual(Post.objects.get(pk=data["id"]).author_id, self.users["ADMIN"].pk)
         page = bearer_client(self.users["STUDENT"]).get(POSTS).json()
         self.assertEqual(page["count"], 2)
-        self.assertEqual(page["results"][0], data)
-        self.assertTrue(page["results"][1]["is_rules"])
+        self.assertTrue(page["results"][0]["is_rules"])
+        self.assertEqual(page["results"][1], data)
+        self.assertEqual(data["revision"], 1)
 
     def test_only_title_and_body_accepted_with_strict_lengths_and_types(self):
         valid = {"title": "а" * 150, "body": "я" * 10_000}
@@ -89,6 +127,7 @@ class PostTests(TestCase):
             {**valid, "title": " \t"}, {**valid, "body": " \n "}, {**valid, "body": None},
             {**valid, "author": "other"}, {**valid, "author_id": self.users["ADMIN"].pk},
             {**valid, "id": 100}, {**valid, "created_at": "2027-01-01"}, {**valid, "is_rules": True},
+            {**valid, "revision": 1},
         ):
             with self.subTest(fields=list(data)):
                 self.assertEqual(self.client.post(POSTS, data, content_type=JSON).status_code, 400)
@@ -102,17 +141,121 @@ class PostTests(TestCase):
         with CaptureQueriesContext(connection) as calls:
             page = self.client.get(POSTS).json()
         self.assertEqual(page["count"], 13)
-        self.assertEqual([row["title"] for row in page["results"]], [str(i) for i in range(11, 1, -1)])
+        self.assertTrue(page["results"][0]["is_rules"])
+        self.assertEqual([row["title"] for row in page["results"][1:]], [str(i) for i in range(11, 2, -1)])
         with self.assertNumQueries(len(calls)):
             second = self.client.get(POSTS, {"page": 2, "page_size": 10}).json()
-        self.assertEqual([row["title"] for row in second["results"]], ["1", "0", "Правила лабиринта"])
+        self.assertEqual([row["title"] for row in second["results"]], ["2", "1", "0"])
         self.assertEqual(self.client.get(POSTS, {"page": 3}).json(), {"count": 13, "results": []})
         for params in ({"page_size": 0}, {"page_size": 101}, {"page": "1.0"}, {"page": -1}, {"unknown": "x"}):
             self.assertEqual(self.client.get(POSTS, params).status_code, 400)
 
-    def test_schema_has_list_and_create(self):
-        operations = SchemaGenerator().get_schema(public=True)["paths"][POSTS]
+    def test_rules_can_be_renamed_rewritten_as_plain_text_and_removed(self):
+        original = self.client.get(POSTS).json()["results"][0]
+        url = f"{POSTS}{original['id']}/"
+        # У обычной записи может быть прежний заголовок правил.
+        other = self.client.post(
+            POSTS, {"title": original["title"], "body": "Новости"}, content_type=JSON,
+        ).json()
+        text = {"title": "Начинаем!", "body": "Любой текст\n\n# Без разбора <b>тегов</b>"}
+        result = self.client.patch(url + f"?revision={original['revision']}", text, content_type=JSON)
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(result.json(), {**original, **text, "revision": original["revision"] + 1})
+        page = self.client.get(POSTS, {"page_size": 1}).json()
+        self.assertEqual(page, {"count": 2, "results": [result.json()]})
+        self.assertEqual(self.client.get(POSTS, {"page_size": 1, "page": 2}).json()["results"], [other])
+        current_url = url + f"?revision={result.json()['revision']}"
+        deleted = self.client.delete(current_url)
+        self.assertEqual((deleted.status_code, deleted.content), (204, b""))
+        self.assertEqual(self.client.get(POSTS).json(), {"count": 1, "results": [other]})
+        self.assertEqual(self.client.patch(current_url, text, content_type=JSON).status_code, 404)
+        self.assertEqual(self.client.delete(current_url).status_code, 404)
+
+    def test_other_admin_can_edit_and_delete_without_changing_author_or_losing_edits(self):
+        admin = User.objects.create_user(username="editor", role=self.users["ADMIN"].role)
+        editor = bearer_client(admin)
+        original = self.client.post(POSTS, {"title": "Новости", "body": "Текст"}, content_type=JSON).json()
+        url = f"{POSTS}{original['id']}/"
+        first = editor.patch(url + "?revision=1", {"body": "  Новый текст  "}, content_type=JSON)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json(), {**original, "body": "Новый текст", "revision": 2})
+        stale = self.client.patch(url + "?revision=1", {"title": "Итоги"}, content_type=JSON)
+        self.assertEqual(stale.status_code, 409)
+        self.assertIn("detail", stale.json())
+        self.assertEqual(self.client.delete(url + "?revision=1").status_code, 409)
+        self.assertEqual(self.client.get(POSTS).json()["results"][1], first.json())
+        self.assertEqual(editor.delete(url + "?revision=2").status_code, 204)
+        self.assertTrue(Post.objects.get().is_rules)
+
+    def test_only_admin_can_change_or_delete_posts(self):
+        post = Post.objects.get()
+        url = f"{POSTS}{post.pk}/?revision={post.revision}"
+        for role in (None, "STUDENT", "TEACHER", "GUEST"):
+            client = bearer_client(self.users[role]) if role else Client()
+            status = 403 if role else 401
+            self.assertEqual(client.patch(url, {"title": "Новое"}, content_type=JSON).status_code, status)
+            self.assertEqual(client.delete(url).status_code, status)
+        User.objects.filter(pk=self.users["ADMIN"].pk).update(role=self.users["TEACHER"].role)
+        self.assertEqual(self.client.patch(url, {"title": "Новое"}, content_type=JSON).status_code, 403)
+        self.assertEqual(self.client.delete(url).status_code, 403)
+        self.assertEqual(Post.objects.get().revision, post.revision)
+
+    def test_revision_and_patch_validation_do_not_modify_the_post(self):
+        original = self.client.get(POSTS).json()
+        post = Post.objects.get()
+        url = f"{POSTS}{post.pk}/"
+        for params in ("", "?revision=", "?revision=0", "?revision=1.0", "?revision=1&revision=1",
+                       "?revision=1&extra=1", "?revision=2147483648"):
+            with self.subTest(params=params):
+                result = self.client.patch(url + params, {"title": "Изменить"}, content_type=JSON)
+                self.assertEqual(result.status_code, 400)
+                self.assertEqual(self.client.delete(url + params).status_code, 400)
+        for data in (
+            {}, {"title": "  "}, {"body": "\t"}, {"title": "я" * 151}, {"body": "а" * 10_001},
+            {"title": 123}, {"body": None}, {"title": "Новое", "is_rules": False},
+            {"author_id": self.users["ADMIN"].pk}, {"author": "admin"}, {"revision": 2},
+            {"created_at": "2027-01-01"}, {"id": 1},
+        ):
+            with self.subTest(fields=list(data)):
+                result = self.client.patch(url + f"?revision={post.revision}", data, content_type=JSON)
+                self.assertEqual(result.status_code, 400)
+        self.assertEqual(self.client.get(POSTS).json(), original)
+
+    def test_schema_has_list_create_patch_and_delete(self):
+        paths = SchemaGenerator().get_schema(public=True)["paths"]
+        operations = paths[POSTS]
         self.assertEqual(set(operations), {"get", "post"})
         for verb, status in (("get", "200"), ("post", "201")):
             self.assertEqual(operations[verb]["security"], [{"jwtAuth": []}])
             self.assertTrue({status, "400", "401", "403"} <= operations[verb]["responses"].keys())
+        detail = paths[POSTS + "{id}/"]
+        self.assertEqual(set(detail), {"patch", "delete"})
+        for verb, status in (("patch", "200"), ("delete", "204")):
+            self.assertEqual(detail[verb]["security"], [{"jwtAuth": []}])
+            self.assertTrue({status, "400", "401", "403", "404", "409"} <= detail[verb]["responses"].keys())
+            version = next(p for p in detail[verb]["parameters"] if p["name"] == "revision")
+            self.assertEqual((version["in"], version["required"]), ("query", True))
+
+
+@skipUnlessDBFeature("has_select_for_update")
+class ConcurrentPostTests(RoleTransactionTestCase):
+    def test_only_one_admin_can_save_the_same_revision(self):
+        role = Role.objects.get(code="ADMIN")
+        admins = [User.objects.create_user(username=name, role=role) for name in ("first", "second")]
+        post = Post.objects.create(title="Запись", body="Исходный текст", author=admins[0])
+        barrier = Barrier(2, timeout=10)
+
+        def update(admin):
+            try:
+                client = bearer_client(admin)
+                barrier.wait()
+                response = client.patch(f"{POSTS}{post.pk}/?revision=1", {"body": admin.username}, content_type=JSON)
+                return response.status_code
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses = list(pool.map(update, admins))
+        self.assertCountEqual(statuses, [200, 409])
+        post.refresh_from_db()
+        self.assertEqual((post.revision, post.body, post.author), (2, admins[statuses.index(200)].username, admins[0]))

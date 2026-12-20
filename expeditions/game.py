@@ -10,14 +10,14 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 
 from catalog.models import MonsterKind, MonsterTemplate
 from core.management_api import StateConflict
-from inventory.services import in_combat
-from inventory.trade import active_loot, loot_offer, merchant, resolve_loot, stock, trade
+from inventory.services import active_runs, in_combat
+from inventory.trade import active_loot, loot_offer, merchant, offered_item, resolve_loot, trade
 from maze.models import Maze, MazeStatus, ObjectType
 from users.models import User
 
 from .busy import warn_if_busy
 from .combat import battle_state, engage, fight, hero
-from .game_rules import DIRECTIONS, destination, exit_mask, midnight
+from .game_rules import CAMP_ACTIONS, DIRECTIONS, destination, exit_mask, midnight
 from .models import Assignment, Membership, Progress, StepBalance
 from .patrol import advance, object_at_player
 
@@ -63,11 +63,12 @@ def game_list(student_id: int) -> dict[str, Any]:
     progress = {
         row.assignment_id: row for row in Progress.objects.filter(
             assignment__in=assignments, student_id=student_id
-        ).only("assignment_id", "moves", "finished_at")
+        ).only("assignment_id", "moves", "finished_at", "camp_membership_id")
     }
     now = current_time()
     pending: set[int] = set()
     results = []
+    camp = None
     for assignment in assignments:
         personal = progress.get(assignment.pk)
         finished = personal is not None and personal.finished_at is not None
@@ -76,9 +77,13 @@ def game_list(student_id: int) -> dict[str, Any]:
         )
         results.append(summary)
         if not finished and not summary["closed"]:
+            if personal and personal.camp_membership_id and not summary["locked"]:
+                camp = assignment.pk
             pending.add(assignment.group_id)
     steps = StepBalance.objects.filter(student_id=student_id).values_list("steps", flat=True).first()
     listing = {"steps": steps or 0, "results": results}
+    if camp is not None:
+        listing["camp_assignment_id"] = camp
     decision = active_loot(student_id, now).values_list("progress__assignment_id", flat=True).first()
     if decision is not None:
         listing["loot_assignment_id"] = decision
@@ -140,50 +145,59 @@ def visible_image(student_id: int, assignment_id: int, item_id: int | None) -> F
     if not progress:
         raise NotFound()
     if item_id is not None:
-        loot = active_loot(student_id, now).filter(progress=progress, pk=item_id).first()
+        loot = active_loot(student_id, now).first()
         if loot:
-            return loot.image
+            if loot.progress_id == progress.pk and loot.pk == item_id:
+                return loot.image
+            raise NotFound()
     cell = _cell(assignment.maze, progress)
     if item_id is None and cell.enemy:
         return cell.enemy.image
     if item_id is not None and cell.kind == ObjectType.MERCHANT:
-        item = stock().only("image").filter(pk=item_id).first()
+        if active_runs(student_id, now).filter(camp_membership_id__isnull=False).exists():
+            raise NotFound()
+        item = offered_item(progress, item_id, now)
         if item:
             return item.image
     raise NotFound()
 
 
 def _state(
-    assignment: Assignment, progress: Progress, steps: int, now: datetime, event: str | None
+    assignment: Assignment, progress: Progress, steps: int, now: datetime, event: str | None,
+    *, camp: int | None = None,
 ) -> dict[str, Any]:
     maze = assignment.maze
     cell = _cell(maze, progress)
-    player = hero(progress.student_id, progress)
     decision = active_loot(progress.student_id, now).first()
+    paused = decision is not None or camp is not None
+    shop = merchant(progress, now) if not paused and cell.kind == ObjectType.MERCHANT else None
+    player = hero(progress.student_id, progress)
     player["loot"] = loot_offer(decision) if decision and decision.progress_id == progress.pk else None
-    mask = 0 if cell.enemy or decision else exit_mask(maze, progress.position)
+    mask = 0 if cell.enemy or paused else exit_mask(maze, progress.position)
     return {
         **_summary(assignment, progress, now),
         "steps": steps,
         "revision": progress.revision,
         "position": progress.position,
+        "facing": progress.facing,
         "checkpoint": progress.checkpoint,
+        "camp_pending": camp == assignment.pk,
         "directions": [name for name, flag in DIRECTIONS.items() if mask & flag],
         "cell": cell.kind,
         "visited": progress.visited,
         "visited_exits": [exit_mask(maze, index) for index in progress.visited],
         "encounter": cell.enemy,
-        "can_open": cell.can_open and not decision,
+        "can_open": cell.can_open and not paused,
         "battle": battle_state(cell.enemy, progress, player) if cell.enemy else None,
         "hero": player,
-        "shop": merchant(progress.student_id) if not decision and cell.kind == ObjectType.MERCHANT else None,
+        "shop": shop,
         "event": event,
         "log": progress.log,
     }
 
 
 def _act(
-    maze: Maze, progress: Progress, action: str, item_id: int | None, hand_id: int | None
+    maze: Maze, progress: Progress, action: str, item_id: int | None, hand_id: int | None, now: datetime,
 ) -> str:
     cell = _cell(maze, progress, lock=True, opening=action == "OPEN")
     if not cell.enemy or progress.battle.get("remaining") != 1:
@@ -202,7 +216,7 @@ def _act(
         raise StateConflict("Сначала заверши бой.")
     if cell.kind != ObjectType.MERCHANT:
         raise StateConflict("На этой клетке нет торговца.")
-    progress.log.append(trade(progress.student_id, action, item_id))
+    progress.log.append(trade(progress, action, item_id, now))
     return action
 
 
@@ -222,9 +236,10 @@ def play(
     if assignment is None:
         raise NotFound("Лабиринт недоступен.")
     if changing:
-        if not Membership.objects.select_for_update().filter(
+        membership_id = Membership.objects.select_for_update().filter(
             group_id=assignment.group_id, student_id=student.pk
-        ).exists():
+        ).values_list("pk", flat=True).first()
+        if membership_id is None:
             raise NotFound("Лабиринт недоступен.")
         if not User.objects.select_for_update().filter(
             pk=student.pk, role_id=student.role_id, is_active=True, session_version=student.session_version
@@ -247,8 +262,12 @@ def play(
     finished = progress.finished_at
     if not finished and _locked(assignment, student.pk, now):
         raise StateConflict("Сначала пройди предыдущий лабиринт группы.")
+    # Вопрос исчезает при снятии назначения или закрытии карты в полночь.
+    camp = active_runs(student.pk, now).filter(
+        camp_membership_id__isnull=False,
+    ).values_list("assignment_id", flat=True).first()
     if not changing:
-        return _state(assignment, progress, steps, now, None)
+        return _state(assignment, progress, steps, now, None, camp=camp)
 
     if revision != progress.revision:
         raise StateConflict("Этот ход уже обработан. Обнови состояние игры.")
@@ -256,8 +275,22 @@ def play(
         raise StateConflict("Ты уже на финише.")
     if assignment.won_at and now >= midnight(assignment.won_at, 1):
         raise StateConflict("Игра завершена.")
-    # Под блокировкой пользователя проверяем все группы. Место нельзя освобождать
-    # продажей на другой карте или расходованием вещи в следующем бою.
+    if camp is not None and (camp != assignment.pk or action not in CAMP_ACTIONS):
+        raise StateConflict("Сначала реши, сохраниться ли у костра.")
+    if action in CAMP_ACTIONS:
+        if camp != assignment.pk or progress.camp_membership_id != membership_id:
+            raise StateConflict("У костра сейчас нет вопроса.")
+        if action == "SAVE_CAMP":
+            progress.checkpoint = progress.position
+            progress.log = ["Точка возврата сохранена у костра."]
+        else:
+            progress.log = ["Точка возврата не изменилась."]
+        progress.camp_membership_id = None
+        progress.actions += 1
+        progress.save(update_fields=["camp_membership", "checkpoint", "actions", "log"])
+        return _state(assignment, progress, steps, now, action)
+    # Под блокировкой пользователя проверяем все группы, чтобы до решения о добыче
+    # нельзя было освободить место расходованием вещи в другом бою.
     decision = active_loot(student.pk, now).first()
     if decision and (decision.progress_id != progress.pk or action not in ("TAKE", "LEAVE")):
         raise StateConflict("Сначала забери добычу или оставь её на месте победы.")
@@ -271,7 +304,7 @@ def play(
     if not progress.battle and in_combat(student.pk, exclude_assignment=assignment.pk):
         raise StateConflict("Сначала заверши бой на другой карте.")
     if action is not None:
-        event = _act(maze, progress, action, item_id, hand_id)
+        event = _act(maze, progress, action, item_id, hand_id, now)
         progress.actions += 1
         progress.save()
         return _state(assignment, progress, steps, now, event)
@@ -288,6 +321,7 @@ def play(
     progress.log = []
     progress.battle = {}
     progress.position = target
+    progress.facing = direction
     progress.moves += 1
     if target not in progress.visited:
         progress.visited.append(target)
@@ -298,9 +332,10 @@ def play(
         if engage(progress, cell.enemy, cell.home, monster_first=caught):
             event = "DEATH"
     if cell.kind == ObjectType.CAMP:
-        progress.checkpoint = target
+        progress.camp_membership_id = membership_id
         progress.wounds = 0
-        progress.log.append("Костёр. Здоровье восстановлено, точка возврата сохранена.")
+        progress.log.append("Костёр восстановил всё здоровье.")
+        camp = assignment.pk
         event = "CAMP"
     if cell.kind == ObjectType.FINISH:
         progress.finished_at = now
@@ -312,4 +347,4 @@ def play(
     balance.steps -= 1
     balance.save(update_fields=["steps"])
     progress.save()
-    return _state(assignment, progress, balance.steps, now, event)
+    return _state(assignment, progress, balance.steps, now, event, camp=camp)

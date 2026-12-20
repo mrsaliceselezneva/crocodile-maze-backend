@@ -1,6 +1,8 @@
 from django.conf import settings
 from django.db import models
 
+from .game_rules import DIRECTION_CHOICES
+
 
 class Progress(models.Model):
     """Личное прохождение в рамках конкретного назначения, даже при повторе карты."""
@@ -12,7 +14,13 @@ class Progress(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="maze_progress"
     )
     position = models.PositiveIntegerField("Текущая клетка")
-    checkpoint = models.PositiveIntegerField("Последний костёр", null=True)
+    facing = models.CharField("Направление взгляда", max_length=5, default="UP")
+    checkpoint = models.PositiveIntegerField("Сохранённый костёр", null=True)
+    # Удаление участника отменяет вопрос, но не стирает пройденный путь.
+    camp_membership = models.ForeignKey(
+        "expeditions.Membership", on_delete=models.SET_NULL, null=True, related_name="+",
+        verbose_name="Ожидается ответ у костра",
+    )
     moves = models.PositiveBigIntegerField("Сделано ходов", default=0)
     actions = models.PositiveBigIntegerField("Действия без перемещения", default=0)
     wounds = models.PositiveIntegerField("Потерянное здоровье", default=0)
@@ -33,6 +41,9 @@ class Progress(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["assignment", "student"], name="progress_unique_student_assignment"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(facing__in=DIRECTION_CHOICES), name="progress_valid_facing"
             ),
         ]
 

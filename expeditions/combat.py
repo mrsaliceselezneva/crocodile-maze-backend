@@ -232,7 +232,8 @@ def _respawn(progress: Progress) -> None:
     progress.battle = {}
     progress.wounds = 0
     progress.position = progress.checkpoint if progress.checkpoint is not None else progress.visited[0]
-    place = "к последнему костру" if progress.checkpoint is not None else "на старт"
+    progress.facing = "UP"
+    place = "к сохранённому костру" if progress.checkpoint is not None else "на старт"
     progress.log.append(f"Поражение. Возвращение {place} с полным здоровьем.")
 
 

@@ -1,20 +1,30 @@
-from datetime import datetime
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
+from random import sample
 from typing import Any
 from uuid import uuid4
 
 from django.db import transaction
 from django.db.models import QuerySet
 
-from catalog.models import ItemCategory, ItemRarity, ItemTemplate, MonsterReward
+from catalog.models import ActionType, ItemCategory, ItemRarity, ItemTemplate, MonsterReward
 from core.management_api import StateConflict
-from expeditions.models import Membership, Progress
+from expeditions.models import Assignment, DailyShop, Membership, Progress
 
 from .models import Inventory, InventoryItem, PendingLoot
 from .rules import free_slot, playable_snapshot
-from .services import active_runs, ensure_weapon, get_inventory, get_items
-from .starter import POTION
+from .services import active_runs, ensure_weapon, get_inventory
+from .starter import BOW, DAGGER, POTION, item
 
+SHOP_ZONE = timezone(timedelta(hours=4))
+# Неположительные номера существуют только на витрине. После покупки у каждой
+# вещи будет собственный положительный ID экземпляра в инвентаре.
+BASIC_GOODS = {
+    0: POTION,
+    -1: DAGGER,
+    -2: BOW,
+    -3: item(None, "Простой щит", "Деревянный щит.", ItemCategory.SHIELD, ActionType.QUICK, defense=1),
+}
 PRICES = {
     ItemRarity.COMMON: 4,
     ItemRarity.UNCOMMON: 8,
@@ -39,15 +49,12 @@ def _snapshot(template: ItemTemplate) -> dict[str, Any]:
     }
 
 
-def _offer(
-    item_id: int, snapshot: dict[str, Any], slot: str = "", *, has_image: bool = False
-) -> dict[str, Any]:
+def _offer(item_id: int, snapshot: dict[str, Any], *, has_image: bool = False) -> dict[str, Any]:
     snapshot = playable_snapshot(snapshot)
-    price = PRICES[snapshot["rarity"]]
     return {
         "id": item_id,
-        "slot": slot,
-        "price": price // 2 if slot else price,
+        "slot": "",
+        "price": PRICES[snapshot["rarity"]],
         "illustration": snapshot.get("illustration"),
         "has_image": has_image,
         **{key: snapshot[key] for key in (*OFFER_FIELDS, "effects")},
@@ -106,24 +113,65 @@ def resolve_loot(
     return f"Получено «{name}»."
 
 
-def stock():
+def _stock() -> QuerySet[ItemTemplate]:
     return ItemTemplate.objects.filter(
-        is_active=True, is_archived=False,
-        category__in=(ItemCategory.WEAPON, ItemCategory.SHIELD, ItemCategory.ARMOR, ItemCategory.CONSUMABLE),
+        pk__gt=0, is_active=True, is_archived=False,
+        category__in=(ItemCategory.WEAPON, ItemCategory.SHIELD, ItemCategory.ARMOR),
     )
 
 
-def merchant(user_id: int) -> dict[str, Any]:
-    templates = stock().prefetch_related("effects").order_by("name", "pk")
+def _draw() -> list[dict[str, int]]:
+    ids = list(_stock().order_by("?").values_list("pk", flat=True)[:3])
+    if len(ids) < 3:
+        ids.extend(sample([pk for pk in BASIC_GOODS if pk < 0], 3 - len(ids)))
+    return [{"id": 0, "remaining": 2}] + [{"id": pk, "remaining": 1} for pk in ids]
+
+
+def _shops(progress: Progress) -> QuerySet[DailyShop]:
+    return DailyShop.objects.filter(assignment_id=progress.assignment_id, position=progress.position)
+
+
+@transaction.atomic
+def merchant(progress: Progress, now: datetime) -> dict[str, Any]:
+    day = now.astimezone(SHOP_ZONE).date()
+    shop = _shops(progress).filter(day=day).first()
+    if shop is None:
+        # Вход и первое чтение в новый день могут совпасть. Блокируем в том же
+        # порядке, что и при покупке, и заново проверяем дату под блокировкой.
+        Assignment.objects.select_for_update().only("pk").get(pk=progress.assignment_id)
+        shop, _ = DailyShop.objects.select_for_update().get_or_create(
+            assignment_id=progress.assignment_id, position=progress.position,
+            defaults={"day": day, "offers": _draw},
+        )
+        if shop.day < day:
+            shop.day, shop.offers = day, _draw()
+            shop.save(update_fields=["day", "offers"])
+
+    ids = [row["id"] for row in shop.offers if row["id"] > 0]
+    templates = _stock().prefetch_related("effects").in_bulk(ids)
+    buy = []
+    for row in shop.offers:
+        pk = row["id"]
+        if pk in BASIC_GOODS:
+            offer = _offer(pk, BASIC_GOODS[pk])
+        elif pk in templates:
+            template = templates[pk]
+            offer = _offer(pk, _snapshot(template), has_image=bool(template.image))
+        else:
+            # Архивирование не даёт нового розыгрыша до следующей полуночи.
+            continue
+        buy.append({**offer, "remaining": row["remaining"]})
     return {
-        "buy": [_offer(0, POTION)] + [
-            _offer(row.pk, _snapshot(row), has_image=bool(row.image)) for row in templates
-        ],
-        "sell": [
-            _offer(entry.pk, entry.snapshot, entry.slot, has_image=bool(entry.image))
-            for entry in get_items(user_id)
-        ],
+        "buy": buy,
+        "resets_at": datetime.combine(shop.day + timedelta(days=1), time.min, tzinfo=SHOP_ZONE),
     }
+
+
+def offered_item(progress: Progress, item_id: int, now: datetime) -> ItemTemplate | None:
+    shop = _shops(progress).filter(day=now.astimezone(SHOP_ZONE).date()).first()
+    if not shop or not item_id or not any(row["id"] == item_id for row in shop.offers):
+        return None
+    return _stock().only("image").filter(pk=item_id).first()
 
 
 def _save_copy(entry: InventoryItem | PendingLoot, template: ItemTemplate | None) -> None:
@@ -140,42 +188,39 @@ def _save_copy(entry: InventoryItem | PendingLoot, template: ItemTemplate | None
 
 
 @transaction.atomic
-def trade(user_id: int, action: str, item_id: int) -> str:
-    inventory, items = get_inventory(user_id)
-    if action == "SELL":
-        owned = next((row for row in items if row.pk == item_id), None)
-        if owned is None:
-            raise StateConflict("Этого предмета нет в твоём рюкзаке.")
-        if owned.snapshot["category"] == ItemCategory.WEAPON:
-            ensure_weapon([row for row in items if row.pk != item_id])
-        price = PRICES[owned.snapshot["rarity"]] // 2
-        owned.delete()
-        inventory.coins += price
-        message = f"Продано «{owned.snapshot['name']}» за {price} мон."
-    elif action == "BUY":
-        template = None
-        if item_id == 0:
-            snapshot = POTION
-        else:
-            template = stock().select_for_update().filter(pk=item_id).first()
-            if template is None:
-                raise StateConflict("Этого предмета больше нет у торговца.")
-            snapshot = _snapshot(template)
-        price = PRICES[snapshot["rarity"]]
-        if inventory.coins < price:
-            raise StateConflict("Не хватает монет.")
-        entry = InventoryItem(inventory=inventory, snapshot=snapshot)
-        slot = free_slot(items, entry)
-        if not slot:
-            raise StateConflict(NO_SPACE)
-        entry.slot = slot
-        _save_copy(entry, template)
-        inventory.coins -= price
-        message = f"Куплено «{snapshot['name']}» за {price} мон."
-    else:
+def trade(progress: Progress, action: str, item_id: int, now: datetime) -> str:
+    if action != "BUY" or type(item_id) is not int:
         raise StateConflict("Такой сделки нет.")
+    # Покупка не разыгрывает новую витрину, даже при повторе вчерашнего запроса.
+    shop = _shops(progress).select_for_update().filter(day=now.astimezone(SHOP_ZONE).date()).first()
+    if not shop:
+        raise StateConflict("Ассортимент обновился. Открой магазин заново.")
+    offer = next((row for row in shop.offers if row["id"] == item_id), None)
+    if not offer or offer["remaining"] <= 0:
+        raise StateConflict("Этого товара уже нет. Обнови магазин.")
+    inventory, items = get_inventory(progress.student_id)
+    template = None
+    if item_id in BASIC_GOODS:
+        snapshot = BASIC_GOODS[item_id]
+    else:
+        template = _stock().select_for_update().filter(pk=item_id).first()
+        if template is None:
+            raise StateConflict("Этого предмета больше нет у торговца.")
+        snapshot = _snapshot(template)
+    price = PRICES[snapshot["rarity"]]
+    if inventory.coins < price:
+        raise StateConflict("Не хватает монет.")
+    entry = InventoryItem(inventory=inventory, snapshot=snapshot)
+    slot = free_slot(items, entry)
+    if not slot:
+        raise StateConflict(NO_SPACE)
+    entry.slot = slot
+    _save_copy(entry, template)
+    inventory.coins -= price
     inventory.save(update_fields=["coins"])
-    return message
+    offer["remaining"] -= 1
+    shop.save(update_fields=["offers"])
+    return f"Куплено «{snapshot['name']}» за {price} мон."
 
 
 @transaction.atomic

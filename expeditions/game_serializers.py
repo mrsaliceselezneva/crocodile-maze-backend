@@ -3,14 +3,15 @@ from rest_framework import serializers
 from catalog.models import MonsterTemplate
 from catalog.serializers import ItemEffectSerializer, MonsterSerializer
 from core.management_api import StrictSerializer
+from inventory.trade import BASIC_GOODS, SHOP_ZONE
 from maze.models import ObjectType
 from maze.serializers import JsonInteger
 
-from .game_rules import DIRECTION_CHOICES, GAME_ZONE
+from .game_rules import CAMP_ACTIONS, DIRECTION_CHOICES, GAME_ZONE
 
 
 class GameMoveSerializer(StrictSerializer):
-    direction = serializers.ChoiceField(choices=DIRECTION_CHOICES)
+    direction = serializers.ChoiceField(choices=DIRECTION_CHOICES, help_text="Абсолютное направление на карте.")
     revision = JsonInteger(min_value=0, max_value=2**63 - 1)
     confirmed = serializers.BooleanField(required=False, help_text="Подтверждён переход в занятую боем клетку.")
 
@@ -20,13 +21,16 @@ class GameMoveSerializer(StrictSerializer):
         return value
 
 
-ACTIONS = ["OPEN", "ATTACK", "GUARD", "SWAP", "END_TURN", "USE", "BUY", "SELL", "TAKE", "LEAVE"]
+ACTIONS = ["OPEN", "ATTACK", "GUARD", "SWAP", "END_TURN", "USE", "BUY", "TAKE", "LEAVE", *CAMP_ACTIONS]
 
 
 class GameActionSerializer(StrictSerializer):
     revision = JsonInteger(min_value=0, max_value=2**63 - 1)
     action = serializers.ChoiceField(choices=ACTIONS)
-    item_id = JsonInteger(min_value=0, max_value=2**63 - 1, required=False)
+    item_id = JsonInteger(
+        min_value=min(BASIC_GOODS), max_value=2**63 - 1, required=False,
+        help_text="Для BUY передайте ID из shop.buy. Отрицательные номера допустимы только при покупке.",
+    )
     hand_id = JsonInteger(min_value=1, max_value=2**63 - 1, required=False)
     discard_ids = serializers.ListField(
         child=JsonInteger(min_value=1, max_value=2**63 - 1), max_length=2, required=False,
@@ -36,11 +40,13 @@ class GameActionSerializer(StrictSerializer):
     def validate(self, attrs):
         if ("hand_id" in attrs) != (attrs["action"] == "SWAP"):
             raise serializers.ValidationError({"hand_id": ["Предмет в руке указывается только для обмена."]})
-        if attrs["action"] in ("OPEN", "END_TURN"):
+        if attrs["action"] in ("OPEN", "END_TURN", *CAMP_ACTIONS):
             if "item_id" in attrs:
                 raise serializers.ValidationError({"item_id": ["Для этого действия предмет не нужен."]})
         elif "item_id" not in attrs:
             raise serializers.ValidationError({"item_id": ["Укажите предмет."]})
+        elif attrs["item_id"] < 0 and attrs["action"] != "BUY":
+            raise serializers.ValidationError({"item_id": ["Укажите номер своего предмета."]})
         if attrs["action"] in ("TAKE", "LEAVE") and not attrs["item_id"]:
             raise serializers.ValidationError({"item_id": ["Укажите номер выпавшего предмета."]})
         if "discard_ids" in attrs:
@@ -74,6 +80,9 @@ class GameSummarySerializer(serializers.Serializer):
 class GameListSerializer(serializers.Serializer):
     steps = serializers.IntegerField()
     results = GameSummarySerializer(many=True)
+    camp_assignment_id = serializers.IntegerField(
+        required=False, help_text="Карта, на которой нужно решить, сохраниться ли у костра.",
+    )
     loot_assignment_id = serializers.IntegerField(
         required=False, help_text="Карта, на которой нужно решить, забирать ли добычу.",
     )
@@ -155,16 +164,24 @@ class HeroSerializer(serializers.Serializer):
     potions = PotionOptionSerializer(many=True)
 
 
+class ShopOfferSerializer(OfferSerializer):
+    remaining = serializers.IntegerField(min_value=0, max_value=2, help_text="Общий остаток до полуночи UTC+4.")
+
+
 class ShopSerializer(serializers.Serializer):
-    buy = OfferSerializer(many=True)
-    sell = OfferSerializer(many=True)
+    buy = ShopOfferSerializer(many=True)
+    resets_at = serializers.DateTimeField(default_timezone=SHOP_ZONE, help_text="Обновление ассортимента.")
 
 
 class GameStateSerializer(GameSummarySerializer):
     steps = serializers.IntegerField()
     revision = serializers.IntegerField()
     position = serializers.IntegerField()
+    facing = serializers.ChoiceField(
+        choices=DIRECTION_CHOICES, help_text="Направление последнего шага. На старте и после поражения UP.",
+    )
     checkpoint = serializers.IntegerField(allow_null=True)
+    camp_pending = serializers.BooleanField(help_text="Выбери SAVE_CAMP или SKIP_CAMP перед следующим ходом.")
     directions = serializers.ListField(child=serializers.ChoiceField(choices=DIRECTION_CHOICES))
     cell = serializers.ChoiceField(choices=[*ObjectType.values, "EMPTY"])
     visited = serializers.ListField(child=serializers.IntegerField())

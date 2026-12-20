@@ -60,6 +60,13 @@ def move(client: Client, assignment: Assignment, direction: str = "UP", revision
     )
 
 
+def camp_answer(client: Client, assignment: Assignment, revision: int, action: str = "SAVE_CAMP", **extra):
+    return client.post(
+        path(assignment) + "action/", {"action": action, "revision": revision, **extra},
+        content_type="application/json",
+    )
+
+
 class GameTests(TestCase):
     @classmethod
     def setUpTestData(cls) -> None:
@@ -107,7 +114,8 @@ class GameTests(TestCase):
         hero = state.pop("hero")
         self.assertEqual((hero["health"], hero["max_health"], hero["coins"]), (10, 10, 0))
         self.assertEqual(state, {
-            **row, "steps": 10, "revision": 0, "position": 0, "checkpoint": None,
+            **row, "steps": 10, "revision": 0, "position": 0, "facing": "UP", "checkpoint": None,
+            "camp_pending": False,
             "directions": ["UP"], "cell": "START", "visited": [0], "visited_exits": [1],
             "event": None, "encounter": None,
             "log": [], "shop": None, "battle": None, "can_open": False,
@@ -118,6 +126,7 @@ class GameTests(TestCase):
         for data in (
             {}, {"direction": "UP"}, {"direction": "DIAGONAL", "revision": 0},
             {"direction": "UP", "revision": 0, "student_id": self.bob.pk},
+            {"direction": "UP", "revision": 0, "facing": "LEFT"},
             {"direction": "RIGHT", "revision": 0, "position": 5},
             *({"direction": "UP", "revision": value} for value in (True, -1, 0.5, "0", None)),
         ):
@@ -134,6 +143,29 @@ class GameTests(TestCase):
         self.assertEqual(move(self.client, self.first, "RIGHT", 0).status_code, 409)
         self.assertEqual(self.client.get(path(self.first)).json(), {**result, "event": None})
 
+    def test_facing_follows_successful_absolute_moves_including_revisits(self) -> None:
+        route = (
+            ("UP", 3, ["DOWN", "RIGHT"]),
+            ("RIGHT", 4, ["DOWN", "LEFT", "RIGHT"]),
+            ("LEFT", 3, ["DOWN", "RIGHT"]),
+            ("DOWN", 0, ["UP"]),
+        )
+        revision = 0
+        for direction, position, exits in route:
+            state = self.step(direction, revision)
+            if state["camp_pending"]:
+                state = camp_answer(self.client, self.first, state["revision"]).json()
+            revision = state["revision"]
+            self.assertEqual(
+                (state["position"], state["facing"], state["directions"]), (position, direction, exits),
+            )
+            self.assertEqual(self.client.get(path(self.first)).json(), {**state, "event": None})
+        self.assertEqual(state["visited_exits"], [1, 10, 14])
+        self.assertEqual(move(self.client, self.first, "RIGHT", revision).status_code, 409)
+        self.assertEqual(move(self.client, self.first, "UP", revision - 1).status_code, 409)
+        self.assertEqual(self.client.get(path(self.first)).json(), {**state, "event": None})
+        self.assertEqual(self.bob_client.get(path(self.first)).json()["facing"], "UP")
+
     def test_walls_are_bidirectional_and_rows_do_not_wrap(self) -> None:
         maze = self.first.maze
         self.assertEqual([exit_mask(maze, i) for i in range(6)], [1, 9, 5, 10, 14, 6])
@@ -147,13 +179,16 @@ class GameTests(TestCase):
 
     def test_checkpoints_revisits_and_independent_students(self) -> None:
         first = self.step("UP", 0)
-        self.assertEqual((first["checkpoint"], first["event"]), (3, "CAMP"))
-        second = self.step("RIGHT", 1)
+        self.assertEqual((first["checkpoint"], first["event"]), (None, "CAMP"))
+        self.assertEqual(camp_answer(self.client, self.first, 1).json()["checkpoint"], 3)
+        second = self.step("RIGHT", 2)
         self.assertEqual((second["cell"], second["event"]), ("EMPTY", "MOVE"))
         self.assertEqual(second["checkpoint"], 3)
-        self.assertEqual(self.step("DOWN", 2)["checkpoint"], 1)
-        self.assertEqual(self.step("RIGHT", 3)["cell"], "MERCHANT")
-        again = self.step("LEFT", 4)
+        self.assertEqual(self.step("DOWN", 3)["checkpoint"], 3)
+        self.assertEqual(camp_answer(self.client, self.first, 4).json()["checkpoint"], 1)
+        self.assertEqual(self.step("RIGHT", 5)["cell"], "MERCHANT")
+        again = self.step("LEFT", 6)
+        self.assertTrue(again["camp_pending"])
         self.assertEqual(again["visited"], [0, 3, 4, 1, 2])
         self.assertEqual(again["visited_exits"], [1, 10, 14, 9, 5])
         self.assertEqual(again["moves"], 5)
@@ -193,12 +228,13 @@ class GameTests(TestCase):
         self.assertEqual(move(self.client, second).status_code, 409)
         self.assertEqual(self.client.get(path(independent)).status_code, 200)
         self.step("UP", 0)
-        self.step("RIGHT", 1)
-        done = self.step("RIGHT", 2)
+        self.assertEqual(camp_answer(self.client, self.first, 1).status_code, 200)
+        self.step("RIGHT", 2)
+        done = self.step("RIGHT", 3)
         self.assertEqual(done["winner"], self.alice.username)
         self.assertEqual(done["won_at"], done["finished_at"])
         self.assertEqual(done["event"], "FINISH")
-        self.assertEqual(move(self.client, self.first, "LEFT", 3).status_code, 409)
+        self.assertEqual(move(self.client, self.first, "LEFT", 4).status_code, 409)
         self.assertEqual(self.client.get(path(self.first)).json(), {**done, "event": None})
         self.assertEqual(self.client.get(path(second)).status_code, 200)
         self.assertEqual(self.client.get(path(third)).status_code, 409)
@@ -206,8 +242,9 @@ class GameTests(TestCase):
         StepBalance.objects.create(student=self.bob, steps=3)
         clock.return_value += timedelta(minutes=1)
         self.step("UP", 0, self.bob_client)
-        self.step("RIGHT", 1, self.bob_client)
-        other = self.step("RIGHT", 2, self.bob_client)
+        self.assertEqual(camp_answer(self.bob_client, self.first, 1).status_code, 200)
+        self.step("RIGHT", 2, self.bob_client)
+        other = self.step("RIGHT", 3, self.bob_client)
         self.assertNotEqual(other["finished_at"], done["finished_at"])
         self.assertEqual((other["closed"], other["closes_at"]), (False, "2027-01-01T00:00:00+03:00"))
         self.assertEqual(other["winner"], self.alice.username)
@@ -222,8 +259,10 @@ class GameTests(TestCase):
         second = assign(self.group)
         third = assign(self.group)
         for game in [self.first, second]:
-            for number, direction in enumerate(["UP", "RIGHT", "RIGHT"]):
-                result = move(self.client, game, direction, number)
+            self.assertEqual(move(self.client, game).status_code, 200)
+            self.assertEqual(camp_answer(self.client, game, 1).status_code, 200)
+            for revision in (2, 3):
+                result = move(self.client, game, "RIGHT", revision)
                 self.assertEqual(result.status_code, 200, result.content)
             self.assertEqual(result.json()["closes_at"], "2027-01-01T00:00:00+03:00")
         self.assertEqual(self.client.get(path(third)).status_code, 200)

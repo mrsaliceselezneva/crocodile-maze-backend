@@ -128,7 +128,7 @@ class LootTests(TestCase):
             with self.subTest(ids=ids):
                 result = act(self.client, self.game, "TAKE", 3, item_id=loot["id"], discard_ids=ids)
                 self.assertEqual(result.status_code, status, result.content)
-        for action in ("LEAVE", "SELL", "USE"):
+        for action in ("LEAVE", "BUY", "USE"):
             self.assertEqual(act(
                 self.client, self.game, action, 3, item_id=loot["id"], discard_ids=[self.left.pk],
             ).status_code, 400)

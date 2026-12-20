@@ -1,21 +1,36 @@
 from django.db import transaction
+from django.shortcuts import get_object_or_404
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from drf_spectacular.utils import OpenApiResponse, extend_schema
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import SAFE_METHODS, BasePermission
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.management_api import ACCESS_ERRORS, INVALID
+from core.management_api import ACCESS_ERRORS, CONFLICT, DETAIL_ERRORS, INVALID, StateConflict
 from users.authentication import SessionJWTAuthentication
 from users.models import Role, User
+from users.permissions import IsMazeAdmin
 from users.serializers import DetailErrorSerializer
 
 from .models import Post
-from .serializers import NewPostSerializer, PostPageSerializer, PostQuerySerializer, PostSerializer
+from .serializers import (
+    NewPostSerializer, PostPageSerializer, PostQuerySerializer, PostRevisionQuerySerializer,
+    PostSerializer,
+)
+
+
+def _lock_admin(request: Request) -> User:
+    user = User.objects.select_for_update(of=("self",), no_key=True).filter(
+        pk=request.user.pk, role__code=Role.Code.ADMIN, is_active=True,
+        session_version=request.user.session_version,
+    ).only("username").first()
+    if user is None:
+        raise PermissionDenied("Нет доступа к публикации.")
+    return user
 
 
 class CanUsePosts(BasePermission):
@@ -36,7 +51,7 @@ class PostsView(APIView):
     parser_classes = [JSONParser]
 
     @extend_schema(
-        summary="Лента публикаций, сначала новые",
+        summary="Лента публикаций, сначала правила, затем новые записи",
         parameters=[PostQuerySerializer],
         responses={
             200: PostPageSerializer, 400: INVALID, 401: ACCESS_ERRORS[401],
@@ -49,7 +64,7 @@ class PostsView(APIView):
         size = query.validated_data["page_size"]
         offset = (query.validated_data["page"] - 1) * size
         posts = Post.objects.select_related("author").only(
-            "title", "body", "author__username", "created_at", "is_rules"
+            "title", "body", "author__username", "created_at", "is_rules", "revision"
         )
         count = posts.count()
         rows = posts[offset:offset + size] if offset < count else []
@@ -63,11 +78,49 @@ class PostsView(APIView):
     def post(self, request: Request) -> Response:
         form = NewPostSerializer(data=request.data)
         form.is_valid(raise_exception=True)
-        author = User.objects.select_for_update(of=("self",)).filter(
-            pk=request.user.pk, role__code=Role.Code.ADMIN, is_active=True,
-            session_version=request.user.session_version,
-        ).only("username").first()
-        if author is None:
-            raise PermissionDenied("Нет доступа к публикации.")
-        post = form.save(author=author)
+        post = form.save(author=_lock_admin(request))
         return Response(PostSerializer(post).data, status=201)
+
+
+@method_decorator(never_cache, name="dispatch")
+@extend_schema(tags=["Публикации"])
+class PostDetailView(APIView):
+    authentication_classes = [SessionJWTAuthentication]
+    permission_classes = [IsMazeAdmin]
+    parser_classes = [JSONParser]
+
+    def _locked_post(self, request: Request, pk: int) -> Post:
+        if len(request.query_params.getlist("revision")) > 1:
+            raise ValidationError({"revision": ["Укажите версию один раз."]})
+        query = PostRevisionQuerySerializer(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        _lock_admin(request)
+        post = get_object_or_404(Post.objects.select_for_update(), pk=pk)
+        if post.revision != query.validated_data["revision"]:
+            raise StateConflict("Запись уже изменили. Обновите ленту и проверьте новую версию.")
+        return post
+
+    @extend_schema(
+        summary="Изменить публикацию или правила",
+        description="Передайте заголовок, текст или оба поля. Автор, дата и место в ленте сохраняются.",
+        parameters=[PostRevisionQuerySerializer], request=NewPostSerializer,
+        responses={200: PostSerializer, 400: INVALID, 409: CONFLICT, **DETAIL_ERRORS},
+    )
+    @transaction.atomic
+    def patch(self, request: Request, pk: int) -> Response:
+        post = self._locked_post(request, pk)
+        form = NewPostSerializer(post, data=request.data, partial=True)
+        form.is_valid(raise_exception=True)
+        updated = form.save(revision=post.revision + 1)
+        return Response(PostSerializer(updated).data)
+
+    @extend_schema(
+        summary="Удалить публикацию или правила",
+        parameters=[PostRevisionQuerySerializer],
+        responses={204: None, 400: INVALID, 409: CONFLICT, **DETAIL_ERRORS},
+    )
+    @transaction.atomic
+    def delete(self, request: Request, pk: int) -> Response:
+        post = self._locked_post(request, pk)
+        post.delete()
+        return Response(status=204)

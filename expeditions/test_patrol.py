@@ -48,6 +48,7 @@ class PatrolTests(TestCase):
         game = assign(self.group, board(4, [instance(2, self.enemy)]))
         first = move(self.client, game, "RIGHT", 0).json()
         self.assertTrue(first["battle"]["monster_first"])
+        self.assertEqual(first["facing"], "RIGHT")
         self.assertEqual(first["hero"]["health"], 6)
         self.assertEqual((first["battle"]["round"], first["battle"]["remaining"]), (1, 2))
         self.assertEqual(self.client.get(path(game)).json()["hero"]["health"], 6)
@@ -62,6 +63,8 @@ class PatrolTests(TestCase):
         game = assign(self.group, board(4, [instance(2, self.enemy)]))
         result = move(self.client, game, "RIGHT", 0).json()
         self.assertEqual((result["event"], result["position"], result["steps"]), ("DEATH", 0, 19))
+        self.assertEqual(result["facing"], "UP")
+        self.assertEqual(self.client.get(path(game)).json()["facing"], "UP")
         self.assertIsNone(result["battle"])
         self.assertEqual(result["hero"]["health"], 10)
 

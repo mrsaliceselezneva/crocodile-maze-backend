@@ -63,6 +63,20 @@ class Assignment(models.Model):
         ]
 
 
+class DailyShop(models.Model):
+    """По одной общей витрине на клетку каждого назначения карты."""
+
+    assignment = models.ForeignKey(Assignment, on_delete=models.CASCADE, related_name="shops")
+    position = models.PositiveIntegerField("Клетка торговца")
+    day = models.DateField("День торговли (UTC+4)")
+    offers = models.JSONField("Товары и остатки")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["assignment", "position"], name="unique_shop_per_cell"),
+        ]
+
+
 class StepBalance(models.Model):
     student = models.OneToOneField(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="step_balance", primary_key=True

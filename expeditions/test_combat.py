@@ -11,7 +11,7 @@ from inventory.starter import POTION, item
 from users.testing import bearer_client
 
 from .models import StepBalance, StudyGroup
-from .test_game import assign, move, path, student
+from .test_game import assign, camp_answer, move, path, student
 
 
 class CombatTests(TestCase):
@@ -23,7 +23,7 @@ class CombatTests(TestCase):
         cls.other = student("river", cls.group, steps=20)
         cls.enemy = MonsterTemplate.objects.create(name="Волк", health=5, coins=6, intelligence="STATIC")
         cls.enemy.attacks.create(effect="DAMAGE", value=3, speed=2)
-        cls.prize = ItemTemplate.objects.create(name="Настой", category="CONSUMABLE")
+        cls.prize = ItemTemplate.objects.create(name="Куртка", category="ARMOR", defense=1)
         cls.mimic = MonsterTemplate.objects.create(
             name="Сундук", kind="MIMIC", health=1, drop_item=cls.prize, drop_chance=100, coins=3
         )
@@ -62,7 +62,8 @@ class CombatTests(TestCase):
         return response.json()
 
     def fight(self):
-        self.go("UP")
+        if self.go("UP")["camp_pending"]:
+            self.act("SAVE_CAMP")
         return self.go("RIGHT")
 
     def test_quick_full_and_potions_in_and_out_of_combat(self):
@@ -77,9 +78,10 @@ class CombatTests(TestCase):
         self.act("USE", p1, 409)
         self.act("ATTACK", p1, 409)
         self.act("ATTACK", 0, 409)
-        self.act("SELL", bow, 409)
+        self.act("SELL", bow, 400)
         self.act("CLAIM", 1, 400)
         state = self.act()
+        self.assertEqual(state["facing"], "RIGHT")
         self.assertEqual((state["battle"]["health"], state["hero"]["health"]), (3, 7))
         self.assertEqual((state["battle"]["round"], state["battle"]["remaining"]), (2, 2))
         used = self.act("USE", p1)
@@ -97,12 +99,14 @@ class CombatTests(TestCase):
         self.act("USE", p2.pk, 409)
         camp = self.go("LEFT")
         self.assertEqual((camp["event"], camp["hero"]["health"]), ("CAMP", 10))
+        self.act("SKIP_CAMP")
         self.assertEqual(self.go("RIGHT")["cell"], "EMPTY")
         self.act(status=409)
         self.assertEqual(MonsterReward.objects.count(), 1)
         other = bearer_client(self.other)
         move(other, self.game, "UP", 0)
-        state = move(other, self.game, "RIGHT", 1).json()
+        self.assertEqual(camp_answer(other, self.game, 1).status_code, 200)
+        state = move(other, self.game, "RIGHT", 2).json()
         self.assertEqual((state["battle"]["health"], state["hero"]["coins"]), (5, 0))
 
     def test_use_consumes_only_selected_bag_potion_even_with_legacy_snapshots(self):
@@ -158,6 +162,7 @@ class CombatTests(TestCase):
     def test_unarmed_entry_does_not_spend_steps_or_lock_the_inventory(self):
         move_item(self.student.pk, self.bow, "bag_1")
         self.go("UP")
+        self.act("SKIP_CAMP")
         rejected = move(self.client, self.game, "RIGHT", self.revision)
         self.assertEqual(rejected.status_code, 409)
         self.assertEqual(self.client.get(self.url).json()["steps"], 19)
@@ -216,7 +221,11 @@ class CombatTests(TestCase):
         self.fight()
         state = self.act()
         self.assertEqual(state["event"], "DEATH")
+        self.assertEqual(state["facing"], "UP")
+        self.assertEqual(self.client.get(self.url).json()["facing"], "UP")
         self.assertEqual((state["position"], state["checkpoint"], state["hero"]["health"]), (3, 3, 10))
+        self.assertFalse(state["camp_pending"])
+        self.assertFalse(self.client.get(self.url).json()["camp_pending"])
         self.assertEqual((state["moves"], state["steps"]), (2, 18))
         self.assertIsNone(state["battle"])
         self.assertFalse(MonsterReward.objects.exists())
@@ -231,6 +240,7 @@ class CombatTests(TestCase):
         self.fight()
         end = self.act()
         self.assertEqual((end["position"], end["cell"], end["steps"]), (0, "START", 0))
+        self.assertEqual(end["facing"], "UP")
         self.assertIsNone(end["checkpoint"])
         self.assertEqual(end["visited"], [0, 3, 4])
 
@@ -267,10 +277,14 @@ class CombatTests(TestCase):
         self.assertEqual(self.client.get(self.url).json()["encounter"]["kind"], "MIMIC")
         win = self.act()
         self.assertEqual((win["hero"]["coins"], win["hero"]["loot"]), (9, None))
-        shop = self.go("RIGHT")["shop"]
-        prize = next(row for row in shop["sell"] if row["name"] == self.prize.name)
-        self.assertEqual(self.act("SELL", prize["id"])["hero"]["coins"], 11)
-        self.assertEqual(self.act("BUY", self.prize.pk)["hero"]["coins"], 7)
+        arrival = self.go("RIGHT")
+        self.assertEqual(set(arrival["shop"]), {"buy", "resets_at"})
+        prize = self.student.inventory.items.get(slot="bag_1")
+        self.act("SELL", prize.pk, 400)
+        self.assertEqual(self.client.get(self.url).json(), {**arrival, "event": None})
+        bought = self.act("BUY", self.prize.pk)
+        self.assertEqual((bought["hero"]["coins"], bought["facing"]), (5, "RIGHT"))
+        self.assertTrue(self.student.inventory.items.filter(pk=prize.pk).exists())
         self.assertFalse(self.go("LEFT")["can_open"])
         self.assertEqual(self.go("UP")["cell"], "EMPTY")
         self.assertEqual(MonsterReward.objects.count(), 2)
