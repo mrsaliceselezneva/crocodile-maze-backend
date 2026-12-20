@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
 from django.test import Client, TestCase, override_settings
 from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
 from django.test.utils import CaptureQueriesContext
@@ -16,8 +17,8 @@ from .models import ItemTemplate, MonsterAttack, MonsterTemplate
 from .tests import ITEMS, JSON, png
 
 MONSTERS = "/api/admin/monsters/"
-BITE = {"name": "Укус", "effect": "DAMAGE", "value": 7, "speed": 2}
-BLOCK = {"name": "Блок", "effect": "DEFENSE", "value": 2, "speed": 3}
+BITE = {"description": "Кусает за руку", "effect": "DAMAGE", "value": 7, "speed": 1}
+BLOCK = {"description": "", "effect": "DEFENSE", "value": 2, "speed": 2}
 MONSTER = {"name": "Волк", "health": 10, "coins": 8, "attacks": [BITE, BLOCK]}
 
 
@@ -82,6 +83,19 @@ class MonsterCatalogTests(TestCase):
         self.assertEqual(MonsterAttack.objects.count(), 3)
         self.assertEqual(response.json()["id"], data["id"])
 
+    def test_actions_allow_optional_description_and_repeated_effects(self) -> None:
+        heal = {"effect": "HEAL", "value": 9, "speed": 2, "description": "а" * 150}
+        for effect in ("DAMAGE", "COLD_DAMAGE", "FIRE", "POISON"):
+            with self.subTest(effect=effect):
+                attack = {"effect": effect, "value": 3, "speed": 1}
+                url = self.create(attacks=[attack, heal])
+                expected = {**attack, "description": ""}
+                self.assertEqual(self.client.get(url).json()["attacks"], [expected, heal])
+                change = {"attacks": [attack, attack, BLOCK, heal]}
+                result = self.client.patch(url, change, content_type=JSON)
+                self.assertEqual(result.status_code, 200, result.content)
+                self.assertEqual(result.json()["attacks"], [expected, expected, BLOCK, heal])
+
     def test_invalid_templates_and_actions_are_not_saved(self) -> None:
         for bad in (
             {"name": " "},
@@ -104,6 +118,7 @@ class MonsterCatalogTests(TestCase):
             {"drop_item_available": True},
             {"attacks": []},
             {"attacks": [BLOCK]},
+            {"attacks": [BLOCK, {**BLOCK, "effect": "HEAL"}]},
             {"attacks": {}},
             {"attacks": [{**BITE, "effect": "FAST"}]},
         ):
@@ -115,10 +130,17 @@ class MonsterCatalogTests(TestCase):
         before = self.client.get(url).json()
         for bad in (
             {},
-            {"speed": 5},
+            {"speed": 1},
+            {"effect": "DAMAGE", "value": 3},
+            {"effect": "DAMAGE", "speed": 1},
             {**BITE, "speed": 0},
+            {**BITE, "speed": 3},
+            {**BITE, "speed": "1"},
             {**BITE, "speed": False},
-            {**BITE, "name": " "},
+            {**BITE, "name": "Укус"},
+            {**BITE, "description": "а" * 151},
+            {**BITE, "description": None},
+            {**BITE, "description": 12},
             {**BITE, "value": 0},
             {**BITE, "value": "3"},
             {**BITE, "value": 2147483648},
@@ -129,6 +151,18 @@ class MonsterCatalogTests(TestCase):
                 result = self.client.patch(url, patch, content_type=JSON)
                 self.assertEqual(result.status_code, 400, result.content)
                 self.assertEqual(self.client.get(url).json(), before)
+
+    def test_mimic_always_uses_static_intelligence(self) -> None:
+        url = self.create(**self.mimic, intelligence="SMART")
+        self.assertEqual(self.client.get(url).json()["intelligence"], "STATIC")
+        patch = self.client.patch(url, {"intelligence": "MOBILE"}, content_type=JSON)
+        self.assertEqual(patch.json()["intelligence"], "STATIC")
+        change = {"kind": "MONSTER", "intelligence": "SMART"}
+        normal = self.client.patch(url, change, content_type=JSON)
+        self.assertEqual(normal.json()["intelligence"], "SMART")
+        mimic = self.client.patch(url, self.mimic, content_type=JSON)
+        self.assertEqual(mimic.json()["intelligence"], "STATIC")
+        self.assertEqual(self.client.get(url).json()["intelligence"], "STATIC")
 
     def test_mimic_requires_one_active_item_and_valid_percent(self) -> None:
         inactive = ItemTemplate.objects.create(name="Щит", category="ACCESSORY", is_active=False)
@@ -205,6 +239,18 @@ class MonsterCatalogTests(TestCase):
         with self.assertNumQueries(len(queries)):
             self.client.get(MONSTERS, {"page_size": 3})
 
+    def test_intelligence_ordering_uses_levels_and_stable_id_ties(self) -> None:
+        self.create(name="Ворон", intelligence="SMART")
+        self.create(name="Волк", intelligence="MOBILE")
+        self.create(name="Сундук", **self.mimic)
+        self.create(name="Башня", intelligence="STATIC")
+        for ordering, expected in (
+            ("intelligence", ["Сундук", "Башня", "Волк", "Ворон"]),
+            ("-intelligence", ["Ворон", "Волк", "Сундук", "Башня"]),
+        ):
+            data = self.client.get(MONSTERS, {"ordering": ordering}).json()
+            self.assertEqual([row["name"] for row in data["results"]], expected)
+
     def test_archive_restore_and_permanent_delete_with_image(self) -> None:
         media = self.enterContext(TemporaryDirectory())
         self.enterContext(override_settings(MEDIA_ROOT=media))
@@ -276,8 +322,56 @@ class MonsterCatalogTests(TestCase):
 
     def test_database_guards_reward_and_combat_stats(self) -> None:
         self.create(**self.mimic)
-        for bad in ({"coins": 0}, {"kind": "MONSTER"}, {"drop_item": None}, {"drop_chance": 101}):
+        for bad in (
+            {"coins": 0},
+            {"kind": "MONSTER"},
+            {"drop_item": None},
+            {"drop_chance": 101},
+            {"intelligence": "MOBILE"},
+            {"intelligence": "SMART"},
+        ):
             with self.subTest(bad=bad), self.assertRaises(IntegrityError), transaction.atomic():
                 MonsterTemplate.objects.update(**bad)
-        with self.assertRaises(IntegrityError), transaction.atomic():
-            MonsterAttack.objects.update(speed=0)
+        for bad in ({"speed": 0}, {"speed": 3}, {"effect": "OTHER"}):
+            with self.subTest(bad=bad), self.assertRaises(IntegrityError), transaction.atomic():
+                MonsterAttack.objects.update(**bad)
+
+
+class MonsterActionMigrationTests(TestCase):
+    def test_existing_actions_keep_identity_order_and_descriptions(self) -> None:
+        before = MigrationExecutor(connection).migrate([("catalog", "0005_monster_rewards")]).apps
+        items = before.get_model("catalog", "ItemTemplate").objects
+        monsters = before.get_model("catalog", "MonsterTemplate").objects
+        attacks = before.get_model("catalog", "MonsterAttack").objects
+        item = items.create(name="Зелье", category="CONSUMABLE")
+        mimic = monsters.create(
+            name="Сундук",
+            health=20,
+            coins=6,
+            kind="MIMIC",
+            intelligence="SMART",
+            drop_item=item,
+            drop_chance=31,
+            is_active=False,
+            is_archived=True,
+        )
+        other = monsters.create(name="Страж", health=40, coins=11, intelligence="SMART")
+        expected = []
+        for speed, effect in ((1, "DAMAGE"), (2, "DEFENSE"), (7, "DAMAGE")):
+            action = attacks.create(
+                monster=mimic, name=f"Приём {speed}", effect=effect, value=9, speed=speed
+            )
+            expected.append((action.pk, action.name, effect, 9, min(speed, 2)))
+
+        connection.check_constraints()
+        after = MigrationExecutor(connection).migrate([("catalog", "0006_monster_actions")]).apps
+        updated = after.get_model("catalog", "MonsterTemplate").objects
+        saved = updated.get(pk=mimic.pk)
+        self.assertEqual(saved.intelligence, "STATIC")
+        self.assertTrue(saved.is_archived)
+        self.assertEqual((saved.drop_item_id, saved.drop_chance, saved.coins), (item.pk, 31, 6))
+        self.assertEqual(updated.get(pk=other.pk).intelligence, "SMART")
+        self.assertEqual(
+            list(saved.attacks.values_list("pk", "description", "effect", "value", "speed")),
+            expected,
+        )

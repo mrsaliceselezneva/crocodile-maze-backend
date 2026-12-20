@@ -204,15 +204,18 @@ class ItemPageSerializer(AdminPageSerializer):
 class MonsterAttackSerializer(StrictModelSerializer):
     class Meta:
         model = MonsterAttack
-        fields = ("name", "effect", "value", "speed")
+        fields = ("effect", "description", "value", "speed")
 
     def to_internal_value(self, data: Any) -> dict[str, Any]:
-        check_json_types(data, name=(str,), effect=(str,), value=(int,), speed=(int,))
+        check_json_types(data, description=(str,), effect=(str,), value=(int,), speed=(int,))
         return super().to_internal_value(data)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        # PATCH шаблона заменяет весь список, поэтому нужны все свойства каждого действия.
-        missing = {key: ["Обязательное поле."] for key in self.Meta.fields if key not in attrs}
+        # PATCH шаблона заменяет список целиком. Пропустить можно лишь описание.
+        missing = {
+            key: ["Обязательное поле."]
+            for key, field in self.fields.items() if field.required and key not in attrs
+        }
         if missing:
             raise serializers.ValidationError(missing)
         return attrs
@@ -282,7 +285,8 @@ class MonsterWriteSerializer(StrictModelSerializer):
         return super().to_internal_value(data)
 
     def validate_attacks(self, attacks: list[AttackData]) -> list[AttackData]:
-        if not any(action["effect"] == AttackEffect.DAMAGE for action in attacks):
+        damaging = {AttackEffect.DAMAGE, AttackEffect.COLD_DAMAGE, AttackEffect.FIRE, AttackEffect.POISON}
+        if not any(action["effect"] in damaging for action in attacks):
             raise serializers.ValidationError("Добавьте хотя бы одно действие с уроном.")
         return attacks
 

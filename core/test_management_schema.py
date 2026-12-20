@@ -26,6 +26,15 @@ class AdminSchemaTests(SimpleTestCase):
             )
 
         models = schema["components"]["schemas"]
+        action = models["MonsterAttack"]
+        self.assertEqual(set(action["required"]), {"effect", "value", "speed"})
+        self.assertNotIn("name", action["properties"])
+        self.assertEqual(action["properties"]["description"]["maxLength"], 150)
+        self.assertEqual(models["SpeedEnum"]["enum"], [1, 2])
+        self.assertEqual(
+            set(models["EffectEnum"]["enum"]),
+            {"DAMAGE", "DEFENSE", "COLD_DAMAGE", "FIRE", "POISON", "HEAL"},
+        )
         self.assertIn("TEACHER", models["RoleEnum"]["enum"])
         for action in ("make-teacher", "make-student", "return-to-guest"):
             operation = paths[f"/api/admin/users/{{id}}/{action}/"]["post"]

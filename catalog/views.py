@@ -1,7 +1,7 @@
 from typing import Any
 
 from django.db import transaction
-from django.db.models import Q, ProtectedError, QuerySet
+from django.db.models import Case, ProtectedError, Q, QuerySet, When
 from django.http import FileResponse
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
@@ -21,7 +21,7 @@ from core.management_api import (
 )
 
 from .images import ImageNegotiation, ImageUploadSerializer, read_image, replace_image
-from .models import ItemTemplate, MonsterTemplate
+from .models import ItemTemplate, MonsterIntelligence, MonsterTemplate
 from .serializers import (
     ItemListQuerySerializer,
     ItemPageSerializer,
@@ -192,8 +192,10 @@ class ItemViewSet(TemplateViewSet):
 
 
 ACTIONS = (
-    "В attacks нужно хотя бы одно действие с уроном (DAMAGE). "
-    "Для действия защиты (DEFENSE) value задаёт величину защиты. Чем выше speed, тем быстрее действие. "
+    "Мимик всегда статичен (STATIC). В attacks нужно хотя бы одно действие с уроном "
+    "(DAMAGE, COLD_DAMAGE, FIRE или POISON). Доступны также защита (DEFENSE) и лечение (HEAL). "
+    "Скорость speed равна 1 для быстрого действия и 2 для полного. "
+    "Описание description необязательно. Действия можно повторять. "
     "Переданный список действий заменяет все предыдущие."
 )
 
@@ -241,6 +243,18 @@ class MonsterViewSet(TemplateViewSet):
     write_serializer_class = MonsterWriteSerializer
     query_serializer_class = MonsterListQuerySerializer
     filters = ("kind", "intelligence", "is_active", "is_archived")
+
+    def list_rows(self, params: dict[str, Any]) -> QuerySet[MonsterTemplate]:
+        rows = super().list_rows(params)
+        ordering = params["ordering"]
+        if ordering.removeprefix("-") == "intelligence":
+            level = Case(
+                When(intelligence=MonsterIntelligence.STATIC, then=0),
+                When(intelligence=MonsterIntelligence.MOBILE, then=1),
+                default=2,
+            )
+            return rows.order_by(level.desc() if ordering.startswith("-") else level.asc(), "id")
+        return rows
 
     @transaction.atomic
     def create(self, request: Request) -> Response:

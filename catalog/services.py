@@ -1,4 +1,4 @@
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from django.core.files.storage import Storage
 from django.db import transaction
@@ -38,7 +38,7 @@ def save_item(
 
 
 class AttackData(TypedDict):
-    name: str
+    description: NotRequired[str]
     effect: str
     value: int
     speed: int

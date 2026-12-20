@@ -1,4 +1,5 @@
 from sys import float_info
+from typing import Any
 
 from django.conf import settings
 from django.core.validators import MinValueValidator
@@ -146,9 +147,9 @@ class MonsterKind(models.TextChoices):
 
 
 class MonsterIntelligence(models.TextChoices):
-    MOBILE = "MOBILE", "Подвижный"
-    STATIC = "STATIC", "Статичный"
-    SMART = "SMART", "Умный"
+    STATIC = "STATIC", "0 — Статичный"
+    MOBILE = "MOBILE", "1 — Подвижный"
+    SMART = "SMART", "2 — Умный"
 
 
 class MonsterTemplate(models.Model):
@@ -187,6 +188,11 @@ class MonsterTemplate(models.Model):
                 name="catalog_monster_intelligence",
             ),
             models.CheckConstraint(
+                condition=~models.Q(kind=MonsterKind.MIMIC)
+                | models.Q(intelligence=MonsterIntelligence.STATIC),
+                name="catalog_mimic_static",
+            ),
+            models.CheckConstraint(
                 condition=models.Q(health__gte=1, coins__gte=1), name="catalog_monster_stats"
             ),
             models.CheckConstraint(
@@ -202,6 +208,15 @@ class MonsterTemplate(models.Model):
             ),
         ]
 
+    def save(self, **kwargs: Any) -> None:
+        if self.kind == MonsterKind.MIMIC:
+            self.intelligence = MonsterIntelligence.STATIC
+            # При смене типа через PATCH поле intelligence может отсутствовать.
+            fields = kwargs.get("update_fields")
+            if fields and "kind" in fields:
+                kwargs["update_fields"] = {*fields, "intelligence"}
+        super().save(**kwargs)
+
     @property
     def drop_item_available(self) -> bool:
         return bool(self.drop_item and self.drop_item.is_active and not self.drop_item.is_archived)
@@ -211,16 +226,25 @@ class MonsterTemplate(models.Model):
 
 
 class AttackEffect(models.TextChoices):
-    DAMAGE = "DAMAGE", "Урон"
+    DAMAGE = "DAMAGE", "Удар"
     DEFENSE = "DEFENSE", "Защита"
+    COLD_DAMAGE = "COLD_DAMAGE", "Урон холодом"
+    FIRE = "FIRE", "Огонь"
+    POISON = "POISON", "Отравление"
+    HEAL = "HEAL", "Лечение"
+
+
+class AttackSpeed(models.IntegerChoices):
+    QUICK = 1, "Быстрое"
+    FULL = 2, "Полное"
 
 
 class MonsterAttack(models.Model):
     monster = models.ForeignKey(MonsterTemplate, related_name="attacks", on_delete=models.CASCADE)
-    name = models.CharField("Название", max_length=150)
-    effect = models.CharField("Эффект", max_length=7, choices=AttackEffect.choices)
+    description = models.CharField("Описание", max_length=150, blank=True, default="")
+    effect = models.CharField("Эффект", max_length=11, choices=AttackEffect.choices)
     value = models.PositiveIntegerField("Значение", validators=[MinValueValidator(1)])
-    speed = models.PositiveIntegerField("Скорость", validators=[MinValueValidator(1)])
+    speed = models.PositiveIntegerField("Скорость", choices=AttackSpeed.choices)
 
     class Meta:
         verbose_name = "Действие монстра"
@@ -228,18 +252,16 @@ class MonsterAttack(models.Model):
         ordering = ["id"]
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(name__regex=r"\S"), name="catalog_attack_name_not_blank"
-            ),
-            models.CheckConstraint(
                 condition=models.Q(effect__in=AttackEffect.values), name="catalog_attack_effect"
             ),
             models.CheckConstraint(
-                condition=models.Q(value__gte=1, speed__gte=1), name="catalog_attack_stats"
+                condition=models.Q(value__gte=1, speed__in=AttackSpeed.values),
+                name="catalog_attack_stats",
             ),
         ]
 
     def __str__(self) -> str:
-        return self.name
+        return self.get_effect_display()
 
 
 class MonsterReward(models.Model):
