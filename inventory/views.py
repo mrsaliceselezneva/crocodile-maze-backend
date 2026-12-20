@@ -16,8 +16,8 @@ from users.models import Role
 from users.serializers import DetailErrorSerializer
 
 from .models import InventoryItem
-from .serializers import InventorySerializer, MoveSerializer
-from .services import get_items, in_combat, move_item
+from .serializers import DiscardSerializer, InventorySerializer, MoveSerializer
+from .services import discard_item, get_items, in_combat, move_item
 
 PLAYER_ERRORS = {
     401: ACCESS_ERRORS[401],
@@ -72,6 +72,21 @@ class MoveView(PlayerView):
         data = form.validated_data
         items = move_item(request.user.pk, data["id"], data["slot"])
         return inventory_response(request, items)
+
+
+class DiscardView(PlayerView):
+    @extend_schema(
+        summary="Выбросить свой предмет вне боя",
+        request=DiscardSerializer,
+        responses={
+            200: InventorySerializer, 400: INVALID, **PLAYER_ERRORS, 404: DETAIL_ERRORS[404],
+            409: CONFLICT,
+        },
+    )
+    def post(self, request: Request) -> Response:
+        form = DiscardSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        return inventory_response(request, discard_item(request.user.pk, form.validated_data["id"]))
 
 
 class InventoryImageView(PlayerView):

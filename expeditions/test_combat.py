@@ -76,7 +76,7 @@ class CombatTests(TestCase):
         self.act("ATTACK", p1, 409)
         self.act("ATTACK", 0, 409)
         self.act("SELL", bow, 409)
-        self.act("CLAIM", 1, 409)
+        self.act("CLAIM", 1, 400)
         state = self.act()
         self.assertEqual((state["battle"]["health"], state["hero"]["health"]), (3, 7))
         self.assertEqual((state["battle"]["round"], state["battle"]["remaining"]), (2, 2))
@@ -218,7 +218,7 @@ class CombatTests(TestCase):
         self.act("OPEN", None, 409)
         self.assertEqual(self.client.get(self.url).json()["encounter"]["kind"], "MIMIC")
         win = self.act()
-        self.assertEqual((win["hero"]["coins"], win["hero"]["pending"]), (9, []))
+        self.assertEqual((win["hero"]["coins"], win["hero"]["loot"]), (9, None))
         shop = self.go("RIGHT")["shop"]
         prize = next(row for row in shop["sell"] if row["name"] == self.prize.name)
         self.assertEqual(self.act("SELL", prize["id"])["hero"]["coins"], 11)

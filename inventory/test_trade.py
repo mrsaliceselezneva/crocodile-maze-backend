@@ -1,11 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
-from tempfile import TemporaryDirectory
 from threading import Barrier
 from uuid import uuid4
 
-from django.core.files.base import ContentFile
 from django.db import connections, transaction
-from django.test import TestCase, override_settings, skipUnlessDBFeature
+from django.test import TestCase, skipUnlessDBFeature
 
 from catalog.models import ItemTemplate, MonsterTemplate
 from catalog.rewards import award_victory
@@ -33,7 +31,7 @@ class TradeTests(TestCase):
         self.owner = self.player.pk
 
     def test_empty_catalog_sells_starter_potion_and_buys_only_own_instances(self) -> None:
-        self.assertEqual(wallet(self.owner), {"coins": 0, "pending": []})
+        self.assertEqual(wallet(self.owner), {"coins": 0})
         shop = merchant(self.owner)
         self.assertEqual(len(shop["buy"]), 1)
         self.assertEqual(shop["buy"][0]["id"], 0)
@@ -49,7 +47,9 @@ class TradeTests(TestCase):
         trade(self.owner, "SELL", dagger["id"])
         with self.assertRaises(StateConflict):
             trade(self.owner, "SELL", dagger["id"])
-        trade(self.owner, "SELL", shop["sell"][0]["id"])
+        with self.assertRaises(StateConflict):
+            trade(self.owner, "SELL", shop["sell"][0]["id"])
+        trade(self.owner, "SELL", shop["sell"][1]["id"])
         self.assertEqual(wallet(self.owner)["coins"], 4)
         trade(self.owner, "BUY", 0)
         self.assertEqual(wallet(self.owner)["coins"], 0)
@@ -110,7 +110,7 @@ class TradeTests(TestCase):
         ring = ItemTemplate.objects.create(name="Кольцо", category="ACCESSORY")
         snapshot = {**POTION, "name": ring.name, "category": "ACCESSORY", "id": ring.pk}
         pending = self.player.inventory.pending.create(snapshot=snapshot)
-        self.assertEqual(wallet(self.owner), {"coins": 10, "pending": []})
+        self.assertEqual(wallet(self.owner), {"coins": 10})
         self.assertEqual([offer["id"] for offer in merchant(self.owner)["buy"]], [0])
         for action, pk in (("BUY", ring.pk), ("CLAIM", pending.pk)):
             with self.assertRaises(StateConflict):
@@ -124,7 +124,7 @@ class TradeTests(TestCase):
         with self.assertRaises(StateConflict):
             receive_reward(self.other.pk, reward)
         receive_reward(self.owner, reward)
-        self.assertEqual(wallet(self.owner), {"coins": 3, "pending": []})
+        self.assertEqual(wallet(self.owner), {"coins": 3})
         self.assertEqual(len(get_items(self.owner)), 3)
         item = ItemTemplate.objects.create(name="Эликсир", category="CONSUMABLE")
         mimic = MonsterTemplate.objects.create(
@@ -133,49 +133,8 @@ class TradeTests(TestCase):
         receive_reward(
             self.owner, award_victory(victory_id=uuid4(), player_id=self.owner, monster_id=mimic.pk)
         )
-        self.assertEqual(wallet(self.owner), {"coins": 10, "pending": []})
+        self.assertEqual(wallet(self.owner), {"coins": 10})
         self.assertEqual(self.player.inventory.items.get(slot="bag_1").snapshot["id"], item.pk)
-
-    def test_claim_preserves_large_item_and_image_after_catalog_deletion(self) -> None:
-        self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
-        item = ItemTemplate.objects.create(
-            name="Молот", category="WEAPON", size="LARGE", damage=5,
-            equipment_slot="hands", is_equippable=True,
-        )
-        dagger = get_items(self.owner)[2]
-        move_item(self.owner, dagger.pk, "bag_1")
-        item.image.save("hammer.png", ContentFile(b"hammer"))
-        mimic = MonsterTemplate.objects.create(
-            kind="MIMIC", name="Сундук", health=2, coins=1, drop_item=item, drop_chance=100
-        )
-        reward = award_victory(victory_id=uuid4(), player_id=self.owner, monster_id=mimic.pk)
-        receive_reward(self.owner, reward)
-        pending = self.player.inventory.pending.get()
-        self.assertNotEqual(pending.image.name, item.image.name)
-        mimic.delete()
-        item.image.delete()
-        item.delete()
-        before = {"coins": 1, "pending": [{"id": pending.pk, "name": "Молот"}]}
-        self.assertEqual(wallet(self.owner), before)
-        self.assertEqual(wallet(self.other.pk)["pending"], [])
-        for user in (self.other.pk, self.owner):
-            with self.assertRaises(StateConflict):
-                trade(user, "CLAIM", pending.pk)
-        self.assertEqual(wallet(self.owner), before)
-        trade(self.owner, "SELL", self.player.inventory.items.get(slot="bag_1").pk)
-        with self.captureOnCommitCallbacks(execute=True):
-            trade(self.owner, "CLAIM", pending.pk)
-        self.assertEqual(wallet(self.owner), {"coins": 3, "pending": []})
-        with self.assertRaises(StateConflict):
-            trade(self.owner, "CLAIM", pending.pk)
-        hammer = self.player.inventory.items.get(slot="bag_1")
-        self.assertEqual(hammer.snapshot["damage"], 5)
-        self.assertEqual(hammer.snapshot["hands_required"], 2)
-        with hammer.image.open("rb") as image:
-            self.assertEqual(image.read(), b"hammer")
-        with self.captureOnCommitCallbacks(execute=True):
-            trade(self.owner, "SELL", hammer.pk)
-        self.assertFalse(hammer.image.storage.exists(hammer.image.name))
 
     def test_rollback_of_game_action_preserves_balance_and_items(self) -> None:
         original = merchant(self.owner)["sell"]

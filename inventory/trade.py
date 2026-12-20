@@ -1,15 +1,18 @@
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from django.db import transaction
+from django.db.models import QuerySet
 
 from catalog.models import ItemCategory, ItemRarity, ItemTemplate, MonsterReward
 from core.management_api import StateConflict
+from expeditions.models import Membership, Progress
 
 from .models import Inventory, InventoryItem, PendingLoot
 from .rules import free_slot
-from .services import get_inventory, get_items
+from .services import active_runs, ensure_weapon, get_inventory, get_items
 from .starter import POTION
 
 PRICES = {
@@ -52,10 +55,52 @@ def _offer(
 
 def wallet(user_id: int) -> dict[str, Any]:
     coins = Inventory.objects.filter(pk=user_id).values_list("coins", flat=True).first()
-    pending = PendingLoot.objects.filter(inventory_id=user_id).exclude(
-        snapshot__category=ItemCategory.ACCESSORY
-    ).values_list("pk", "snapshot__name")
-    return {"coins": coins or 0, "pending": [{"id": pk, "name": name} for pk, name in pending]}
+    return {"coins": coins or 0}
+
+
+def active_loot(user_id: int, now: datetime) -> QuerySet[PendingLoot]:
+    # Выбор привязан к действующему прохождению и членству на момент победы.
+    return PendingLoot.objects.filter(
+        inventory_id=user_id, membership__student_id=user_id, progress__in=active_runs(user_id, now),
+    ).exclude(snapshot__category=ItemCategory.ACCESSORY)
+
+
+def loot_offer(loot: PendingLoot) -> dict[str, Any]:
+    offer = _offer(loot.pk, loot.snapshot, has_image=bool(loot.image))
+    return {**offer, "price": 0}
+
+
+@transaction.atomic
+def resolve_loot(
+    user_id: int, loot: PendingLoot, action: str, discard_ids: list[int],
+) -> str:
+    """Вызывается после проверки карты, версии и блокировки ученика в play()."""
+    if loot.inventory_id != user_id or not loot.progress_id:
+        raise StateConflict("Выбор добычи недоступен.")
+    name = loot.snapshot["name"]
+    if action == "LEAVE" and not discard_ids:
+        loot.delete()
+        return f"Предмет «{name}» оставлен в лабиринте."
+    if action != "TAKE" or len(discard_ids) > 2 or len(set(discard_ids)) != len(discard_ids):
+        raise StateConflict("Проверь выбранные предметы.")
+    inventory, items = get_inventory(user_id)
+    removed = [item for item in items if item.pk in discard_ids]
+    if len(removed) != len(discard_ids):
+        raise StateConflict("Выбранных предметов уже нет в рюкзаке. Обнови инвентарь.")
+    kept = [item for item in items if item.pk not in discard_ids]
+    incoming = InventoryItem(inventory=inventory, snapshot=loot.snapshot, image=loot.image.name)
+    slot = free_slot(kept, incoming)
+    if not slot:
+        raise StateConflict(NO_SPACE)
+    incoming.slot = slot
+    if any(item.snapshot["category"] == ItemCategory.WEAPON for item in removed):
+        ensure_weapon([*kept, incoming])
+    # Сначала проверяем всю раскладку. До этого момента ни одна вещь не удаляется.
+    if removed:
+        inventory.items.filter(pk__in=discard_ids).delete()
+    incoming.save()
+    loot.delete()
+    return f"Получено «{name}»."
 
 
 def stock():
@@ -94,23 +139,12 @@ def _save_copy(entry: InventoryItem | PendingLoot, template: ItemTemplate | None
 @transaction.atomic
 def trade(user_id: int, action: str, item_id: int) -> str:
     inventory, items = get_inventory(user_id)
-    if action == "CLAIM":
-        pending = inventory.pending.filter(pk=item_id).first()
-        if pending is None or pending.snapshot["category"] == ItemCategory.ACCESSORY:
-            raise StateConflict("Этой добычи нет или она уже получена.")
-        entry = InventoryItem(inventory=inventory, snapshot=pending.snapshot, image=pending.image.name)
-        slot = free_slot(items, entry)
-        if not slot:
-            raise StateConflict(NO_SPACE)
-        entry.slot = slot
-        entry.save()
-        pending.delete()
-        return f"Получено «{entry.snapshot['name']}»."
-
     if action == "SELL":
         owned = next((row for row in items if row.pk == item_id), None)
         if owned is None:
             raise StateConflict("Этого предмета нет в твоём рюкзаке.")
+        if owned.snapshot["category"] == ItemCategory.WEAPON:
+            ensure_weapon([row for row in items if row.pk != item_id])
         price = PRICES[owned.snapshot["rarity"]] // 2
         owned.delete()
         inventory.coins += price
@@ -142,7 +176,7 @@ def trade(user_id: int, action: str, item_id: int) -> str:
 
 
 @transaction.atomic
-def receive_reward(user_id: int, reward: MonsterReward) -> str:
+def receive_reward(user_id: int, reward: MonsterReward, *, progress: Progress | None = None) -> str:
     """Вызывается один раз в транзакции победы после award_victory."""
     if reward.player_id != user_id:
         raise StateConflict("Награда принадлежит другому игроку.")
@@ -164,6 +198,11 @@ def receive_reward(user_id: int, reward: MonsterReward) -> str:
         entry.slot = slot
         _save_copy(entry, template)
         return f"{message} Получено «{template.name}»."
-    pending = PendingLoot(inventory=inventory, snapshot=entry.snapshot)
+    if not progress or progress.student_id != user_id or not progress.pk:
+        raise StateConflict("Не удалось определить место получения добычи.")
+    membership = Membership.objects.get(student_id=user_id, group_id=progress.assignment.group_id)
+    pending = PendingLoot(
+        inventory=inventory, snapshot=entry.snapshot, progress=progress, membership=membership,
+    )
     _save_copy(pending, template)
-    return f"{message} Для «{template.name}» нет места. Освободи место и забери добычу."
+    return f"{message} Для «{template.name}» нет места. Освободи место сейчас или оставь предмет."

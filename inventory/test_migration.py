@@ -13,7 +13,7 @@ from .trade import wallet
 
 class CompactInventoryMigrationTests(RoleTransactionTestCase):
     def test_existing_gear_overflow_images_and_untouched_starter(self) -> None:
-        target = [("inventory", "0003_compact_inventory")]
+        target = [("inventory", "0004_immediate_loot")]
         before = MigrationExecutor(connection).migrate([("inventory", "0002_wallet_pending_loot")]).apps
         self.addCleanup(lambda: MigrationExecutor(connection).migrate(target))
         inventories = before.get_model("inventory", "Inventory").objects
@@ -53,7 +53,7 @@ class CompactInventoryMigrationTests(RoleTransactionTestCase):
         self.assertEqual(pending.filter(inventory_id=custom.pk).count(), 3)
         self.assertEqual(pending.get(image="inventory/blade.png").snapshot, dagger)
         self.assertEqual(wallet(custom.pk)["coins"], 19)
-        self.assertEqual([row["name"] for row in wallet(custom.pk)["pending"]], ["Зелье здоровья", "Кинжал"])
+        self.assertNotIn("pending", wallet(custom.pk))
         self.assertCountEqual([(e.slot, e.snapshot) for e in get_items(demo.pk)], STARTER)
         self.assertEqual(pending.filter(inventory_id=demo.pk).count(), 6)
         self.assertEqual(get_items(empty.pk), [])

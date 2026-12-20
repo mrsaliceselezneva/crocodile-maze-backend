@@ -38,9 +38,15 @@ class InventoryItem(models.Model):
 
 
 class PendingLoot(models.Model):
-    """Добыча, для которой пока нет подходящего места в рюкзаке."""
+    """Выбор сразу после победы. Прежние записи без прохождения остаются архивными."""
 
     inventory = models.ForeignKey(Inventory, on_delete=models.CASCADE, related_name="pending")
+    progress = models.OneToOneField(
+        "expeditions.Progress", on_delete=models.CASCADE, null=True, related_name="loot",
+    )
+    membership = models.ForeignKey(
+        "expeditions.Membership", on_delete=models.CASCADE, null=True, related_name="+",
+    )
     snapshot = models.JSONField("Характеристики при выдаче", editable=False)
     image = models.ImageField("Изображение", upload_to="inventory/", blank=True)
 

@@ -224,7 +224,7 @@ def _victory(progress: Progress, monster: MonsterTemplate) -> str:
     progress.patrols.pop(str(home), None)
     progress.battle = {}
     progress.log.append(f"Победа над противником «{monster.name}»!")
-    progress.log.append(receive_reward(progress.student_id, reward))
+    progress.log.append(receive_reward(progress.student_id, reward, progress=progress))
     return "VICTORY"
 
 

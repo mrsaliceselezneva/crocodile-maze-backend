@@ -11,7 +11,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 from catalog.models import MonsterKind, MonsterTemplate
 from core.management_api import StateConflict
 from inventory.services import in_combat
-from inventory.trade import merchant, stock, trade
+from inventory.trade import active_loot, loot_offer, merchant, resolve_loot, stock, trade
 from maze.models import Maze, MazeStatus, ObjectType
 from users.models import User
 
@@ -78,7 +78,11 @@ def game_list(student_id: int) -> dict[str, Any]:
         if not finished and not summary["closed"]:
             pending.add(assignment.group_id)
     steps = StepBalance.objects.filter(student_id=student_id).values_list("steps", flat=True).first()
-    return {"steps": steps or 0, "results": results}
+    listing = {"steps": steps or 0, "results": results}
+    decision = active_loot(student_id, now).values_list("progress__assignment_id", flat=True).first()
+    if decision is not None:
+        listing["loot_assignment_id"] = decision
+    return listing
 
 
 def _locked(assignment: Assignment, student_id: int, now: datetime) -> bool:
@@ -129,11 +133,16 @@ def _cell(maze: Maze, progress: Progress, *, lock: bool = False, opening: bool =
 def visible_image(student_id: int, assignment_id: int, item_id: int | None) -> FieldFile:
     # Не открываем ученику каталог. Изображения доступны только в текущей встрече.
     assignment = _assignments(student_id).defer("maze__walls").filter(pk=assignment_id).first()
-    if not assignment or _locked(assignment, student_id, current_time()):
+    now = current_time()
+    if not assignment or _locked(assignment, student_id, now):
         raise NotFound()
     progress = Progress.objects.filter(assignment=assignment, student_id=student_id).first()
     if not progress:
         raise NotFound()
+    if item_id is not None:
+        loot = active_loot(student_id, now).filter(progress=progress, pk=item_id).first()
+        if loot:
+            return loot.image
     cell = _cell(assignment.maze, progress)
     if item_id is None and cell.enemy:
         return cell.enemy.image
@@ -149,8 +158,10 @@ def _state(
 ) -> dict[str, Any]:
     maze = assignment.maze
     cell = _cell(maze, progress)
-    mask = 0 if cell.enemy else exit_mask(maze, progress.position)
     player = hero(progress.student_id, progress)
+    decision = active_loot(progress.student_id, now).first()
+    player["loot"] = loot_offer(decision) if decision and decision.progress_id == progress.pk else None
+    mask = 0 if cell.enemy or decision else exit_mask(maze, progress.position)
     return {
         **_summary(assignment, progress, now),
         "steps": steps,
@@ -162,10 +173,10 @@ def _state(
         "visited": progress.visited,
         "visited_exits": [exit_mask(maze, index) for index in progress.visited],
         "encounter": cell.enemy,
-        "can_open": cell.can_open,
+        "can_open": cell.can_open and not decision,
         "battle": battle_state(cell.enemy, progress, player) if cell.enemy else None,
         "hero": player,
-        "shop": merchant(progress.student_id) if cell.kind == ObjectType.MERCHANT else None,
+        "shop": merchant(progress.student_id) if not decision and cell.kind == ObjectType.MERCHANT else None,
         "event": event,
         "log": progress.log,
     }
@@ -189,7 +200,7 @@ def _act(
         raise StateConflict("Выбери предмет для действия.")
     if cell.enemy:
         raise StateConflict("Сначала заверши бой.")
-    if action != "CLAIM" and cell.kind != ObjectType.MERCHANT:
+    if cell.kind != ObjectType.MERCHANT:
         raise StateConflict("На этой клетке нет торговца.")
     progress.log.append(trade(progress.student_id, action, item_id))
     return action
@@ -199,7 +210,7 @@ def _act(
 def play(
     student: User, assignment_id: int, *, direction: str | None = None, revision: int | None = None,
     action: str | None = None, item_id: int | None = None, hand_id: int | None = None,
-    confirmed: bool = False,
+    confirmed: bool = False, discard_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     changing = direction is not None or action is not None
     assignments = _assignments(student.pk)
@@ -245,6 +256,18 @@ def play(
         raise StateConflict("Ты уже на финише.")
     if assignment.won_at and now >= midnight(assignment.won_at, 1):
         raise StateConflict("Игра завершена.")
+    # Под блокировкой пользователя проверяем все группы. Место нельзя освобождать
+    # продажей на другой карте или расходованием вещи в следующем бою.
+    decision = active_loot(student.pk, now).first()
+    if decision and (decision.progress_id != progress.pk or action not in ("TAKE", "LEAVE")):
+        raise StateConflict("Сначала забери добычу или оставь её на месте победы.")
+    if action in ("TAKE", "LEAVE"):
+        if not decision or item_id != decision.pk:
+            raise StateConflict("Эта добыча недоступна или решение уже принято.")
+        progress.log = [resolve_loot(student.pk, decision, action, discard_ids or [])]
+        progress.actions += 1
+        progress.save(update_fields=["log", "actions"])
+        return _state(assignment, progress, steps, now, action)
     if not progress.battle and in_combat(student.pk, exclude_assignment=assignment.pk):
         raise StateConflict("Сначала заверши бой на другой карте.")
     if action is not None:

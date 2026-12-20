@@ -52,6 +52,14 @@ class InventorySerializer(serializers.Serializer):
     in_battle = serializers.BooleanField(required=False, help_text="В бою инвентарь доступен для просмотра.")
 
 
+class DiscardSerializer(StrictSerializer):
+    id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
+        check_json_types(data, id=(int,))
+        return super().to_internal_value(data)
+
+
 class MoveSerializer(StrictSerializer):
     id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
     slot = serializers.ChoiceField(choices=SLOTS)

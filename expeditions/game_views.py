@@ -89,7 +89,7 @@ class GameImageView(GameView):
     content_negotiation_class = ImageNegotiation
 
     @extend_schema(
-        summary="Изображение текущего противника или товара на клетке торговца",
+        summary="Изображение текущего противника, товара или выпавшей вещи",
         responses={
             **{(200, f"image/{fmt}"): OpenApiTypes.BINARY for fmt in ("png", "jpeg", "webp")},
             **GAME_ERRORS, 404: DETAIL_ERRORS[404],

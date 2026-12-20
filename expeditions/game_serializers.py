@@ -20,7 +20,7 @@ class GameMoveSerializer(StrictSerializer):
         return value
 
 
-ACTIONS = ["OPEN", "ATTACK", "GUARD", "SWAP", "END_TURN", "USE", "BUY", "SELL", "CLAIM"]
+ACTIONS = ["OPEN", "ATTACK", "GUARD", "SWAP", "END_TURN", "USE", "BUY", "SELL", "TAKE", "LEAVE"]
 
 
 class GameActionSerializer(StrictSerializer):
@@ -28,6 +28,10 @@ class GameActionSerializer(StrictSerializer):
     action = serializers.ChoiceField(choices=ACTIONS)
     item_id = JsonInteger(min_value=0, max_value=2**63 - 1, required=False)
     hand_id = JsonInteger(min_value=1, max_value=2**63 - 1, required=False)
+    discard_ids = serializers.ListField(
+        child=JsonInteger(min_value=1, max_value=2**63 - 1), max_length=2, required=False,
+        help_text="Только для TAKE. До двух ID своих вещей для освобождения места.",
+    )
 
     def validate(self, attrs):
         if ("hand_id" in attrs) != (attrs["action"] == "SWAP"):
@@ -37,6 +41,14 @@ class GameActionSerializer(StrictSerializer):
                 raise serializers.ValidationError({"item_id": ["Для этого действия предмет не нужен."]})
         elif "item_id" not in attrs:
             raise serializers.ValidationError({"item_id": ["Укажите предмет."]})
+        if attrs["action"] in ("TAKE", "LEAVE") and not attrs["item_id"]:
+            raise serializers.ValidationError({"item_id": ["Укажите номер выпавшего предмета."]})
+        if "discard_ids" in attrs:
+            ids = attrs["discard_ids"]
+            if attrs["action"] != "TAKE" or len(ids) != len(set(ids)):
+                raise serializers.ValidationError(
+                    {"discard_ids": ["Укажите разные предметы только для действия TAKE."]}
+                )
         return attrs
 
 
@@ -62,6 +74,9 @@ class GameSummarySerializer(serializers.Serializer):
 class GameListSerializer(serializers.Serializer):
     steps = serializers.IntegerField()
     results = GameSummarySerializer(many=True)
+    loot_assignment_id = serializers.IntegerField(
+        required=False, help_text="Карта, на которой нужно решить, забирать ли добычу.",
+    )
 
 
 class EncounterSerializer(MonsterSerializer):
@@ -109,18 +124,6 @@ class SwapSerializer(serializers.Serializer):
     to_bag = serializers.BooleanField()
 
 
-class HeroSerializer(serializers.Serializer):
-    health = serializers.IntegerField()
-    max_health = serializers.IntegerField()
-    defense = serializers.IntegerField()
-    coins = serializers.IntegerField()
-    pending = LootSerializer(many=True)
-    weapons = CombatOptionSerializer(many=True)
-    shields = CombatOptionSerializer(many=True)
-    swaps = SwapSerializer(many=True)
-    potions = CombatOptionSerializer(many=True)
-
-
 class OfferSerializer(LootSerializer):
     illustration = serializers.CharField(allow_null=True)
     has_image = serializers.BooleanField()
@@ -134,6 +137,18 @@ class OfferSerializer(LootSerializer):
     damage = serializers.IntegerField(allow_null=True)
     defense = serializers.IntegerField(allow_null=True)
     effects = ItemEffectSerializer(many=True)
+
+
+class HeroSerializer(serializers.Serializer):
+    health = serializers.IntegerField()
+    max_health = serializers.IntegerField()
+    defense = serializers.IntegerField()
+    coins = serializers.IntegerField()
+    loot = OfferSerializer(allow_null=True)
+    weapons = CombatOptionSerializer(many=True)
+    shields = CombatOptionSerializer(many=True)
+    swaps = SwapSerializer(many=True)
+    potions = CombatOptionSerializer(many=True)
 
 
 class ShopSerializer(serializers.Serializer):
