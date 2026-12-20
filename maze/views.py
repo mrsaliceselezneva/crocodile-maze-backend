@@ -85,14 +85,15 @@ class MazeViewSet(AdminViewSet):
     def get_editable_object(self) -> Maze:
         maze: Maze = self.get_object()
         if maze.status == MazeStatus.IN_USE:
-            raise StateConflict("Используемый лабиринт доступен только для просмотра.")
+            raise StateConflict("Используемый лабиринт нельзя изменить или удалить. Можно создать копию.")
         return maze
 
     @extend_schema(
         summary="Скопировать лабиринт в новый черновик",
         description=(
-            "Копирует DRAFT или READY при совпадении revision. Сохраняет схему и ссылки "
-            "на монстров, включая архивные. Возвращает строку списка с новой revision 1."
+            "Копирует DRAFT, READY или IN_USE при совпадении revision. "
+            "Новый черновик с revision 1 сохраняет схему и ссылки на монстров, "
+            "включая архивные. Назначение группе не переносится. Исходная карта не меняется."
         ),
         request=MazeRevisionSerializer,
         responses={201: MazeRowSerializer, 400: INVALID, 409: CONFLICT, **DETAIL_ERRORS},
@@ -102,7 +103,8 @@ class MazeViewSet(AdminViewSet):
     def copy(self, request: Request, pk: int) -> Response:
         form = MazeRevisionSerializer(data=request.data)
         form.is_valid(raise_exception=True)
-        source = self.get_editable_object()
+        # Копирование блокирует исходную строку для сверки версии, но не изменяет её.
+        source = self.get_object()
         check_revision(source, form.validated_data["revision"])
         return Response(MazeRowSerializer(copy_maze(source)).data, status=201)
 

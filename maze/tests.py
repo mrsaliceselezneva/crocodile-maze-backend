@@ -181,23 +181,50 @@ class MazeApiTests(TestCase):
                 self.assertEqual(result.status_code, 400)
                 self.assertEqual(self.client.get(url).json(), original)
 
-    def test_in_use_is_read_only_and_only_unused_maps_can_be_deleted(self) -> None:
+    def test_in_use_cannot_be_edited_or_deleted(self) -> None:
         pk = self.create(READY)["id"]
         url = f"{MAZES}{pk}/"
         Maze.objects.filter(pk=pk).update(status=MazeStatus.IN_USE)
         for data in (DRAFT, READY):
             result = self.client.put(url, {**data, "revision": 1}, content_type=JSON)
             self.assertEqual(result.status_code, 409)
-        copy = self.client.post(url + "copy/", {"revision": 1}, content_type=JSON)
-        self.assertEqual(copy.status_code, 409)
-        self.assertEqual(Maze.objects.count(), 1)
         self.assertEqual(self.client.delete(url).status_code, 409)
+        self.assertEqual(self.client.delete(url + "?revision=1").status_code, 409)
         self.assertEqual(self.client.get(url).json()["status"], "IN_USE")
         Maze.objects.filter(pk=pk).update(status=MazeStatus.READY)
         self.assertEqual(self.client.delete(url).status_code, 204)
         self.assertEqual(self.client.get(url).status_code, 404)
         draft = self.create(DRAFT)
         self.assertEqual(self.client.delete(f"{MAZES}{draft['id']}/").status_code, 204)
+
+    def test_copy_in_use_requires_current_revision_and_leaves_source_untouched(self) -> None:
+        original = self.create({
+            **READY, "objects": [START, FINISH, {**self.monster, "index": 2}],
+            "generation": "FULL", "min_path": 3,
+        })
+        url = f"{MAZES}{original['id']}/"
+        Maze.objects.filter(pk=original["id"]).update(status=MazeStatus.IN_USE, revision=2)
+        source = {**original, "status": "IN_USE", "revision": 2}
+
+        stale = self.client.post(url + "copy/", {"revision": 1}, content_type=JSON)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(Maze.objects.count(), 1)
+
+        result = self.client.post(url + "copy/", {"revision": 2}, content_type=JSON)
+        self.assertEqual(result.status_code, 201, result.content)
+        row = result.json()
+        self.assertNotEqual(row["id"], source["id"])
+        self.assertNotEqual(row["code"], source["code"])
+        self.assertEqual(row["status"], "DRAFT")
+        self.assertEqual(row["revision"], 1)
+        copy_url = f"{MAZES}{row['id']}/"
+        expected = {**original, "id": row["id"], "code": row["code"], "status": "DRAFT"}
+        self.assertEqual(self.client.get(copy_url).json(), expected)
+        self.assertEqual(self.client.get(url).json(), source)
+
+        edited = self.client.put(copy_url, {**DRAFT, "revision": 1}, content_type=JSON)
+        self.assertEqual(edited.status_code, 200)
+        self.assertEqual(self.client.get(url).json(), source)
 
     def test_copy_ready_preserves_saved_layout_and_archived_links_in_a_new_draft(self) -> None:
         source = self.create(DRAFT)
