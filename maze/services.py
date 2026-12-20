@@ -98,6 +98,35 @@ def with_monsters() -> QuerySet[Maze]:
     return Maze.objects.prefetch_related(Prefetch("monsters", queryset=rows))
 
 
+def check_revision(maze: Maze, revision: int) -> None:
+    # До проверки представление блокирует строку до конца транзакции.
+    if revision != maze.revision:
+        raise StateConflict("Лабиринт уже изменён. Откройте свежую версию.")
+
+
+def copy_maze(source: Maze) -> Maze:
+    """Создать черновик по сохранённой схеме под блокировкой исходной карты."""
+    draft = Maze.objects.create(
+        status=MazeStatus.DRAFT,
+        width=source.width,
+        height=source.height,
+        generation=source.generation,
+        min_path=source.min_path,
+        walls=source.walls,
+        placements=source.placements,
+        path_length=source.path_length,
+        camps=source.camps,
+        chests=source.chests,
+        merchants=source.merchants,
+    )
+    # Сохраняем даже архивные ссылки. При следующей правке их проверит save_maze.
+    MazeMonster.objects.bulk_create([
+        MazeMonster(maze=draft, monster_id=pk, count=count)
+        for pk, count in source.monsters.values_list("monster_id", "count")
+    ])
+    return with_monsters().defer("walls", "placements").get(pk=draft.pk)
+
+
 @transaction.atomic
 def save_maze(
     instance: Maze | None, *, objects: list[dict[str, Any]], **fields: Any
@@ -114,9 +143,7 @@ def save_maze(
     if instance is None:
         instance = Maze.objects.create(**fields)
     else:
-        # Представление загрузило строку под select_for_update до проверки версии.
-        if fields.pop("revision") != instance.revision:
-            raise StateConflict("Лабиринт уже изменён. Откройте свежую версию.")
+        check_revision(instance, fields.pop("revision"))
         for key, value in fields.items():
             setattr(instance, key, value)
         instance.revision += 1

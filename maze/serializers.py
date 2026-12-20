@@ -78,9 +78,17 @@ class MazeCreateSerializer(MazeLayoutSerializer):
         return save_maze(None, **validated_data)
 
 
-class MazeUpdateSerializer(MazeCreateSerializer):
+class MazeRevisionSerializer(StrictSerializer):
     revision = JsonInteger(min_value=1, help_text="Версия из последнего ответа сервера.")
 
+
+class MazeDeleteQuerySerializer(StrictSerializer):
+    revision = PositivePageField(
+        min_value=1, required=False, help_text="Удалить только при совпадении версии."
+    )
+
+
+class MazeUpdateSerializer(MazeCreateSerializer, MazeRevisionSerializer):
     def update(self, instance: Maze, validated_data: dict[str, Any]) -> Maze:
         return save_maze(instance, **validated_data)
 

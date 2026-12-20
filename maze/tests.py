@@ -46,6 +46,7 @@ class MazeApiTests(TestCase):
         for url, methods in (
             (MAZES, ("GET", "POST")),
             (f"{MAZES}{pk}/", ("GET", "PUT", "DELETE")),
+            (f"{MAZES}{pk}/copy/", ("POST",)),
             (GENERATE, ("POST",)),
         ):
             for method in methods:
@@ -187,6 +188,9 @@ class MazeApiTests(TestCase):
         for data in (DRAFT, READY):
             result = self.client.put(url, {**data, "revision": 1}, content_type=JSON)
             self.assertEqual(result.status_code, 409)
+        copy = self.client.post(url + "copy/", {"revision": 1}, content_type=JSON)
+        self.assertEqual(copy.status_code, 409)
+        self.assertEqual(Maze.objects.count(), 1)
         self.assertEqual(self.client.delete(url).status_code, 409)
         self.assertEqual(self.client.get(url).json()["status"], "IN_USE")
         Maze.objects.filter(pk=pk).update(status=MazeStatus.READY)
@@ -194,6 +198,68 @@ class MazeApiTests(TestCase):
         self.assertEqual(self.client.get(url).status_code, 404)
         draft = self.create(DRAFT)
         self.assertEqual(self.client.delete(f"{MAZES}{draft['id']}/").status_code, 204)
+
+    def test_copy_ready_preserves_saved_layout_and_archived_links_in_a_new_draft(self) -> None:
+        source = self.create(DRAFT)
+        url = f"{MAZES}{source['id']}/"
+        update = {
+            **READY, "revision": 1, "generation": "FULL", "min_path": 4,
+            "walls": [1, 0, 0, 0, 0, 0],
+            "objects": [
+                START, FINISH, {"index": 1, "type": "CAMP"}, {"index": 2, "type": "CHEST"},
+                {**self.monster, "index": 3}, {**self.monster, "index": 4},
+            ],
+        }
+        original = self.client.put(url, update, content_type=JSON).json()
+        MonsterTemplate.objects.filter(pk=self.wolf.pk).update(is_active=False, is_archived=True)
+        result = self.client.post(url + "copy/", {"revision": 2}, content_type=JSON)
+        self.assertEqual(result.status_code, 201, result.content)
+        row = result.json()
+        self.assertNotEqual(row["id"], source["id"])
+        self.assertNotEqual(row["code"], source["code"])
+        self.assertEqual(row, self.client.get(MAZES).json()["results"][0])
+        copy_url = f"{MAZES}{row['id']}/"
+        expected = {
+            **original, "id": row["id"], "code": row["code"], "status": "DRAFT", "revision": 1,
+        }
+        self.assertEqual(self.client.get(copy_url).json(), expected)
+
+        # Обычный PUT требует заменить архивный шаблон, даже если его скопировали.
+        denied = self.client.put(copy_url, update, content_type=JSON)
+        self.assertEqual(denied.status_code, 400)
+        self.assertIn("objects", denied.json())
+        self.assertEqual(self.client.get(copy_url).json(), expected)
+        edited = self.client.put(copy_url, {**DRAFT, "revision": 1}, content_type=JSON)
+        self.assertEqual(edited.status_code, 200)
+        self.assertEqual(edited.json()["monsters"], [])
+        self.assertEqual(self.client.get(url).json(), original)
+
+    def test_copy_incomplete_draft_survives_source_deletion(self) -> None:
+        original = self.create({**DRAFT, "objects": [START, {**self.monster, "index": 3}]})
+        url = f"{MAZES}{original['id']}/"
+        response = self.client.post(url + "copy/", {"revision": 1}, content_type=JSON)
+        self.assertEqual(response.status_code, 201)
+        row = response.json()
+        self.assertEqual(self.client.delete(url + "?revision=1").status_code, 204)
+        copy = self.client.get(f"{MAZES}{row['id']}/").json()
+        self.assertEqual(copy, {**original, "id": row["id"], "code": row["code"]})
+        self.assertEqual(Maze.objects.count(), 1)
+
+    def test_copy_and_delete_reject_stale_or_invalid_revision_without_side_effects(self) -> None:
+        url = f"{MAZES}{self.create(DRAFT)['id']}/"
+        changed = self.client.put(url, {**READY, "revision": 1}, content_type=JSON).json()
+        stale = self.client.post(url + "copy/", {"revision": 1}, content_type=JSON)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.client.delete(url + "?revision=1").status_code, 409)
+        for data in ({}, {"revision": "2"}, {"revision": True}, {"revision": 0},
+                     {"revision": 2, "status": "READY"}):
+            result = self.client.post(url + "copy/", data, content_type=JSON)
+            self.assertEqual(result.status_code, 400)
+        for revision in ("", "0", "2.0", "invalid"):
+            self.assertEqual(self.client.delete(url + "?revision=" + revision).status_code, 400)
+        self.assertEqual(self.client.get(url).json(), changed)
+        self.assertEqual(Maze.objects.count(), 1)
+        self.assertEqual(self.client.delete(url + "?revision=2").status_code, 204)
 
     def test_generation_is_repeatable_and_saves_only_after_editing(self) -> None:
         old = self.create(READY)
@@ -296,6 +362,14 @@ class MazeApiTests(TestCase):
         self.assertEqual(set(paths[MAZES + "{id}/"]), {"get", "put", "delete"})
         self.assertEqual(set(paths[GENERATE]), {"post"})
         models = schema["components"]["schemas"]
+        copy = paths[MAZES + "{id}/copy/"]["post"]
+        self.assertEqual(models["MazeRevision"]["required"], ["revision"])
+        response = copy["responses"]["201"]["content"]["application/json"]["schema"]
+        self.assertEqual(response["$ref"], "#/components/schemas/MazeRow")
+        delete = paths[MAZES + "{id}/"]["delete"]
+        revision = next(p for p in delete["parameters"] if p["name"] == "revision")
+        self.assertEqual(revision["in"], "query")
+        self.assertFalse(revision.get("required", False))
         self.assertNotIn("revision", models["MazeCreate"]["properties"])
         self.assertIn("revision", models["MazeUpdate"]["required"])
         self.assertEqual(models["MazeWriteStatusEnum"]["enum"], ["DRAFT", "READY"])

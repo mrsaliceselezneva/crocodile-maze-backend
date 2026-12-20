@@ -15,10 +15,11 @@ from core.management_api import (
 from .generator import generate
 from .models import Maze, MazeStatus
 from .serializers import (
-    MazeCreateSerializer, MazeDetailSerializer, MazeGenerateSerializer, MazeLayoutSerializer,
-    MazeListQuerySerializer, MazePageSerializer, MazeRowSerializer, MazeUpdateSerializer,
+    MazeCreateSerializer, MazeDeleteQuerySerializer, MazeDetailSerializer, MazeGenerateSerializer,
+    MazeLayoutSerializer, MazeListQuerySerializer, MazePageSerializer, MazeRevisionSerializer,
+    MazeRowSerializer, MazeUpdateSerializer,
 )
-from .services import check_layout, with_monsters
+from .services import check_layout, check_revision, copy_maze, with_monsters
 
 
 @extend_schema(tags=["Лабиринты"])
@@ -84,18 +85,39 @@ class MazeViewSet(AdminViewSet):
     def get_editable_object(self) -> Maze:
         maze: Maze = self.get_object()
         if maze.status == MazeStatus.IN_USE:
-            raise StateConflict("Нельзя изменить используемый лабиринт.")
+            raise StateConflict("Используемый лабиринт доступен только для просмотра.")
         return maze
 
     @extend_schema(
+        summary="Скопировать лабиринт в новый черновик",
+        description=(
+            "Копирует DRAFT или READY при совпадении revision. Сохраняет схему и ссылки "
+            "на монстров, включая архивные. Возвращает строку списка с новой revision 1."
+        ),
+        request=MazeRevisionSerializer,
+        responses={201: MazeRowSerializer, 400: INVALID, 409: CONFLICT, **DETAIL_ERRORS},
+    )
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def copy(self, request: Request, pk: int) -> Response:
+        form = MazeRevisionSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        source = self.get_editable_object()
+        check_revision(source, form.validated_data["revision"])
+        return Response(MazeRowSerializer(copy_maze(source)).data, status=201)
+
+    @extend_schema(
         summary="Удалить неиспользуемый лабиринт",
-        responses={204: None, 409: CONFLICT, **DETAIL_ERRORS},
+        parameters=[MazeDeleteQuerySerializer],
+        responses={204: None, 400: INVALID, 409: CONFLICT, **DETAIL_ERRORS},
     )
     @transaction.atomic
     def destroy(self, request: Request, pk: int) -> Response:
-        maze = self.get_object()
-        if maze.status == MazeStatus.IN_USE:
-            raise StateConflict("Нельзя удалить используемый лабиринт.")
+        query = MazeDeleteQuerySerializer(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        maze = self.get_editable_object()
+        if "revision" in query.validated_data:
+            check_revision(maze, query.validated_data["revision"])
         maze.delete()
         return Response(status=204)
 
