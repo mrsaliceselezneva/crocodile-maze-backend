@@ -13,7 +13,7 @@ from core.management_api import (
 from .models import Role, User
 from .serializers import (
     RegistrationRequestSerializer,
-    RegistrationSerializer,
+    UserCreateSerializer,
     UserProfileFieldsSerializer,
     handle_username_conflict,
     validate_user_password,
@@ -69,8 +69,16 @@ class AdminProfileSerializer(StrictSerializer):
         return value
 
 
-class StudentCreateSerializer(RegistrationSerializer, AdminProfileSerializer):
-    role_code = Role.Code.STUDENT
+CREATION_ROLE_CHOICES = [(code.value, code.label) for code in (Role.Code.STUDENT, Role.Code.TEACHER)]
+
+
+class AdminUserCreateSerializer(UserCreateSerializer, AdminProfileSerializer):
+    role = serializers.ChoiceField(
+        choices=CREATION_ROLE_CHOICES,
+        default=Role.Code.STUDENT.value,
+        write_only=True,
+        error_messages={"invalid_choice": "Выберите роль ученика или учителя."},
+    )
 
 
 class ProfileEditSerializer(UserProfileFieldsSerializer, AdminProfileSerializer):

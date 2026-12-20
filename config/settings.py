@@ -54,6 +54,10 @@ SIMPLE_JWT = {
 }
 
 SPECTACULAR_SETTINGS = {
+    "ENUM_NAME_OVERRIDES": {
+        "RoleEnum": "users.models.Role.Code",
+        "UserCreationRoleEnum": "users.management_serializers.CREATION_ROLE_CHOICES",
+    },
     "TITLE": "API Crocodile Maze",
     "DESCRIPTION": "API проекта Crocodile Maze",
     "VERSION": "1.0.0",

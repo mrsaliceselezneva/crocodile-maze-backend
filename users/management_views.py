@@ -19,9 +19,9 @@ from core.management_api import (
 )
 
 from .management_serializers import (
+    AdminUserCreateSerializer,
     ProfileEditSerializer,
     SetPasswordSerializer,
-    StudentCreateSerializer,
     UserDetailSerializer,
     UserListQuerySerializer,
     UserPageSerializer,
@@ -46,8 +46,12 @@ ROLE_RESPONSES = {204: None, 409: CONFLICT, **DETAIL_ERRORS}
         summary="Карточка пользователя", responses={200: UserDetailSerializer, **DETAIL_ERRORS}
     ),
     create=extend_schema(
-        summary="Создать активного ученика без заявки",
-        request=StudentCreateSerializer,
+        summary="Создать ученика или учителя без заявки",
+        description=(
+            "Роль STUDENT (по умолчанию) или TEACHER назначается при создании. "
+            "Аккаунт активен, статус заявки — null. Аватар назначает сервер."
+        ),
+        request=AdminUserCreateSerializer,
         responses={201: UserDetailSerializer, 400: INVALID, **ACCESS_ERRORS},
     ),
     update=extend_schema(
@@ -66,7 +70,7 @@ class UserManagementViewSet(AdminViewSet):
     serializer_class = UserDetailSerializer
     list_serializer_class = UserRowSerializer
     query_serializer_class = UserListQuerySerializer
-    create_serializer_class = StudentCreateSerializer
+    create_serializer_class = AdminUserCreateSerializer
     write_serializer_class = ProfileEditSerializer
 
     def list_rows(self, params: dict[str, Any]) -> QuerySet[User]:

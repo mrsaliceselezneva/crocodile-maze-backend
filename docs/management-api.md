@@ -23,7 +23,7 @@ GET /api/admin/items/?category=WEAPON&rarity=RARE&ordering=name&page=1&page_size
 
 | Метод и путь от `/api/admin/users/` | Действие |
 | --- | --- |
-| `POST` | Создать активного ученика. Обязательны `username`, `first_name`, `last_name`, `password`. Аватар назначает сервер. |
+| `POST` | Создать ученика или учителя. Обязательны `username`, `first_name`, `last_name`, `password`. Поле `role` принимает `STUDENT` (по умолчанию) или `TEACHER`. |
 | `GET {id}/` | Карточка с ролью, статусом, аватаром, датой регистрации и последнего входа |
 | `PUT` или `PATCH {id}/` | Изменить имя, фамилию и хендл. Для PATCH достаточно одного поля. |
 | `POST {id}/approve/` | Подтвердить открытую заявку гостя. Статус ученика становится `null`. |
@@ -32,6 +32,8 @@ GET /api/admin/items/?category=WEAPON&rarity=RARE&ordering=name&page=1&page_size
 | `POST {id}/return-to-guest/` | Вернуть ученика или учителя в гости и открыть заявку `PENDING` |
 | `POST {id}/block/` и `POST {id}/unblock/` | Заблокировать и разблокировать аккаунт без смены роли |
 | `POST {id}/set-password/` | Установить новый пароль из поля `password` с проверкой по правилам регистрации |
+
+При создании сервер сразу назначает роль и аватар. Аккаунт активен, поле `registration_status` равно `null`. Другие значения `role`, включая `ADMIN` и `GUEST`, возвращают 400. В публичной регистрации `POST /api/auth/register/` сервер всегда назначает роль `GUEST`.
 
 Пароли принимаются только на запись. Блокировка и смена пароля отзывают прежние access- и refresh-токены. После разблокировки нужно войти заново. Изменять собственную роль, блокировать себя и удалять аккаунты через API нельзя. Для пересмотра отказа остаётся отдельный `POST /api/auth/registration-requests/{id}/accept/`.
 

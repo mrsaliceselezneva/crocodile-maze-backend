@@ -116,8 +116,9 @@ class UserManagementTests(TestCase):
             with self.subTest(expected=expected):
                 self.assertEqual(client.get(USERS).status_code, expected)
                 self.assertEqual(client.get(self.detail).status_code, expected)
-                create = client.post(USERS, CREATE, content_type=JSON)
-                self.assertEqual(create.status_code, expected)
+                for data in (CREATE, {**CREATE, "role": "TEACHER"}):
+                    create = client.post(USERS, data, content_type=JSON)
+                    self.assertEqual(create.status_code, expected)
                 edit = client.patch(self.detail, {}, content_type=JSON)
                 self.assertEqual(edit.status_code, expected)
                 for action in ACTIONS:
@@ -190,16 +191,46 @@ class UserManagementTests(TestCase):
                 with self.subTest(key=key, value=value):
                     self.assertEqual(self.client.get(USERS, {key: value}).status_code, 400)
 
-    def test_create_student_hashes_password_and_assigns_avatar(self) -> None:
-        response = self.client.post(USERS, CREATE, content_type=JSON)
+    def test_create_user_defaults_to_student_and_accepts_explicit_roles(self) -> None:
+        for data, expected in (
+            (CREATE, "STUDENT"),
+            ({**CREATE, "username": "NewStudent", "role": "STUDENT"}, "STUDENT"),
+            ({**CREATE, "username": "NewTeacher", "role": "TEACHER"}, "TEACHER"),
+        ):
+            with self.subTest(role=data.get("role")):
+                response = self.client.post(USERS, data, content_type=JSON)
+                self.assertEqual(response.status_code, 201)
+                body = response.json()
+                user = User.objects.get(pk=body["id"])
+                self.assertEqual((body["role"], body["registration_status"]), (expected, None))
+                self.assertEqual((user.role.code, user.registration_status), (expected, None))
+                self.assertTrue(user.is_active and user.check_password(PASSWORD))
+                self.assertFalse(user.is_staff or user.is_superuser)
+                avatar = UserAvatar.objects.values("dice_type", "color", "accessory", "frame")
+                self.assertEqual(body["avatar"], avatar.get(user=user))
+                for secret in ("password", PASSWORD, user.password):
+                    self.assertNotIn(secret, response.content.decode())
+
+    def test_create_user_rejects_other_roles_and_privilege_overrides(self) -> None:
+        for role in ("ADMIN", "GUEST", "UNKNOWN", "teacher", "", None, self.admin.role_id):
+            with self.subTest(role=role):
+                response = self.client.post(USERS, {**CREATE, "role": role}, content_type=JSON)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("role", response.json())
+        for field in ("role_id", "is_staff", "is_superuser"):
+            with self.subTest(field=field):
+                value = self.admin.role_id if field == "role_id" else True
+                data = {**CREATE, "role": "TEACHER", field: value}
+                self.assertEqual(self.client.post(USERS, data, content_type=JSON).status_code, 400)
+        self.assertFalse(User.objects.filter(username=CREATE["username"]).exists())
+
+    def test_public_registration_cannot_create_a_teacher(self) -> None:
+        response = Client().post(
+            reverse("register"), {**CREATE, "role": "TEACHER"}, content_type=JSON
+        )
         self.assertEqual(response.status_code, 201)
         user = User.objects.get(pk=response.json()["id"])
-        self.assertEqual((user.role.code, user.registration_status), ("STUDENT", None))
-        self.assertTrue(user.is_active and user.check_password(PASSWORD))
-        self.assertFalse(user.is_staff or user.is_superuser)
-        self.assertEqual(response.json()["avatar"]["frame"], user.avatar.frame)
-        for secret in ("password", PASSWORD, user.password):
-            self.assertNotIn(secret, response.content.decode())
+        self.assertEqual((user.role.code, user.registration_status), ("GUEST", "PENDING"))
 
     def test_create_and_edit_validate_fields_and_reject_privilege_changes(self) -> None:
         changes: dict[str, Any]

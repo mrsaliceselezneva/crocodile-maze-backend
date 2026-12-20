@@ -31,8 +31,13 @@ class AdminSchemaTests(SimpleTestCase):
             self.assertTrue({"204", "404", "409"} <= operation["responses"].keys())
         for model in ("UserRow", "UserDetail"):
             self.assertNotIn("password", models[model]["properties"])
-        for model in ("StudentCreate", "SetPassword"):
+        for model in ("AdminUserCreate", "SetPassword"):
             self.assertTrue(models[model]["properties"]["password"]["writeOnly"])
+        create = models["AdminUserCreate"]
+        self.assertNotIn("role", create["required"])
+        self.assertEqual(create["properties"]["role"]["default"], "STUDENT")
+        self.assertEqual(models["UserCreationRoleEnum"]["enum"], ["STUDENT", "TEACHER"])
+        self.assertNotIn("role", models["Registration"]["properties"])
         upload = paths["/api/admin/items/{id}/image/"]["put"]["requestBody"]
         self.assertIn("multipart/form-data", upload["content"])
         self.assertEqual(models["ImageUpload"]["properties"]["image"]["format"], "binary")

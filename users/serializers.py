@@ -101,8 +101,7 @@ def handle_username_conflict() -> Iterator[None]:
         raise
 
 
-class RegistrationSerializer(UserProfileFieldsSerializer):
-    role_code = Role.Code.GUEST
+class UserCreateSerializer(UserProfileFieldsSerializer):
     password = serializers.CharField(write_only=True, trim_whitespace=False)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
@@ -115,9 +114,13 @@ class RegistrationSerializer(UserProfileFieldsSerializer):
         return attrs
 
     def create(self, validated_data: dict[str, Any]) -> User:
-        role = Role.objects.get(code=self.role_code)
+        role = Role.objects.get(code=validated_data.pop("role"))
         with handle_username_conflict():
             return User.objects.create_user(role=role, **validated_data)
+
+
+class RegistrationSerializer(UserCreateSerializer):
+    role = serializers.HiddenField(default=Role.Code.GUEST)
 
 
 class AccessTokenResponseSerializer(serializers.Serializer):
