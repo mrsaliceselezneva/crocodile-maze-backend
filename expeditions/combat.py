@@ -7,7 +7,7 @@ from catalog.models import ActionType, AttackEffect, ItemCategory, MonsterTempla
 from catalog.rewards import award_victory
 from core.management_api import StateConflict
 from inventory.models import ARMOR, BAG, HANDS, POCKETS, InventoryItem
-from inventory.rules import move_plan
+from inventory.rules import move_plan, playable_snapshot
 from inventory.services import get_items
 from inventory.trade import receive_reward, wallet
 
@@ -27,7 +27,7 @@ def effect(item: dict[str, Any], *codes: str) -> int:
 
 
 def speed(item: dict[str, Any]) -> int:
-    return 1 if item["action_type"] == ActionType.QUICK else 2
+    return 1 if playable_snapshot(item)["action_type"] == ActionType.QUICK else 2
 
 
 def equipment(items: list[InventoryItem], wounds: int) -> dict[str, Any]:
@@ -48,10 +48,10 @@ def equipment(items: list[InventoryItem], wounds: int) -> dict[str, Any]:
         if entry.slot in HANDS and item["category"] == ItemCategory.SHIELD:
             protection = (item["defense"] or 0) + effect(item, "defense")
             shields.append({**option, "value": max(1, protection)})
-        if entry.slot in POCKETS and item["category"] == ItemCategory.CONSUMABLE:
+        if entry.slot in (*POCKETS, *BAG) and item["category"] == ItemCategory.CONSUMABLE:
             healing = effect(item, "health")
             if healing > 0:
-                potions.append({**option, "value": healing})
+                potions.append({**option, "value": healing, "slot": entry.slot})
     return {
         "health": max(1, maximum - wounds), "max_health": maximum, "defense": max(0, defense),
         "weapons": weapons, "shields": shields, "potions": potions,
@@ -301,11 +301,11 @@ def fight(
     else:
         potion = next((p for p in player["potions"] if p["id"] == item_id), None)
         if not potion:
-            raise StateConflict("Положи зелье здоровья в карман.")
-        spend(potion["speed"])
+            raise StateConflict("Выбери зелье здоровья из кармана или рюкзака.")
         restored = min(player["max_health"] - player["health"], potion["value"])
         if not restored:
             raise StateConflict("Здоровье уже полное.")
+        spend(potion["speed"])
         # После снятия вещи с бонусом к здоровью старых ран может быть больше нового максимума.
         progress.wounds = player["max_health"] - player["health"] - restored
         next(entry for entry in items if entry.pk == item_id).delete()

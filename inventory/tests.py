@@ -82,7 +82,7 @@ class InventoryTests(TestCase):
         self.assertFalse(bow["fits_in_pocket"])
         self.assertEqual(potion["effects"], [{"code": "health", "value": 2}])
         self.assertEqual([bow["action_type"], potion["action_type"], dagger["action_type"]],
-                         ["FULL", "FULL", "QUICK"])
+                         ["FULL", "QUICK", "QUICK"])
         self.assertTrue(all(entry["item"]["image"] is None for entry in student))
         self.assertEqual(student, self.contents())
         admin = bearer_client(self.admin).get(INVENTORY).json()["items"]

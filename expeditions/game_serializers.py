@@ -116,6 +116,10 @@ class CombatOptionSerializer(LootSerializer):
     speed = serializers.IntegerField()
 
 
+class PotionOptionSerializer(CombatOptionSerializer):
+    slot = serializers.CharField(help_text="Ячейка зелья в кармане или рюкзаке.")
+
+
 class SwapSerializer(serializers.Serializer):
     item_id = serializers.IntegerField()
     hand_id = serializers.IntegerField()
@@ -148,7 +152,7 @@ class HeroSerializer(serializers.Serializer):
     weapons = CombatOptionSerializer(many=True)
     shields = CombatOptionSerializer(many=True)
     swaps = SwapSerializer(many=True)
-    potions = CombatOptionSerializer(many=True)
+    potions = PotionOptionSerializer(many=True)
 
 
 class ShopSerializer(serializers.Serializer):

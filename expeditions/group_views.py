@@ -2,20 +2,27 @@ from typing import Any
 
 from django.db import transaction
 from django.db.models import Count, Q, QuerySet
+from django.shortcuts import get_object_or_404
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
 from core.management_api import ACCESS_ERRORS, CONFLICT, DETAIL_ERRORS, INVALID, AdminViewSet
+from maze.models import MazeStatus
 
 from .group_serializers import (
     GroupDetailSerializer, GroupGrantSerializer, GroupListQuerySerializer,
-    GroupMazesSerializer, GroupPageSerializer, GroupRowSerializer, GroupStudentsSerializer,
-    GroupWriteSerializer,
+    GroupMazesSerializer, GroupPageSerializer, GroupPositionsSerializer, GroupRowSerializer,
+    GroupStudentsSerializer, GroupWriteSerializer, PositionsQuerySerializer,
 )
-from .group_services import add_students, assign_mazes, grant_steps, remove_student, unassign_maze
-from .models import StudyGroup
+from .group_services import (
+    add_students, assign_mazes, describe_positions, grant_steps, remove_student, unassign_maze,
+)
+from .models import Assignment, StudyGroup
 
 CHANGED = {200: GroupDetailSerializer, 400: INVALID, **DETAIL_ERRORS}
 
@@ -105,6 +112,26 @@ class GroupViewSet(AdminViewSet):
         group = self.get_object()
         unassign_maze(group, maze_id)
         return Response(self.get_serializer(group).data)
+
+    @extend_schema(
+        summary="Позиции учеников группы на назначенной карте",
+        parameters=[PositionsQuerySerializer],
+        responses={200: GroupPositionsSerializer, 400: INVALID, **DETAIL_ERRORS},
+    )
+    @action(detail=True, methods=["get"], url_path="mazes/<int:maze_id>/positions")
+    @method_decorator(never_cache)
+    def positions(self, request: Request, pk: int, maze_id: int) -> Response:
+        if len(request.query_params.getlist("assignment_id")) > 1:
+            raise ValidationError({"assignment_id": ["Укажите назначение один раз."]})
+        query = PositionsQuerySerializer(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        assignment = get_object_or_404(
+            Assignment.objects.select_related("group").only("group__name", "maze_id", "won_at"),
+            pk=query.validated_data["assignment_id"], group_id=pk, maze_id=maze_id,
+            ended_at__isnull=True, maze__status=MazeStatus.IN_USE,
+        )
+        self.check_object_permissions(request, assignment.group)
+        return Response(GroupPositionsSerializer(describe_positions(assignment)).data)
 
     @extend_schema(
         summary="Начислить участнику группы шаги на личный баланс",

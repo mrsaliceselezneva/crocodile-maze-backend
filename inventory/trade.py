@@ -11,7 +11,7 @@ from core.management_api import StateConflict
 from expeditions.models import Membership, Progress
 
 from .models import Inventory, InventoryItem, PendingLoot
-from .rules import free_slot
+from .rules import free_slot, playable_snapshot
 from .services import active_runs, ensure_weapon, get_inventory, get_items
 from .starter import POTION
 
@@ -42,6 +42,7 @@ def _snapshot(template: ItemTemplate) -> dict[str, Any]:
 def _offer(
     item_id: int, snapshot: dict[str, Any], slot: str = "", *, has_image: bool = False
 ) -> dict[str, Any]:
+    snapshot = playable_snapshot(snapshot)
     price = PRICES[snapshot["rarity"]]
     return {
         "id": item_id,
@@ -88,7 +89,9 @@ def resolve_loot(
     if len(removed) != len(discard_ids):
         raise StateConflict("Выбранных предметов уже нет в рюкзаке. Обнови инвентарь.")
     kept = [item for item in items if item.pk not in discard_ids]
-    incoming = InventoryItem(inventory=inventory, snapshot=loot.snapshot, image=loot.image.name)
+    incoming = InventoryItem(
+        inventory=inventory, snapshot=playable_snapshot(loot.snapshot), image=loot.image.name,
+    )
     slot = free_slot(kept, incoming)
     if not slot:
         raise StateConflict(NO_SPACE)

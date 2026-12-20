@@ -2,7 +2,7 @@ from typing import Any
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
-from django.db.models import F, Prefetch
+from django.db.models import BigIntegerField, Exists, F, FilteredRelation, OuterRef, Prefetch, Q
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -12,9 +12,49 @@ from core.management_api import StateConflict
 from maze.models import Maze, MazeStatus
 from users.models import Role, User
 
+from .game_rules import midnight
 from .models import Assignment, Membership, Progress, StepBalance, StepGrant, StudyGroup
 
 MAX_STEPS = 2_147_483_647
+
+
+def describe_positions(assignment: Assignment) -> dict[str, Any]:
+    """Один запрос на состав и позиции. Сетку, маршруты и содержимое боёв не загружаем."""
+    today = midnight(timezone.now())
+    closed = assignment.won_at is not None and assignment.won_at < today
+    # Внутренний запрос связан с предыдущим назначением и учеником из внешнего запроса.
+    finished = Progress.objects.filter(
+        assignment_id=OuterRef("pk"), student_id=OuterRef(OuterRef("pk")), finished_at__isnull=False,
+    )
+    earlier = Assignment.objects.filter(
+        ~Exists(finished), group_id=assignment.group_id, pk__lt=assignment.pk,
+        ended_at__isnull=True, maze__status=MazeStatus.IN_USE,
+    ).exclude(won_at__lt=today)
+    students = (
+        User.objects.filter(memberships__group_id=assignment.group_id)
+        .select_related("avatar")
+        .only(
+            "username", "first_name", "last_name", "avatar__dice_type", "avatar__color",
+            "avatar__accessory", "avatar__frame",
+        )
+        .alias(run=FilteredRelation(
+            "maze_progress", condition=Q(maze_progress__assignment_id=assignment.pk),
+        ))
+        .annotate(
+            position=F("run__position"), moves=Coalesce("run__moves", 0, output_field=BigIntegerField()),
+            finished_at=F("run__finished_at"), queued=Exists(earlier),
+            fighting=Q(run__pk__isnull=False, is_active=True, role__code=Role.Code.STUDENT) & ~Q(run__battle={}),
+        )
+        .order_by("last_name", "first_name", "username")
+    )
+    for student in students:
+        student.locked = student.queued and student.finished_at is None
+        student.in_battle = student.fighting and not closed and not student.locked and student.finished_at is None
+    return {
+        "group_id": assignment.group_id, "group_name": assignment.group.name,
+        "maze_id": assignment.maze_id, "assignment_id": assignment.pk,
+        "closed": closed, "students": students,
+    }
 
 
 def describe_group(group: StudyGroup) -> dict[str, Any]:

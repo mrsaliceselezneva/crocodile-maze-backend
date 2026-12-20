@@ -8,7 +8,7 @@ from catalog.serializers import ItemSerializer, check_json_types
 from core.management_api import StrictSerializer
 
 from .models import SLOTS, InventoryItem
-from .rules import destinations
+from .rules import destinations, playable_snapshot
 
 
 class SnapshotSerializer(ItemSerializer):
@@ -44,7 +44,7 @@ class InventoryItemSerializer(serializers.ModelSerializer):
         if entry.image:
             url = reverse("inventory-image", kwargs={"pk": entry.pk})
             url = self.context["request"].build_absolute_uri(url)
-        return {**entry.snapshot, "image": url}
+        return {**playable_snapshot(entry.snapshot), "image": url}
 
 
 class InventorySerializer(serializers.Serializer):

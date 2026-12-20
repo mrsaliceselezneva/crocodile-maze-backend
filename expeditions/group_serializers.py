@@ -32,13 +32,39 @@ class GroupPageSerializer(AdminPageSerializer):
     results = GroupRowSerializer(many=True)
 
 
-class GroupStudentSerializer(serializers.Serializer):
+class StudentIdentitySerializer(serializers.Serializer):
     id = serializers.IntegerField()
     username = serializers.CharField()
     first_name = serializers.CharField()
     last_name = serializers.CharField()
     avatar = AvatarSerializer(allow_null=True)
+
+
+class GroupStudentSerializer(StudentIdentitySerializer):
     steps = serializers.IntegerField(min_value=0)
+
+
+class PositionsQuerySerializer(StrictSerializer):
+    assignment_id = PositivePageField(
+        min_value=1, max_value=2**63 - 1, help_text="ID назначения из очереди этой группы.",
+    )
+
+
+class StudentPositionSerializer(StudentIdentitySerializer):
+    position = serializers.IntegerField(allow_null=True, help_text="Индекс клетки или null до первого хода.")
+    moves = serializers.IntegerField(min_value=0)
+    finished_at = serializers.DateTimeField(allow_null=True)
+    in_battle = serializers.BooleanField()
+    locked = serializers.BooleanField(help_text="Сначала нужно пройти предыдущую карту группы.")
+
+
+class GroupPositionsSerializer(serializers.Serializer):
+    group_id = serializers.IntegerField()
+    group_name = serializers.CharField()
+    maze_id = serializers.IntegerField()
+    assignment_id = serializers.IntegerField()
+    closed = serializers.BooleanField()
+    students = StudentPositionSerializer(many=True)
 
 
 class GroupProgressSerializer(serializers.Serializer):

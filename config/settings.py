@@ -34,6 +34,7 @@ INSTALLED_APPS = [
     "inventory.apps.InventoryConfig",
     "maze.apps.MazeConfig",
     "expeditions.apps.ExpeditionsConfig",
+    "posts.apps.PostsConfig",
     "rest_framework_simplejwt.token_blacklist",
 ]
 

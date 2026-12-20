@@ -11,7 +11,7 @@ from inventory.services import get_inventory
 from users.models import Role, User
 from users.testing import RoleTransactionTestCase, bearer_client
 
-from .models import Assignment, StudyGroup
+from .models import Assignment, Progress, StudyGroup
 from .test_game import assign, move, path, student
 
 
@@ -96,7 +96,7 @@ class ActionIntegrityTests(TestCase):
 
 @skipUnlessDBFeature("has_select_for_update")
 class ConcurrentActionTests(RoleTransactionTestCase):
-    def test_two_simultaneous_attacks_then_two_purchases(self):
+    def test_two_simultaneous_attacks_then_purchases_and_potion_uses(self):
         group = StudyGroup.objects.create(name="Параллель")
         game = arena(group)
         player = student("player", group, steps=2)
@@ -128,3 +128,9 @@ class ConcurrentActionTests(RoleTransactionTestCase):
         state = client.get(path(game)).json()
         self.assertEqual((state["revision"], state["hero"]["coins"], state["steps"]), (4, 6, 0))
         self.assertEqual(inventory.items.count(), len(items) + 1)
+        Progress.objects.filter(assignment=game, student=player).update(wounds=6)
+        bought = inventory.items.get(slot="bag_1")
+        race(revision=4, action="USE", item_id=bought.pk)
+        state = client.get(path(game)).json()
+        self.assertEqual((state["revision"], state["hero"]["health"], state["steps"]), (5, 6, 0))
+        self.assertCountEqual(inventory.items.values_list("pk", flat=True), [item.pk for item in items])

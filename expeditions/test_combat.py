@@ -70,7 +70,9 @@ class CombatTests(TestCase):
         self.assertEqual(state["directions"], [])
         bow = next(w["id"] for w in state["hero"]["weapons"] if w["name"] == "Лук")
         self.assertEqual((state["battle"]["round"], state["battle"]["remaining"]), (1, 2))
-        [p1] = [p["id"] for p in state["hero"]["potions"]]
+        [potion] = state["hero"]["potions"]
+        self.assertEqual((potion["slot"], potion["speed"]), ("pocket_1", 1))
+        p1 = potion["id"]
         self.assertFalse(state["battle"]["monster_first"])
         self.act("USE", p1, 409)
         self.act("ATTACK", p1, 409)
@@ -81,14 +83,18 @@ class CombatTests(TestCase):
         self.assertEqual((state["battle"]["health"], state["hero"]["health"]), (3, 7))
         self.assertEqual((state["battle"]["round"], state["battle"]["remaining"]), (2, 2))
         used = self.act("USE", p1)
-        self.assertEqual(used["hero"]["health"], 6)
+        self.assertEqual((used["hero"]["health"], used["battle"]["remaining"]), (9, 1))
         self.assertFalse(InventoryItem.objects.filter(pk=p1).exists())
         self.act("USE", p1, 409)
+        self.act("ATTACK", bow, 409)
+        self.assertEqual(self.act("END_TURN")["hero"]["health"], 6)
         self.act()
         end = self.act()
         self.assertEqual((end["event"], end["hero"]["coins"], end["steps"]), ("VICTORY", 6, 18))
-        p2 = InventoryItem.objects.create(inventory_id=self.student.pk, snapshot=POTION, slot="pocket_1")
-        self.assertEqual(self.act("USE", p2.pk)["hero"]["health"], 5)
+        p2 = InventoryItem.objects.create(inventory_id=self.student.pk, snapshot=POTION, slot="bag_2")
+        used = self.act("USE", p2.pk)
+        self.assertEqual((used["hero"]["health"], used["steps"], used["hero"]["potions"]), (5, 18, []))
+        self.act("USE", p2.pk, 409)
         camp = self.go("LEFT")
         self.assertEqual((camp["event"], camp["hero"]["health"]), ("CAMP", 10))
         self.assertEqual(self.go("RIGHT")["cell"], "EMPTY")
@@ -98,6 +104,48 @@ class CombatTests(TestCase):
         move(other, self.game, "UP", 0)
         state = move(other, self.game, "RIGHT", 1).json()
         self.assertEqual((state["battle"]["health"], state["hero"]["coins"]), (5, 0))
+
+    def test_use_consumes_only_selected_bag_potion_even_with_legacy_snapshots(self):
+        bag = self.student.inventory.items
+        first, second = [
+            bag.create(slot=slot, snapshot={**POTION, "action_type": "FULL"})
+            for slot in ("bag_1", "bag_2")
+        ]
+        pocket = bag.get(slot="pocket_1")
+        foreign = get_items(self.other.pk)[1]
+        state = self.fight()
+        self.assertCountEqual(
+            [(p["id"], p["slot"], p["speed"]) for p in state["hero"]["potions"]],
+            [(entry.pk, entry.slot, 1) for entry in (pocket, first, second)],
+        )
+        inventory = self.client.get("/api/inventory/").json()["items"]
+        displayed = next(row["item"] for row in inventory if row["id"] == first.pk)
+        self.assertEqual(displayed["action_type"], "QUICK")
+        self.act("USE", second.pk, 409)
+        self.act()
+        self.act("USE", foreign.pk, 409)
+        used = self.act("USE", second.pk)
+        self.assertEqual((used["hero"]["health"], used["battle"]["remaining"]), (9, 1))
+        self.assertCountEqual([p["id"] for p in used["hero"]["potions"]], [pocket.pk, first.pk])
+        self.act("USE", second.pk, 409)
+        used = self.act("USE", first.pk)
+        self.assertEqual((used["hero"]["health"], used["battle"]["round"], used["steps"]), (7, 3, 18))
+        self.assertEqual([p["id"] for p in used["hero"]["potions"]], [pocket.pk])
+        self.assertTrue(InventoryItem.objects.filter(pk=foreign.pk).exists())
+
+    def test_only_healing_potions_can_be_used(self):
+        bag = self.student.inventory.items
+        bag.filter(slot="pocket_1").update(slot="bag_1", snapshot={**POTION, "effects": []})
+        bag.filter(slot="pocket_2").update(slot="pocket_1")
+        healing = bag.create(slot="pocket_2", snapshot=POTION)
+        self.fight()
+        state = self.act()
+        self.assertEqual([p["id"] for p in state["hero"]["potions"]], [healing.pk])
+        self.act("USE", bag.get(slot="bag_1").pk, 409)
+        self.act("USE", bag.get(slot="pocket_1").pk, 409)
+        used = self.act("USE", healing.pk)
+        self.assertEqual((used["hero"]["health"], used["battle"]["remaining"]), (9, 1))
+        self.assertCountEqual(bag.values_list("slot", flat=True), ["bag_1", "right_hand", "pocket_1"])
 
     def test_no_room_for_bow_forbids_swap_without_spending_an_action(self):
         InventoryItem.objects.create(inventory_id=self.student.pk, snapshot=POTION, slot="bag_1")
@@ -138,9 +186,9 @@ class CombatTests(TestCase):
         self.assertEqual((state["hero"]["health"], state["battle"]["health"]), (7, 4))
         state = self.act("ATTACK", dagger)
         self.assertEqual(state["battle"]["remaining"], 1)
-        self.act("USE", state["hero"]["potions"][0]["id"], 409)
-        self.assertEqual(self.act("END_TURN")["battle"]["round"], 3)
-        self.assertTrue(InventoryItem.objects.filter(slot="pocket_1").exists())
+        used = self.act("USE", state["hero"]["potions"][0]["id"])
+        self.assertEqual((used["battle"]["round"], used["hero"]["health"]), (3, 6))
+        self.assertFalse(self.student.inventory.items.filter(slot="pocket_1").exists())
 
     def test_guard_then_attack_and_two_small_items_exchange(self):
         dagger = InventoryItem.objects.get(inventory_id=self.student.pk, slot="pocket_2")

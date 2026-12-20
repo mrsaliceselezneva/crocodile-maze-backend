@@ -61,6 +61,7 @@ class GroupApiTests(TestCase):
             (self.url + "students/1/", ("DELETE",)),
             (self.url + "mazes/", ("POST",)),
             (self.url + "mazes/1/", ("DELETE",)),
+            (self.url + "mazes/1/positions/?assignment_id=1", ("GET",)),
             (self.url + "steps/", ("POST",)),
         ):
             for verb in verbs:
@@ -265,6 +266,104 @@ class GroupApiTests(TestCase):
         summary = self.client.get(GROUPS).json()["results"][0]
         self.assertEqual((summary["student_count"], summary["maze_count"]), (2, 2))
 
+    def test_positions_require_exact_current_assignment_and_current_membership(self) -> None:
+        board = maze()
+        other = StudyGroup.objects.create(name="Суббота")
+        for group in (self.group, other):
+            Membership.objects.create(group=group, student=self.student)
+            self.post(f"{GROUPS}{group.pk}/mazes/", {"maze_ids": [board.pk]})
+        assignment = self.group.assignments.get()
+        another = other.assignments.get()
+        url = f"{self.url}mazes/{board.pk}/positions/"
+        params = {"assignment_id": assignment.pk}
+        for invalid in ({}, {"extra": "1", **params}, *(
+            {"assignment_id": value} for value in (0, -1, "1.0", "a", "", 2**63, [assignment.pk, another.pk])
+        )):
+            self.assertEqual(self.client.get(url, invalid).status_code, 400, invalid)
+        self.assertEqual(self.client.get(url, {"assignment_id": another.pk}).status_code, 404)
+        self.assertEqual(self.client.get(f"{self.url}mazes/{maze().pk}/positions/", params).status_code, 404)
+        Progress.objects.create(assignment=another, student=self.student, position=3, moves=5)
+        response = self.client.get(url, params)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertEqual(response.json(), {
+            "group_id": self.group.pk, "group_name": self.group.name, "maze_id": board.pk,
+            "assignment_id": assignment.pk, "closed": False,
+            "students": [{
+                "id": self.student.pk, "username": "student", "first_name": "Кира", "last_name": "",
+                "avatar": self.client.get(self.url).json()["students"][0]["avatar"],
+                "position": None, "moves": 0, "finished_at": None, "locked": False, "in_battle": False,
+            }],
+        })
+        Progress.objects.create(assignment=assignment, student=self.student, position=0, moves=2)
+        row = self.client.get(url, params).json()["students"][0]
+        self.assertEqual((row["position"], row["moves"]), (0, 2))
+        self.group.memberships.all().delete()
+        self.assertEqual(self.client.get(url, params).json()["students"], [])
+        self.assertEqual(self.client.delete(f"{self.url}mazes/{board.pk}/").status_code, 200)
+        self.assertEqual(self.client.get(url, params).status_code, 404)
+        Membership.objects.create(group=self.group, student=self.student)
+        new = self.post(self.url + "mazes/", {"maze_ids": [board.pk]})["assignments"][0]
+        self.assertEqual(self.client.get(url, params).status_code, 404)
+        restarted = self.client.get(url, {"assignment_id": new["id"]}).json()["students"]
+        self.assertIsNone(restarted[0]["position"])
+
+    def test_positions_match_personal_queue_and_moscow_closure(self) -> None:
+        leader = User.objects.create_user(username="leader", role=self.student.role)
+        self.post(self.url + "students/", {"student_ids": [self.student.pk, leader.pk]})
+        self.post(self.url + "mazes/", {"maze_ids": [maze().pk, maze().pk]})
+        first, second = self.group.assignments.order_by("pk")
+        midnight_utc = datetime(2026, 12, 31, 21, tzinfo=UTC)
+        first.winner = leader
+        first.won_at = midnight_utc - timedelta(minutes=10)
+        first.save()
+        Progress.objects.create(
+            assignment=first, student=leader, position=1, moves=1, finished_at=first.won_at,
+        )
+        Progress.objects.create(
+            assignment=first, student=self.student, position=2, moves=3, battle={"home": 2},
+        )
+        for seconds, closed in ((-1, False), (0, True)):
+            moment = midnight_utc + timedelta(seconds=seconds)
+            with (
+                self.subTest(moment=moment),
+                patch("expeditions.group_services.timezone.now", return_value=moment),
+                patch("expeditions.game.current_time", return_value=moment),
+            ):
+                for index, game in enumerate((first, second)):
+                    url = f"{self.url}mazes/{game.maze_id}/positions/"
+                    data = self.client.get(url, {"assignment_id": game.pk}).json()
+                    self.assertEqual(data["closed"], closed and game == first)
+                    rows = {r["id"]: r for r in data["students"]}
+                    for child in (self.student, leader):
+                        summary = game_list(child.pk)["results"][index]
+                        self.assertEqual(rows[child.pk]["locked"], summary["locked"])
+                    if game == first:
+                        self.assertTrue(rows[leader.pk]["finished_at"])
+                        self.assertEqual(rows[self.student.pk]["in_battle"], not closed)
+                        self.assertEqual(rows[self.student.pk]["position"], 2)
+
+    def test_positions_request_count_is_constant_and_skips_large_fields(self) -> None:
+        board = maze()
+        self.post(self.url + "mazes/", {"maze_ids": [board.pk]})
+        assignment = self.group.assignments.get()
+        url = f"{self.url}mazes/{board.pk}/positions/"
+        params = {"assignment_id": assignment.pk}
+        Membership.objects.create(group=self.group, student=self.student)
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(url, params)
+        self.assertEqual(response.status_code, 200)
+        for query in queries:
+            for name in ("walls", "placements", "visited", "patrols", "log"):
+                self.assertNotIn(f'"{name}"', query["sql"])
+        for index in range(10):
+            child = User.objects.create_user(username=f"user{index}", role=self.student.role)
+            Membership.objects.create(group=self.group, student=child)
+            Progress.objects.create(assignment=assignment, student=child, position=1, moves=2)
+        with self.assertNumQueries(len(queries)):
+            rows = self.client.get(url, params).json()["students"]
+        self.assertEqual(len(rows), 11)
+
     def test_schema_includes_only_group_operations(self) -> None:
         schema = SchemaGenerator().get_schema(public=True)
         assert schema is not None
@@ -273,6 +372,7 @@ class GroupApiTests(TestCase):
         self.assertEqual(set(paths[GROUPS + "{id}/"]), {"patch", "get"})
         for suffix, method in (
             ("mazes/", "post"), ("mazes/{maze_id}/", "delete"),
+            ("mazes/{maze_id}/positions/", "get"),
             ("students/", "post"), ("students/{student_id}/", "delete"), ("steps/", "post"),
         ):
             operation = paths[GROUPS + "{id}/" + suffix][method]

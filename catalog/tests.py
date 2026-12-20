@@ -4,7 +4,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import connection
+from django.db import IntegrityError, connection, transaction
 from django.http import StreamingHttpResponse
 from django.test import Client, TestCase, override_settings
 from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
@@ -245,7 +245,7 @@ class ItemCatalogTests(TestCase):
                 self.assertEqual(large["hands_required"], 2 if category in ("WEAPON", "SHIELD") else 0)
                 self.assertFalse(large["fits_in_pocket"])
                 resized = self.client.patch(url, {"size": "SMALL"}, content_type=JSON).json()
-                self.assertEqual(resized["action_type"], "FULL")
+                self.assertEqual(resized["action_type"], "QUICK" if category == "CONSUMABLE" else "FULL")
                 self.assertTrue(resized["fits_in_pocket"])
                 self.assertEqual(resized["hands_required"], 1 if category in ("WEAPON", "SHIELD") else 0)
                 changed = self.client.patch(url, {"action_type": "QUICK"}, content_type=JSON).json()
@@ -253,6 +253,16 @@ class ItemCatalogTests(TestCase):
                 self.assertEqual(changed["action_type"], "QUICK")
         self.assertEqual(self.page(size="SMALL", action_type="QUICK")["count"], 4)
         self.assertEqual(self.page(size="LARGE")["count"], 0)
+
+    def test_potions_always_cost_one_action_including_category_changes(self) -> None:
+        url = self.create()
+        for data in ({"category": "CONSUMABLE"}, {"action_type": "FULL"}):
+            response = self.client.patch(url, data, content_type=JSON)
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response.json()["action_type"], "QUICK")
+            self.assertEqual(self.client.get(url).json()["action_type"], "QUICK")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            ItemTemplate.objects.filter(category="CONSUMABLE").update(action_type="FULL")
 
     def test_removed_categories_cannot_be_chosen_for_new_items(self) -> None:
         for category in ("KEY", "OTHER"):

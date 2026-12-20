@@ -82,6 +82,11 @@ class ItemTemplate(models.Model):
                 condition=models.Q(action_type__in=ActionType.values), name="catalog_item_action_type"
             ),
             models.CheckConstraint(
+                condition=~models.Q(category=ItemCategory.CONSUMABLE)
+                | models.Q(action_type=ActionType.QUICK),
+                name="catalog_quick_potion",
+            ),
+            models.CheckConstraint(
                 condition=~models.Q(category__in=[ItemCategory.WEAPON, ItemCategory.SHIELD])
                 | models.Q(equipment_slot="hands"),
                 name="catalog_weapon_hands",
@@ -106,6 +111,15 @@ class ItemTemplate(models.Model):
                 name="catalog_item_equipment_slot",
             ),
         ]
+
+    def save(self, **kwargs: Any) -> None:
+        fields = kwargs.get("update_fields")
+        if fields is None or {"category", "action_type"}.intersection(fields):
+            if self.category == ItemCategory.CONSUMABLE:
+                self.action_type = ActionType.QUICK
+                if fields:
+                    kwargs["update_fields"] = {*fields, "action_type"}
+        super().save(**kwargs)
 
     @property
     def hands_required(self) -> int:

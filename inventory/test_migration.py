@@ -13,7 +13,7 @@ from .trade import wallet
 
 class CompactInventoryMigrationTests(RoleTransactionTestCase):
     def test_existing_gear_overflow_images_and_untouched_starter(self) -> None:
-        target = [("inventory", "0004_immediate_loot")]
+        target = [("inventory", "0005_quick_potions")]
         before = MigrationExecutor(connection).migrate([("inventory", "0002_wallet_pending_loot")]).apps
         self.addCleanup(lambda: MigrationExecutor(connection).migrate(target))
         inventories = before.get_model("inventory", "Inventory").objects
@@ -60,3 +60,34 @@ class CompactInventoryMigrationTests(RoleTransactionTestCase):
         for invalid in ("armor", "accessory", "bag_3"):
             with self.assertRaises(IntegrityError), transaction.atomic():
                 InventoryItem.objects.filter(pk=kept[0].pk).update(slot=invalid)
+
+
+class QuickPotionMigrationTests(RoleTransactionTestCase):
+    def test_normalizes_only_potions_and_preserves_every_instance_on_rollback(self):
+        source = [("catalog", "0009_shield"), ("inventory", "0004_immediate_loot")]
+        target = [("catalog", "0010_quick_potions"), ("inventory", "0005_quick_potions")]
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(target))
+        before = MigrationExecutor(connection).migrate(source).apps
+        role, _ = Role.objects.get_or_create(code="STUDENT")
+        user = User.objects.create_user(username="alchemist", role=role)
+        bag = before.get_model("inventory", "Inventory").objects.create(owner_id=user.pk, coins=19)
+        template = before.get_model("catalog", "ItemTemplate").objects.create(
+            name="Настой", category="CONSUMABLE", action_type="FULL",
+        )
+        snapshot = {**POTION, "id": template.pk, "name": template.name, "action_type": "FULL"}
+        potion = bag.items.create(snapshot=snapshot, slot="bag_2", image="inventory/potion.png")
+        pending = bag.pending.create(snapshot=snapshot, image="inventory/loot.png")
+        bow = bag.items.create(snapshot=STARTER[0][1], slot="right_hand")
+        expected = {**snapshot, "action_type": "QUICK"}
+
+        for migrations in (target, source):
+            apps = MigrationExecutor(connection).migrate(migrations).apps
+            items = apps.get_model("inventory", "InventoryItem").objects
+            loot = apps.get_model("inventory", "PendingLoot").objects
+            kept = items.get(pk=potion.pk, inventory_id=bag.pk, slot="bag_2", image=potion.image.name)
+            self.assertEqual(kept.snapshot, expected)
+            self.assertEqual(loot.get(pk=pending.pk, image=pending.image.name).snapshot, expected)
+            self.assertEqual(items.get(pk=bow.pk).snapshot, bow.snapshot)
+            self.assertEqual(apps.get_model("inventory", "Inventory").objects.get(pk=bag.pk).coins, 19)
+            saved = apps.get_model("catalog", "ItemTemplate").objects.get(pk=template.pk)
+            self.assertEqual(saved.action_type, "QUICK")

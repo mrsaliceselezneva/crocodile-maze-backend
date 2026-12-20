@@ -14,7 +14,7 @@ from users.testing import RoleTransactionTestCase
 from .models import Inventory, InventoryItem
 from .services import get_items, move_item
 from .starter import POTION
-from .trade import merchant, receive_reward, trade, wallet
+from .trade import loot_offer, merchant, receive_reward, trade, wallet
 
 
 def student(name: str) -> User:
@@ -36,7 +36,7 @@ class TradeTests(TestCase):
         self.assertEqual(len(shop["buy"]), 1)
         self.assertEqual(shop["buy"][0]["id"], 0)
         self.assertEqual(shop["buy"][0]["effects"], POTION["effects"])
-        self.assertEqual(shop["buy"][0]["action_type"], "FULL")
+        self.assertEqual(shop["buy"][0]["action_type"], "QUICK")
         self.assertEqual(len(shop["sell"]), 3)
         dagger = next(row for row in shop["sell"] if row["slot"] == "pocket_2")
         self.assertEqual(dagger["price"], 2)
@@ -65,7 +65,8 @@ class TradeTests(TestCase):
             name="В архиве", category="CONSUMABLE", is_active=False, is_archived=True
         )
         item = ItemTemplate.objects.create(
-            name="Эликсир", category="CONSUMABLE", description="Отвар трав", rarity="RARE"
+            name="Эликсир", category="CONSUMABLE", description="Отвар трав", rarity="RARE",
+            action_type="FULL",
         )
         item.effects.create(code="luck", value=1.5)
         self.assertEqual(merchant(self.owner)["buy"][1:], [{
@@ -80,10 +81,20 @@ class TradeTests(TestCase):
         trade(self.owner, "BUY", item.pk)
         item.delete()
         owned = self.player.inventory.items.get(slot="bag_1")
+        self.assertEqual(owned.snapshot["action_type"], "QUICK")
         self.assertEqual(owned.snapshot["effects"], [{"code": "luck", "value": 1.5}])
         self.assertEqual(wallet(self.owner)["coins"], 14)
         trade(self.owner, "SELL", owned.pk)
         self.assertEqual(wallet(self.owner)["coins"], 22)
+
+    def test_old_potion_snapshots_are_quick_in_shop_and_loot(self) -> None:
+        get_items(self.owner)
+        old = {**POTION, "action_type": "FULL"}
+        potion = self.player.inventory.items.create(slot="bag_1", snapshot=old)
+        pending = self.player.inventory.pending.create(snapshot=old)
+        offer = next(row for row in merchant(self.owner)["sell"] if row["id"] == potion.pk)
+        self.assertEqual(offer["action_type"], "QUICK")
+        self.assertEqual(loot_offer(pending)["action_type"], "QUICK")
 
     def test_full_bag_can_use_one_empty_pocket_but_never_stack_potions(self) -> None:
         dagger = get_items(self.owner)[2]

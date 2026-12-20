@@ -30,7 +30,7 @@ def item(
 
 POTION = item(
     "potion", "Зелье здоровья", "Настой рябины и целебных трав.",
-    ItemCategory.CONSUMABLE, ActionType.FULL, effect=("health", 2),
+    ItemCategory.CONSUMABLE, ActionType.QUICK, effect=("health", 2),
 )
 STARTER = (
     ("right_hand", item(
