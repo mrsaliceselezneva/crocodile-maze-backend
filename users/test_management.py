@@ -18,7 +18,8 @@ CREATE = {
     "last_name": "Соколова",
     "password": PASSWORD,
 }
-ACTIONS = ("approve", "return-to-guest", "block", "unblock", "set-password")
+ROLE_ACTIONS = ("approve", "make-teacher", "make-student", "return-to-guest")
+ACTIONS = (*ROLE_ACTIONS, "block", "unblock", "set-password")
 
 
 class UserManagementTests(TestCase):
@@ -100,6 +101,9 @@ class UserManagementTests(TestCase):
         self.assert_access(renewed.json()["access"], 200)
 
     def test_only_admin_bearer_can_read_write_or_run_actions(self) -> None:
+        teacher = User.objects.create_user(
+            username="teacher", role=Role.objects.get(code="TEACHER")
+        )
         session = Client()
         session.force_login(self.admin)
         for client, expected in (
@@ -107,6 +111,7 @@ class UserManagementTests(TestCase):
             (session, 401),
             (bearer_client(self.guest), 403),
             (bearer_client(self.student), 403),
+            (bearer_client(teacher), 403),
         ):
             with self.subTest(expected=expected):
                 self.assertEqual(client.get(USERS).status_code, expected)
@@ -257,8 +262,67 @@ class UserManagementTests(TestCase):
         rejected = f"{USERS}{self.rejected.pk}/approve/"
         self.assertEqual(self.client.post(rejected).status_code, 409)
 
+    def test_teacher_transitions_update_lists_and_profile_without_new_login(self) -> None:
+        url = f"{USERS}{self.guest.pk}/"
+        account = bearer_client(self.guest)
+        requests = reverse("registration-request-list")
+        before = UserAvatar.objects.values().get(user=self.guest)
+        for action, role, status in (
+            ("make-teacher", "TEACHER", None),
+            ("make-student", "STUDENT", None),
+            ("make-teacher", "TEACHER", None),
+            ("return-to-guest", "GUEST", "PENDING"),
+        ):
+            with self.subTest(action=action, role=role):
+                result = self.client.post(f"{url}{action}/")
+                self.assertEqual((result.status_code, result.content), (204, b""))
+                self.assertEqual(self.client.post(f"{url}{action}/").status_code, 409)
+                profile = account.get(reverse("current-user")).json()
+                self.assertEqual((profile["role"], profile["registration_status"]), (role, status))
+                detail = self.client.get(url).json()
+                self.assertEqual((detail["role"], detail["registration_status"]), (role, status))
+                teachers = self.page(role="TEACHER")
+                teacher_ids = [row["id"] for row in teachers["results"]]
+                self.assertEqual(teacher_ids, [self.guest.pk] if role == "TEACHER" else [])
+                for tab, expected in (
+                    ("PENDING", role == "GUEST"),
+                    ("APPROVED", role == "STUDENT"),
+                    ("REJECTED", False),
+                ):
+                    page = self.client.get(requests, {"status": tab, "search": "fox"}).json()
+                    self.assertEqual(page["count"], int(expected))
+                    self.assertEqual(page["pending_count"], int(role == "GUEST"))
+                self.assertEqual(UserAvatar.objects.values().get(user=self.guest), before)
+                self.assertEqual(account.get(requests).status_code, 403)
+                self.assertEqual(account.get("/api/admin/items/").status_code, 403)
+
+    def test_teacher_appointment_preserves_block_and_django_permissions(self) -> None:
+        url = f"{USERS}{self.rejected.pk}/make-teacher/"
+        self.assertEqual(self.client.post(url).status_code, 204)
+        self.rejected.refresh_from_db()
+        self.assertEqual(self.rejected.role.code, "TEACHER")
+        self.assertIsNone(self.rejected.registration_status)
+        self.assertFalse(self.rejected.is_active)
+        self.assertFalse(self.rejected.is_staff)
+        self.assertFalse(self.rejected.is_superuser)
+
+    def test_roles_cannot_bypass_approval_or_change_an_administrator(self) -> None:
+        other_admin = User.objects.create_superuser(username="other_admin")
+        for action in ROLE_ACTIONS:
+            response = self.client.post(f"{USERS}{other_admin.pk}/{action}/")
+            self.assertEqual(response.status_code, 409)
+        other_admin.refresh_from_db()
+        self.assertEqual(other_admin.role.code, "ADMIN")
+        for guest in (self.guest, self.rejected):
+            url = f"{USERS}{guest.pk}/"
+            self.assertEqual(self.client.post(url + "make-student/").status_code, 409)
+            patch = self.client.patch(url, {"role": "TEACHER"}, content_type=JSON)
+            self.assertEqual(patch.status_code, 400)
+            guest.refresh_from_db()
+            self.assertEqual(guest.role.code, "GUEST")
+
     def test_self_protection_and_missing_targets(self) -> None:
-        for action in ("block", "approve", "return-to-guest"):
+        for action in ("block", *ROLE_ACTIONS):
             response = self.client.post(f"{USERS}{self.admin.pk}/{action}/")
             self.assertEqual(response.status_code, 403)
         self.admin.refresh_from_db()

@@ -8,6 +8,7 @@ from django.db.models.functions import Lower
 class Role(models.Model):
     class Code(models.TextChoices):
         ADMIN = "ADMIN", "Администратор"
+        TEACHER = "TEACHER", "Учитель"
         STUDENT = "STUDENT", "Ученик"
         GUEST = "GUEST", "Гость"
 

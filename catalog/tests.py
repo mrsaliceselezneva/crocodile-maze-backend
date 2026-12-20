@@ -77,7 +77,7 @@ class ItemCatalogTests(TestCase):
         session = Client()
         session.force_login(self.admin)
         clients = [(Client(), 401), (session, 401)]
-        for role in ("GUEST", "STUDENT"):
+        for role in ("GUEST", "STUDENT", "TEACHER"):
             user = User.objects.create_user(
                 username=role, role=Role.objects.get(code=role), is_staff=True
             )

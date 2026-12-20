@@ -65,7 +65,7 @@ CSRF_ERROR = OpenApiResponse(
     summary="Текущий пользователь",
     description=(
         "Передай access-токен в заголовке Authorization: Bearer <access>. "
-        "Статус заявки гостя — PENDING или REJECTED, у ученика и администратора — null."
+        "Статус заявки гостя — PENDING или REJECTED, у ученика, учителя и администратора — null."
     ),
     responses={
         200: CurrentUserSerializer,

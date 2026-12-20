@@ -24,6 +24,11 @@ class AdminSchemaTests(SimpleTestCase):
             )
 
         models = schema["components"]["schemas"]
+        self.assertIn("TEACHER", models["RoleEnum"]["enum"])
+        for action in ("make-teacher", "make-student", "return-to-guest"):
+            operation = paths[f"/api/admin/users/{{id}}/{action}/"]["post"]
+            self.assertNotIn("requestBody", operation)
+            self.assertTrue({"204", "404", "409"} <= operation["responses"].keys())
         for model in ("UserRow", "UserDetail"):
             self.assertNotIn("password", models[model]["properties"])
         for model in ("StudentCreate", "SetPassword"):

@@ -29,7 +29,7 @@ from .management_serializers import (
 )
 from .models import Role, User
 from .registration import decide_registration, search_users
-from .services import change_account_activity, reset_user_password
+from .services import change_account_activity, change_user_role, reset_user_password
 
 EDIT_RESPONSES = {200: UserDetailSerializer, 400: INVALID, **DETAIL_ERRORS}
 ROLE_RESPONSES = {204: None, 409: CONFLICT, **DETAIL_ERRORS}
@@ -95,19 +95,44 @@ class UserManagementViewSet(AdminViewSet):
             raise StateConflict("Нет открытой заявки для подтверждения.")
         return Response(status=204)
 
+    @transaction.atomic
+    def _change_role(self, target: Role.Code) -> Response:
+        user = self.other_account()
+        if not change_user_role(user, target=target):
+            raise StateConflict(f"Переход из роли {user.role.code} в {target.value} недоступен.")
+        return Response(status=204)
+
     @extend_schema(
-        summary="Вернуть ученика в гости с заявкой PENDING", request=None, responses=ROLE_RESPONSES
+        summary="Назначить гостя или ученика учителем",
+        description=(
+            "GUEST с заявкой PENDING или REJECTED, а также STUDENT становится TEACHER. "
+            "Статус заявки очищается. Роль учителя не даёт прав администратора."
+        ),
+        request=None,
+        responses=ROLE_RESPONSES,
+    )
+    @action(detail=True, methods=["post"], url_path="make-teacher")
+    def make_teacher(self, request: Request, pk: int) -> Response:
+        return self._change_role(Role.Code.TEACHER)
+
+    @extend_schema(
+        summary="Перевести учителя в ученики",
+        description="Только TEACHER → STUDENT. Для гостя используйте подтверждение заявки.",
+        request=None,
+        responses=ROLE_RESPONSES,
+    )
+    @action(detail=True, methods=["post"], url_path="make-student")
+    def make_student(self, request: Request, pk: int) -> Response:
+        return self._change_role(Role.Code.STUDENT)
+
+    @extend_schema(
+        summary="Вернуть ученика или учителя в гости с заявкой PENDING",
+        request=None,
+        responses=ROLE_RESPONSES,
     )
     @action(detail=True, methods=["post"], url_path="return-to-guest")
-    @transaction.atomic
     def return_to_guest(self, request: Request, pk: int) -> Response:
-        user = self.other_account()
-        if user.role.code != Role.Code.STUDENT:
-            raise StateConflict("Вернуть в гости можно только ученика.")
-        user.role = Role.objects.get(code=Role.Code.GUEST)
-        user.registration_status = User.RegistrationStatus.PENDING
-        user.save(update_fields=["role", "registration_status"])
-        return Response(status=204)
+        return self._change_role(Role.Code.GUEST)
 
     @extend_schema(
         summary="Заблокировать аккаунт и отозвать токены",

@@ -82,6 +82,21 @@ def update_avatar_settings(
     return avatars.get()
 
 
+def change_user_role(user: User, *, target: Role.Code) -> bool:
+    # Приём гостя в ученики остаётся отдельным решением по заявке.
+    sources = {
+        Role.Code.TEACHER: (Role.Code.GUEST, Role.Code.STUDENT),
+        Role.Code.STUDENT: (Role.Code.TEACHER,),
+        Role.Code.GUEST: (Role.Code.STUDENT, Role.Code.TEACHER),
+    }
+    if user.role.code not in sources.get(target, ()):
+        return False
+    user.role = Role.objects.get(code=target)
+    # User.save синхронизирует статус заявки при изменении роли.
+    user.save(update_fields=["role"])
+    return True
+
+
 def change_account_activity(user: User, *, active: bool) -> None:
     if user.is_active == active:
         return

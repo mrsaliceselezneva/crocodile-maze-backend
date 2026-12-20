@@ -44,7 +44,7 @@ class AvatarSettingsSerializer(serializers.Serializer):
 
 
 class CurrentUserSerializer(serializers.ModelSerializer):
-    role = serializers.CharField(source="role.code", read_only=True)
+    role = serializers.ChoiceField(source="role.code", choices=Role.Code.choices, read_only=True)
     registration_status = serializers.ChoiceField(
         choices=User.RegistrationStatus.choices, allow_null=True, read_only=True,
     )
