@@ -5,6 +5,12 @@ from django.db import transaction
 from .models import ItemEffect, ItemTemplate
 
 
+def can_hold_weapons(*weapons: ItemTemplate) -> bool:
+    """Каждый аргумент соответствует одному экземпляру оружия."""
+    hands = [weapon.hands_required for weapon in weapons]
+    return all(hands) and sum(hands) <= 2
+
+
 class EffectData(TypedDict):
     code: str
     value: float

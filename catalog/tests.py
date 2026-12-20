@@ -15,6 +15,7 @@ from users.models import Role, User
 from users.testing import bearer_client
 
 from .models import ItemTemplate
+from .services import can_hold_weapons
 
 
 ITEMS = "/api/admin/items/"
@@ -24,9 +25,9 @@ SWORD = {
     "description": "Увеличивает урон от холода",
     "category": "WEAPON",
     "rarity": "RARE",
-    "action_cost": 2,
+    "action_type": "FULL",
+    "size": "LARGE",
     "damage": 7,
-    "equipment_slot": "main_hand",
     "effects": [{"code": "damage", "value": 2.5}, {"code": "speed", "value": -1}],
     "is_active": True,
 }
@@ -119,7 +120,11 @@ class ItemCatalogTests(TestCase):
         response = self.client.post(ITEMS, body, content_type=JSON)
         self.assertEqual(response.status_code, 201)
         data = response.json()
-        self.assertEqual((data["rarity"], data["action_cost"], data["effects"]), ("COMMON", 1, []))
+        self.assertEqual((data["rarity"], data["action_type"], data["effects"]), ("COMMON", "QUICK", []))
+        self.assertEqual(data["size"], "SMALL")
+        self.assertTrue(data["fits_in_pocket"])
+        self.assertEqual(data["hands_required"], 0)
+        self.assertNotIn("action_cost", data)
         self.assertFalse(data["is_equippable"] or data["equipment_slot"])
         self.assertTrue(data["is_usable"])
         self.assertNotIn("max_stack", data)
@@ -143,10 +148,14 @@ class ItemCatalogTests(TestCase):
             {"damage": 0},
             {"damage": True},
             {"defense": 2},
-            {"action_cost": -1},
-            {"action_cost": 2.5},
-            {"action_cost": "2"},
-            {"action_cost": True},
+            {"action_cost": 1},
+            {"action_type": "SLOW"},
+            {"action_type": 2},
+            {"size": "MEDIUM"},
+            {"size": False},
+            {"hands_required": 1},
+            {"fits_in_pocket": True},
+            {"equipment_slot": "off_hand"},
             {"name": 123},
             {"is_active": "false"},
             {"is_archived": True},
@@ -160,9 +169,11 @@ class ItemCatalogTests(TestCase):
         self.assertFalse(ItemTemplate.objects.exists())
 
     def test_category_determines_slot_and_stats_on_changes(self) -> None:
-        url = self.create(equipment_slot="off_hand")
+        url = self.create(size="SMALL")
         weapon = self.client.get(url).json()
-        self.assertEqual(weapon["equipment_slot"], "off_hand")
+        self.assertEqual(weapon["equipment_slot"], "hands")
+        self.assertEqual(weapon["hands_required"], 1)
+        self.assertTrue(weapon["fits_in_pocket"])
         self.assertTrue(weapon["is_equippable"])
         self.assertFalse(weapon["is_usable"])
         self.assertIsNone(weapon["defense"])
@@ -173,9 +184,9 @@ class ItemCatalogTests(TestCase):
             ("ARMOR", "body", {"defense": 6}),
             ("ACCESSORY", "accessory", {}),
             ("CONSUMABLE", "", {}),
-            ("WEAPON", "main_hand", {"damage": 5}),
+            ("WEAPON", "hands", {"damage": 5}),
         ):
-            body = {"category": category, "action_cost": 0, **stat}
+            body = {"category": category, "action_type": "QUICK", **stat}
             updated = self.client.patch(url, body, content_type=JSON)
             self.assertEqual(updated.status_code, 200, updated.content)
             data = self.client.get(url).json()
@@ -184,7 +195,43 @@ class ItemCatalogTests(TestCase):
             self.assertEqual(data["is_usable"], category == "CONSUMABLE")
             self.assertEqual(data["damage"], stat.get("damage"))
             self.assertEqual(data["defense"], stat.get("defense"))
-            self.assertEqual(data["action_cost"], 0)
+            self.assertEqual(data["action_type"], "QUICK")
+            self.assertEqual(data["size"], "SMALL")
+            self.assertEqual(data["hands_required"], 1 if category == "WEAPON" else 0)
+            self.assertTrue(data["fits_in_pocket"])
+
+    def test_weapon_size_controls_occupancy_without_a_preferred_hand(self) -> None:
+        small = ItemTemplate(category="WEAPON", size="SMALL")
+        other = ItemTemplate(category="WEAPON", size="SMALL")
+        large = ItemTemplate(category="WEAPON", size="LARGE")
+        self.assertTrue(can_hold_weapons(small))
+        self.assertTrue(can_hold_weapons(large))
+        self.assertTrue(can_hold_weapons(small, other))
+        self.assertFalse(can_hold_weapons(small, other, small))
+        self.assertFalse(can_hold_weapons(large, small))
+        self.assertFalse(can_hold_weapons(small, large))
+        self.assertFalse(can_hold_weapons(large, large))
+        self.assertFalse(can_hold_weapons(ItemTemplate(category="ARMOR", size="SMALL")))
+
+    def test_size_and_action_are_independent_for_every_category(self) -> None:
+        for category in ItemTemplate.Category.values:
+            with self.subTest(category=category):
+                url = self.create(
+                    category=category, damage=3 if category == "WEAPON" else None,
+                    defense=2 if category == "ARMOR" else None,
+                )
+                large = self.client.get(url).json()
+                self.assertEqual(large["hands_required"], 2 if category == "WEAPON" else 0)
+                self.assertFalse(large["fits_in_pocket"])
+                resized = self.client.patch(url, {"size": "SMALL"}, content_type=JSON).json()
+                self.assertEqual(resized["action_type"], "FULL")
+                self.assertTrue(resized["fits_in_pocket"])
+                self.assertEqual(resized["hands_required"], 1 if category == "WEAPON" else 0)
+                changed = self.client.patch(url, {"action_type": "QUICK"}, content_type=JSON).json()
+                self.assertEqual(changed["size"], "SMALL")
+                self.assertEqual(changed["action_type"], "QUICK")
+        self.assertEqual(self.page(size="SMALL", action_type="QUICK")["count"], 4)
+        self.assertEqual(self.page(size="LARGE")["count"], 0)
 
     def test_removed_categories_cannot_be_chosen_for_new_items(self) -> None:
         for category in ("KEY", "OTHER"):
@@ -222,7 +269,7 @@ class ItemCatalogTests(TestCase):
             name="Зелье холода",
             description="Замедляет",
             category="CONSUMABLE",
-            equipment_slot="",
+            size="SMALL",
             damage=None,
         )
         for filters, names in (
@@ -257,6 +304,8 @@ class ItemCatalogTests(TestCase):
             "category",
             "rarity",
             "ordering",
+            "size",
+            "action_type",
             "is_archived",
             "is_active",
             "is_usable",

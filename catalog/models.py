@@ -11,6 +11,16 @@ class ItemCategory(models.TextChoices):
     CONSUMABLE = "CONSUMABLE", "Зелье"
 
 
+class ItemSize(models.TextChoices):
+    SMALL = "SMALL", "Маленький"
+    LARGE = "LARGE", "Большой"
+
+
+class ActionType(models.TextChoices):
+    QUICK = "QUICK", "Быстрое"
+    FULL = "FULL", "Полное"
+
+
 class ItemRarity(models.TextChoices):
     COMMON = "COMMON", "Обычный"
     UNCOMMON = "UNCOMMON", "Необычный"
@@ -30,7 +40,10 @@ class ItemTemplate(models.Model):
     rarity = models.CharField(
         "Редкость", max_length=16, choices=Rarity.choices, default=Rarity.COMMON
     )
-    action_cost = models.PositiveIntegerField("Действий на применение", default=1)
+    size = models.CharField("Размер", max_length=5, choices=ItemSize.choices, default=ItemSize.SMALL)
+    action_type = models.CharField(
+        "Тип действия", max_length=5, choices=ActionType.choices, default=ActionType.QUICK
+    )
     damage = models.PositiveIntegerField(
         "Урон", null=True, blank=True, validators=[MinValueValidator(1)]
     )
@@ -60,6 +73,16 @@ class ItemTemplate(models.Model):
                 condition=models.Q(rarity__in=ItemRarity.values), name="catalog_item_rarity"
             ),
             models.CheckConstraint(
+                condition=models.Q(size__in=ItemSize.values), name="catalog_item_size"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(action_type__in=ActionType.values), name="catalog_item_action_type"
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(category=ItemCategory.WEAPON) | models.Q(equipment_slot="hands"),
+                name="catalog_weapon_hands",
+            ),
+            models.CheckConstraint(
                 condition=(
                     models.Q(category="WEAPON", damage__isnull=False, damage__gte=1, defense=None)
                     | models.Q(category="ARMOR", defense__isnull=False, defense__gte=1, damage=None)
@@ -77,6 +100,16 @@ class ItemTemplate(models.Model):
                 name="catalog_item_equipment_slot",
             ),
         ]
+
+    @property
+    def hands_required(self) -> int:
+        if self.category != ItemCategory.WEAPON:
+            return 0
+        return 2 if self.size == ItemSize.LARGE else 1
+
+    @property
+    def fits_in_pocket(self) -> bool:
+        return self.size == ItemSize.SMALL
 
     def __str__(self) -> str:
         return self.name

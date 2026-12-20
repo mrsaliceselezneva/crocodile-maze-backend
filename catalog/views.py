@@ -50,9 +50,9 @@ EFFECTS = "Переданный список effects заменяет все э�
     create=extend_schema(
         summary="Создать шаблон предмета",
         description=(
-            "Слот определяется категорией. Для оружия доступны main_hand и off_hand. "
-            "Урон указывается для оружия, защита для брони. Поле action_cost задаёт "
-            "число действий игрока за одно применение любого предмета. "
+            "Маленькое оружие занимает любую одну руку, большое — обе. "
+            "Только маленькие предметы помещаются в карман. Тип действия QUICK или FULL. "
+            "Для оружия обязателен урон, для брони — защита. "
             "Коды эффектов уникальны внутри шаблона. Изображение добавляется через PUT image/."
         ),
         request=ItemWriteSerializer,
@@ -87,6 +87,8 @@ class ItemViewSet(AdminViewSet):
             "is_usable",
             "is_equippable",
             "equipment_slot",
+            "size",
+            "action_type",
         )
         rows = self.get_queryset().filter(**{key: params[key] for key in keys if key in params})
         if term := params["search"]:

@@ -13,7 +13,7 @@ from core.management_api import (
     ordering_field,
 )
 
-from .models import ItemCategory, ItemTemplate
+from .models import ActionType, ItemCategory, ItemSize, ItemTemplate
 from .services import EffectData, save_item
 
 
@@ -54,10 +54,10 @@ ITEM_FIELDS = (
     "description",
     "category",
     "rarity",
-    "action_cost",
+    "size",
+    "action_type",
     "damage",
     "defense",
-    "equipment_slot",
     "effects",
     "is_active",
 )
@@ -65,12 +65,19 @@ ITEM_FIELDS = (
 
 class ItemSerializer(serializers.ModelSerializer):
     image = serializers.SerializerMethodField()
+    hands_required = serializers.IntegerField(
+        read_only=True, help_text="Для оружия 1 или 2 руки, для остальных предметов 0."
+    )
+    fits_in_pocket = serializers.BooleanField(
+        read_only=True, help_text="Только маленькие предметы помещаются в карман."
+    )
     effects = ItemEffectSerializer(many=True, read_only=True)
 
     class Meta:
         model = ItemTemplate
         fields = (
-            "id", *ITEM_FIELDS, "image", "is_usable", "is_equippable", "is_archived",
+            "id", *ITEM_FIELDS, "image", "equipment_slot", "hands_required", "fits_in_pocket",
+            "is_usable", "is_equippable", "is_archived",
             "created_at", "updated_at",
         )
         read_only_fields = fields
@@ -85,10 +92,6 @@ class ItemSerializer(serializers.ModelSerializer):
 
 
 class ItemWriteSerializer(StrictModelSerializer):
-    action_cost = serializers.IntegerField(
-        min_value=0, max_value=2_147_483_647, required=False,
-        help_text="Сколько действий игрок тратит на применение. По умолчанию 1.",
-    )
     damage = serializers.IntegerField(
         min_value=1, max_value=2_147_483_647, allow_null=True, required=False,
         help_text="Урон. Обязателен только у оружия.",
@@ -96,10 +99,6 @@ class ItemWriteSerializer(StrictModelSerializer):
     defense = serializers.IntegerField(
         min_value=1, max_value=2_147_483_647, allow_null=True, required=False,
         help_text="Защита. Обязательна только у брони.",
-    )
-    equipment_slot = serializers.ChoiceField(
-        choices=("main_hand", "off_hand", "body", "accessory"), allow_blank=True, required=False,
-        help_text="Большое оружие — main_hand, маленькое — off_hand. Остальные слоты назначаются автоматически.",
     )
     effects = ItemEffectSerializer(many=True, required=False)
 
@@ -114,10 +113,10 @@ class ItemWriteSerializer(StrictModelSerializer):
             description=(str,),
             category=(str,),
             rarity=(str,),
-            action_cost=(int,),
+            size=(str,),
+            action_type=(str,),
             damage=(int, type(None)),
             defense=(int, type(None)),
-            equipment_slot=(str,),
             effects=(list,),
             is_active=(bool,),
         )
@@ -136,17 +135,13 @@ class ItemWriteSerializer(StrictModelSerializer):
                 return attrs
             raise serializers.ValidationError({"category": ["Выберите категорию."]})
 
-        slot = attrs.get("equipment_slot")
-        if category == ItemCategory.WEAPON:
-            if slot is None:
-                slot = self.instance.equipment_slot if previous == category else "main_hand"
-            if slot not in ("main_hand", "off_hand"):
-                raise serializers.ValidationError({"equipment_slot": ["Выберите размер оружия."]})
-        else:
-            automatic = {ItemCategory.ARMOR: "body", ItemCategory.ACCESSORY: "accessory"}.get(category, "")
-            if slot is not None and slot != automatic:
-                raise serializers.ValidationError({"equipment_slot": ["Слот определяется категорией."]})
-            slot = automatic
+        slot = {
+            ItemCategory.WEAPON: "hands",
+            ItemCategory.ARMOR: "body",
+            ItemCategory.ACCESSORY: "accessory",
+        }.get(category, "")
+        if self.instance is None and category in (ItemCategory.WEAPON, ItemCategory.ARMOR):
+            attrs.setdefault("size", ItemSize.LARGE)
 
         for field, owner, label in (
             ("damage", ItemCategory.WEAPON, "урон"),
@@ -179,10 +174,12 @@ class ItemListQuerySerializer(ListQuerySerializer):
     rarity = serializers.ChoiceField(choices=ItemTemplate.Rarity.choices, required=False)
     is_usable = serializers.BooleanField(required=False)
     is_equippable = serializers.BooleanField(required=False)
-    equipment_slot = serializers.SlugField(required=False, max_length=64)
+    equipment_slot = serializers.ChoiceField(choices=("hands", "body", "accessory"), required=False)
+    size = serializers.ChoiceField(choices=ItemSize.choices, required=False)
+    action_type = serializers.ChoiceField(choices=ActionType.choices, required=False)
     is_archived = serializers.BooleanField(default=False, help_text="true — только архив.")
     ordering = ordering_field(
-        "id", "name", "category", "rarity", "action_cost", "is_active", "created_at", "updated_at"
+        "id", "name", "category", "rarity", "size", "action_type", "is_active", "created_at", "updated_at"
     )
 
 
