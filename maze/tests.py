@@ -42,10 +42,10 @@ class MazeApiTests(TestCase):
         self.assertEqual(response.status_code, 201, response.content[:500])
         return response.json()
 
-    def test_only_admin_with_bearer_token_has_access(self) -> None:
+    def test_anonymous_guests_and_students_cannot_access_maze_management(self) -> None:
         pk = self.create(DRAFT)["id"]
         clients = [(Client(), 401)]
-        for code in ("GUEST", "STUDENT", "TEACHER"):
+        for code in ("GUEST", "STUDENT"):
             user = User.objects.create_user(username=code, role=Role.objects.get(code=code))
             clients.append((bearer_client(user), 403))
         for url, methods in (
@@ -509,6 +509,8 @@ class MazeApiTests(TestCase):
         self.assertEqual(models["MazeGenerate"]["properties"]["chests"]["maximum"], 0)
         for model in ("MazeRow", "MazeDetail"):
             self.assertIn("mimics", models[model]["required"])
+            self.assertIn("can_edit", models[model]["required"])
+            self.assertTrue(models[model]["properties"]["can_edit"]["readOnly"])
         self.assertNotIn("objects", models["MazeRow"]["properties"])
         self.assertEqual(set(models["MazeLayout"]["required"]), {"width", "height", "walls", "objects"})
 

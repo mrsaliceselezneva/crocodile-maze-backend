@@ -1,10 +1,13 @@
 from django.urls import path
 
 from .game_views import GameActionView, GameImageView, GameListView, GameMoveView, GameStateView
+from .invitations_views import InvitationAnswerView, InvitationListView
 from .reward_views import RewardView
 from .stats_views import StudentStatsView
 
 urlpatterns = [
+    path("invitations/", InvitationListView.as_view(), name="game-invitations"),
+    path("invitations/<int:pk>/", InvitationAnswerView.as_view(), name="game-invitation-answer"),
     path("rewards/", RewardView.as_view(), name="game-rewards"),
     path("stats/", StudentStatsView.as_view(), name="game-stats"),
     path("", GameListView.as_view(), name="game-list"),

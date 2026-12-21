@@ -45,12 +45,16 @@ class MonsterCatalogTests(TestCase):
             self.assertEqual(row["attacks"][0]["allowed_stats"], ["intellect"])
         self.assertEqual(monster.attacks.get().allowed_stats, [])
 
-    def test_only_admin_with_bearer_token_can_access_actions(self) -> None:
+    def test_only_admin_can_modify_monsters_and_teachers_can_read(self) -> None:
         url = self.create()
         clients = [(Client(), 401)]
-        for role in ("GUEST", "STUDENT", "TEACHER"):
+        for role in ("GUEST", "STUDENT"):
             user = User.objects.create_user(username=role, role=Role.objects.get(code=role))
             clients.append((bearer_client(user), 403))
+        teacher = bearer_client(
+            User.objects.create_user(username="teacher", role=Role.objects.get(code="TEACHER"))
+        )
+        self.assertEqual(teacher.get(url).json(), self.client.get(url).json())
         for path, methods in (
             (MONSTERS, ("GET", "POST")),
             (url, ("GET", "PUT", "PATCH", "DELETE")),
@@ -60,6 +64,8 @@ class MonsterCatalogTests(TestCase):
             (url + "image/", ("GET", "PUT", "DELETE")),
         ):
             for method in methods:
+                if method != "GET":
+                    self.assertEqual(teacher.generic(method, path).status_code, 403)
                 for client, expected in clients:
                     with self.subTest(path=path, method=method, expected=expected):
                         self.assertEqual(client.generic(method, path).status_code, expected)

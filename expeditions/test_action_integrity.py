@@ -101,6 +101,7 @@ class ActionIntegrityTests(TestCase):
 class ConcurrentActionTests(RoleTransactionTestCase):
     def test_two_simultaneous_attacks_then_purchases_and_potion_uses(self):
         self.enterContext(patch("expeditions.dice.randint", return_value=15))
+        self.enterContext(patch("inventory.trade.choice", return_value=0))
         group = StudyGroup.objects.create(name="Параллель")
         game = arena(group)
         player = student("player", group, steps=2)

@@ -1,6 +1,7 @@
 import random
 
 from django.db import DEFAULT_DB_ALIAS, transaction
+from django.db.models import Q
 
 from .models import PersonalAvatarBinding, Role, User, UserAvatar
 
@@ -82,6 +83,15 @@ def update_avatar_settings(
     return avatars.get()
 
 
+def _revoke_group_access(user: User) -> None:
+    # При возврате роли старые группы и приглашения не должны открываться снова.
+    from expeditions.models import GroupInvitation, StudyGroup
+
+    StudyGroup.objects.filter(teacher=user).update(teacher=None)
+    GroupInvitation.objects.filter(Q(teacher=user) | Q(student=user)).delete()
+
+
+@transaction.atomic
 def change_user_role(user: User, *, target: Role.Code) -> bool:
     # Приём гостя в ученики остаётся отдельным решением по заявке.
     sources = {
@@ -94,9 +104,11 @@ def change_user_role(user: User, *, target: Role.Code) -> bool:
     user.role = Role.objects.get(code=target)
     # User.save синхронизирует статус заявки при изменении роли.
     user.save(update_fields=["role"])
+    _revoke_group_access(user)
     return True
 
 
+@transaction.atomic
 def change_account_activity(user: User, *, active: bool) -> None:
     if user.is_active == active:
         return
@@ -104,6 +116,8 @@ def change_account_activity(user: User, *, active: bool) -> None:
     if not active:
         user.session_version += 1
     user.save(update_fields=["is_active", "session_version"])
+    if not active:
+        _revoke_group_access(user)
 
 
 def reset_user_password(user: User, password: str) -> None:

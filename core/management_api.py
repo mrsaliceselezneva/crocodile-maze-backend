@@ -9,10 +9,12 @@ from drf_spectacular.utils import OpenApiResponse, extend_schema_serializer
 from rest_framework import serializers, viewsets
 from rest_framework.exceptions import APIException
 from rest_framework.parsers import JSONParser
+from rest_framework.permissions import BasePermission
 from rest_framework.request import Request
 from rest_framework.response import Response
 
 from users.authentication import SessionJWTAuthentication
+from users.models import Role
 from users.permissions import IsMazeAdmin
 from users.serializers import DetailErrorSerializer, PositivePageField
 
@@ -20,7 +22,7 @@ ACCESS_ERRORS = {
     401: OpenApiResponse(DetailErrorSerializer, description="Требуется действующий Bearer-токен."),
     403: OpenApiResponse(
         DetailErrorSerializer,
-        description="Требуется роль ADMIN или действие запрещено для своего аккаунта.",
+        description="Недостаточно прав для этого действия.",
     ),
 }
 DETAIL_ERRORS = {
@@ -37,6 +39,14 @@ CONFLICT = OpenApiResponse(
 
 class StateConflict(APIException):
     status_code = 409
+
+
+class IsMazeEditor(BasePermission):
+    message = "Доступ разрешён только учителю или администратору."
+
+    def has_permission(self, request: Request, view: Any) -> bool:
+        user = request.user
+        return user.is_authenticated and user.role.code in (Role.Code.ADMIN, Role.Code.TEACHER)
 
 
 class StrictSerializer(serializers.Serializer):
@@ -121,7 +131,7 @@ class AdminViewSet(viewsets.GenericViewSet):
 
     def create(self, request: Request) -> Response:
         serializer = (self.create_serializer_class or self.write_serializer_class)(
-            data=request.data
+            data=request.data, context=self.get_serializer_context(),
         )
         serializer.is_valid(raise_exception=True)
         return Response(self.get_serializer(serializer.save()).data, status=201)

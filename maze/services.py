@@ -110,9 +110,10 @@ def check_revision(maze: Maze, revision: int) -> None:
         raise StateConflict("Лабиринт уже изменён. Откройте свежую версию.")
 
 
-def copy_maze(source: Maze) -> Maze:
+def copy_maze(source: Maze, *, owner_id: int) -> Maze:
     """Создать черновик по сохранённой схеме под блокировкой исходной карты."""
     draft = Maze.objects.create(
+        owner_id=owner_id,
         status=MazeStatus.DRAFT,
         width=source.width,
         height=source.height,

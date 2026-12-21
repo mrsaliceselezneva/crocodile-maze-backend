@@ -12,6 +12,9 @@ from django.utils import timezone
 from drf_spectacular.generators import SchemaGenerator
 
 from catalog.models import ItemTemplate, MonsterTemplate
+from inventory.models import PendingLoot
+from inventory.services import get_inventory, in_combat
+from inventory.trade import active_loot
 from maze.models import Maze, MazeStatus
 from users.models import Role, User
 from users.testing import RoleTransactionTestCase, bearer_client
@@ -50,14 +53,14 @@ class GroupApiTests(TestCase):
         self.assertEqual(response.status_code, status, response.content[:500])
         return response.json()
 
-    def test_endpoints_require_admin_jwt(self) -> None:
-        clients = [(Client(), 401), (bearer_client(self.student), 403)]
-        for code in ("GUEST", "TEACHER"):
-            user = User.objects.create_user(username=code, role=Role.objects.get(code=code))
-            clients.append((bearer_client(user), 403))
+    def test_endpoints_require_teacher_or_admin_jwt(self) -> None:
+        guest = User.objects.create_user(username="guest", role=Role.objects.get(code="GUEST"))
+        clients = [(Client(), 401), (bearer_client(self.student), 403), (bearer_client(guest), 403)]
         for url, verbs in (
             (GROUPS, ("GET", "POST")),
-            (self.url, ("GET", "PATCH")),
+            (self.url, ("GET", "PATCH", "DELETE")),
+            (self.url + "invitations/", ("POST",)),
+            (self.url + "invitations/1/", ("DELETE",)),
             (self.url + "students/", ("POST",)),
             (self.url + "students/1/", ("DELETE",)),
             (self.url + "mazes/", ("POST",)),
@@ -76,7 +79,7 @@ class GroupApiTests(TestCase):
         created = self.post(GROUPS, {"name": "  Первая группа  "}, 201)
         self.assertEqual(created, {
             "id": created["id"], "name": "Первая группа", "students": [], "assignments": [],
-            "student_count": 0, "maze_count": 0,
+            "student_count": 0, "maze_count": 0, "teacher": None, "invitations": [],
         })
         url = f"{GROUPS}{created['id']}/"
         for name in ("", "  ", 17, "а" * 151, "пеРвая ГРУППА"):
@@ -89,10 +92,67 @@ class GroupApiTests(TestCase):
         self.assertEqual(self.client.get(GROUPS, {"search": "четВ"}).json()["count"], 1)
         page = self.client.get(GROUPS, {"page": 2, "page_size": 1}).json()
         self.assertEqual(page, {"count": 2, "results": [{
-            "id": self.group.pk, "name": "Вторник", "student_count": 0, "maze_count": 0,
+            "id": self.group.pk, "name": "Вторник", "student_count": 0, "maze_count": 0, "teacher": None,
         }]})
         self.assertEqual(self.client.get(GROUPS, {"page": 0}).status_code, 400)
-        self.assertEqual(self.client.delete(url).status_code, 405)
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertEqual(self.client.delete(url).status_code, 404)
+
+    def test_delete_group_preserves_history_resources_and_other_assignments(self) -> None:
+        personal, shared, external = maze(), maze(), maze(MazeStatus.IN_USE)
+        other = StudyGroup.objects.create(name="Вторая группа")
+        self.post(self.url + "students/", {"student_ids": [self.student.pk]})
+        grant = {"student_id": self.student.pk, "amount": 7, "request_id": str(uuid4())}
+        self.post(self.url + "steps/", grant)
+        self.post(self.url + "mazes/", {"maze_ids": [personal.pk, shared.pk, external.pk]})
+        other_url = f"{GROUPS}{other.pk}/"
+        self.post(other_url + "mazes/", {"maze_ids": [shared.pk]})
+        assignment = self.group.assignments.get(maze=personal)
+        run = Progress.objects.create(
+            assignment=assignment, student=self.student, position=2, moves=3, battle={"monster": 1},
+        )
+        inventory, items = get_inventory(self.student.pk)
+        inventory.coins = 12
+        inventory.save()
+        self.assertTrue(in_combat(self.student.pk))
+        self.assertEqual(self.client.delete(self.url).status_code, 204)
+        self.assertFalse(StudyGroup.objects.filter(pk=self.group.pk).exists())
+        self.assertFalse(Membership.objects.exists())
+        self.assertFalse(in_combat(self.student.pk))
+        self.assertEqual(game_list(self.student.pk)["results"], [])
+        self.assertEqual(bearer_client(self.student).get(f"/api/game/{assignment.pk}/").status_code, 404)
+        self.assertEqual(Assignment.objects.filter(group=None, ended_at__isnull=False).count(), 3)
+        run.refresh_from_db()
+        self.assertEqual((run.position, run.moves, run.assignment.group_id), (2, 3, None))
+        for board in (personal, shared, external):
+            board.refresh_from_db()
+        self.assertEqual((personal.status, personal.revision), (MazeStatus.READY, 3))
+        self.assertEqual((shared.status, external.status), (MazeStatus.IN_USE, MazeStatus.IN_USE))
+        self.assertEqual(other.assignments.get().maze, shared)
+        inventory.refresh_from_db()
+        self.assertEqual((inventory.coins, list(inventory.items.all())), (12, items))
+        self.assertIsNone(StepGrant.objects.get().group_id)
+        self.post(other_url + "students/", {"student_ids": [self.student.pk]})
+        self.post(other_url + "steps/", grant, 409)
+        self.assertEqual(StepBalance.objects.get(student=self.student).steps, 7)
+        self.assertEqual(self.client.delete(other_url).status_code, 204)
+        shared.refresh_from_db()
+        self.assertEqual(shared.status, MazeStatus.READY)
+
+    def test_delete_group_releases_pending_loot_without_discarding_existing_inventory(self) -> None:
+        member = Membership.objects.create(group=self.group, student=self.student)
+        self.post(self.url + "mazes/", {"maze_ids": [maze().pk]})
+        run = Progress.objects.create(assignment=self.group.assignments.get(), student=self.student, position=1)
+        inventory, items = get_inventory(self.student.pk)
+        PendingLoot.objects.create(
+            inventory=inventory, progress=run, membership=member, snapshot=items[0].snapshot,
+        )
+        self.assertTrue(active_loot(self.student.pk, timezone.now()).exists())
+        self.assertEqual(self.client.delete(self.url).status_code, 204)
+        self.assertFalse(active_loot(self.student.pk, timezone.now()).exists())
+        self.assertFalse(PendingLoot.objects.exists())
+        self.assertEqual(list(inventory.items.all()), items)
+        self.assertEqual(bearer_client(self.student).get("/api/inventory/").status_code, 200)
 
     def test_add_and_remove_students_with_atomic_validation(self) -> None:
         invalid = User.objects.create_user(username="disabled", role=self.student.role, is_active=False)
@@ -464,10 +524,11 @@ class GroupApiTests(TestCase):
         assert schema is not None
         paths = schema["paths"]
         self.assertEqual(set(paths[GROUPS]), {"post", "get"})
-        self.assertEqual(set(paths[GROUPS + "{id}/"]), {"patch", "get"})
+        self.assertEqual(set(paths[GROUPS + "{id}/"]), {"patch", "get", "delete"})
         for suffix, method in (
             ("mazes/", "post"), ("mazes/{maze_id}/", "delete"),
             ("mazes/{maze_id}/positions/", "get"),
+            ("invitations/", "post"), ("invitations/{invitation_id}/", "delete"),
             ("students/", "post"), ("students/{student_id}/", "delete"), ("steps/", "post"),
         ):
             operation = paths[GROUPS + "{id}/" + suffix][method]

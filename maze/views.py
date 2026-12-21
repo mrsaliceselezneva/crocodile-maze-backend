@@ -1,7 +1,7 @@
 from typing import Any
 
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import Exists, OuterRef, Q, QuerySet
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -9,8 +9,10 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from core.management_api import (
-    ACCESS_ERRORS, CONFLICT, DETAIL_ERRORS, INVALID, AdminViewSet, StateConflict, order_rows,
+    ACCESS_ERRORS, CONFLICT, DETAIL_ERRORS, INVALID, AdminViewSet, IsMazeEditor, StateConflict, order_rows,
 )
+from expeditions.models import Assignment
+from users.models import Role
 
 from .generator import generate
 from .models import Maze, MazeStatus
@@ -26,6 +28,10 @@ from .services import check_layout, check_revision, copy_maze, with_monsters
 @extend_schema_view(
     list=extend_schema(
         summary="Карты без сеток, с фильтром по статусам",
+        description=(
+            "Администратор видит все карты. Учитель видит свои карты и карты, назначенные его группам. "
+            "Изменять, копировать и удалять учитель может только собственные карты."
+        ),
         parameters=[MazeListQuerySerializer],
         responses={200: MazePageSerializer, 400: INVALID, **ACCESS_ERRORS},
     ),
@@ -56,6 +62,7 @@ from .services import check_layout, check_revision, copy_maze, with_monsters
     ),
 )
 class MazeViewSet(AdminViewSet):
+    permission_classes = [IsMazeEditor]
     queryset = Maze.objects.all()
     serializer_class = MazeDetailSerializer
     list_serializer_class = MazeRowSerializer
@@ -65,12 +72,25 @@ class MazeViewSet(AdminViewSet):
     http_method_names = ["get", "post", "put", "delete", "head", "options"]
 
     def get_queryset(self) -> QuerySet[Maze]:
-        if self.request.method in {"GET", "HEAD"}:
-            return with_monsters()
-        return super().get_queryset()
+        if getattr(self, "swagger_fake_view", False):
+            return Maze.objects.none()
+        reading = self.request.method in {"GET", "HEAD"}
+        rows = with_monsters() if reading else super().get_queryset()
+        user = self.request.user
+        if user.role.code == Role.Code.ADMIN:
+            return rows
+        if not reading:
+            # Включая копирование. Назначение чужой карты даёт право только на чтение.
+            return rows.filter(owner_id=user.pk)
+        assigned = Assignment.objects.filter(
+            maze_id=OuterRef("pk"), group__teacher_id=user.pk, ended_at__isnull=True,
+        )
+        return rows.filter(Q(owner_id=user.pk) | Exists(assigned))
 
     def list_rows(self, params: dict[str, Any]) -> QuerySet[Maze]:
         rows = self.get_queryset().defer("walls", "placements")
+        if params["mine"]:
+            rows = rows.filter(owner_id=self.request.user.pk)
         if statuses := params.get("status"):
             rows = rows.filter(status__in=statuses)
         if term := params["search"]:
@@ -107,7 +127,8 @@ class MazeViewSet(AdminViewSet):
         # Копирование блокирует исходную строку для сверки версии, но не изменяет её.
         source = self.get_object()
         check_revision(source, form.validated_data["revision"])
-        return Response(MazeRowSerializer(copy_maze(source)).data, status=201)
+        draft = copy_maze(source, owner_id=request.user.pk)
+        return Response(MazeRowSerializer(draft, context=self.get_serializer_context()).data, status=201)
 
     @extend_schema(
         summary="Удалить неиспользуемый лабиринт",

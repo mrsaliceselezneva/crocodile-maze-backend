@@ -16,9 +16,11 @@ from core.management_api import (
     DETAIL_ERRORS,
     INVALID,
     AdminViewSet,
+    IsMazeEditor,
     StateConflict,
     order_rows,
 )
+from users.models import Role
 
 from .images import ImageNegotiation, ImageUploadSerializer, read_image, replace_image
 from .models import ItemCategory, ItemTemplate, MonsterIntelligence, MonsterTemplate
@@ -211,12 +213,16 @@ ACTIONS = (
 @extend_schema_view(
     list=extend_schema(
         summary="Шаблоны монстров",
-        description="Поиск по названию и описанию. По умолчанию архив скрыт.",
+        description=(
+            "Поиск по названию и описанию. По умолчанию архив скрыт. "
+            "Учителю для редактора доступны только активные монстры вне архива, без права записи."
+        ),
         parameters=[MonsterListQuerySerializer],
         responses={200: MonsterPageSerializer, 400: INVALID, **ACCESS_ERRORS},
     ),
     retrieve=extend_schema(
-        summary="Карточка монстра, включая архивного",
+        summary="Карточка монстра",
+        description="Учитель видит только активные шаблоны, администратор также видит неактивные и архивные.",
         responses={200: MonsterSerializer, **DETAIL_ERRORS},
     ),
     create=extend_schema(
@@ -250,6 +256,19 @@ class MonsterViewSet(TemplateViewSet):
     write_serializer_class = MonsterWriteSerializer
     query_serializer_class = MonsterListQuerySerializer
     filters = ("kind", "intelligence", "is_active", "is_archived")
+
+    def get_permissions(self):
+        if self.action in {"list", "retrieve", "image"} and self.request.method in {"GET", "HEAD"}:
+            return [IsMazeEditor()]
+        return super().get_permissions()
+
+    def get_queryset(self) -> QuerySet[MonsterTemplate]:
+        if getattr(self, "swagger_fake_view", False):
+            return MonsterTemplate.objects.none()
+        rows = super().get_queryset()
+        if self.request.user.role.code == Role.Code.TEACHER:
+            return rows.filter(is_active=True, is_archived=False)
+        return rows
 
     def list_rows(self, params: dict[str, Any]) -> QuerySet[MonsterTemplate]:
         rows = super().list_rows(params)

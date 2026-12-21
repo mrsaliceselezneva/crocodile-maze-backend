@@ -7,6 +7,9 @@ from maze.models import Maze
 
 class StudyGroup(models.Model):
     name = models.CharField("Название", max_length=150)
+    teacher = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="teaching_groups",
+    )
     created_at = models.DateTimeField("Создана", auto_now_add=True)
 
     class Meta:
@@ -14,6 +17,22 @@ class StudyGroup(models.Model):
             models.UniqueConstraint(Lower("name"), name="study_group_unique_name"),
             models.CheckConstraint(
                 condition=models.Q(name__regex=r"\S"), name="study_group_nonempty_name"
+            ),
+        ]
+
+
+class GroupInvitation(models.Model):
+    """Храним только ожидающие приглашения от конкретного учителя."""
+
+    group = models.ForeignKey(StudyGroup, on_delete=models.CASCADE, related_name="invitations")
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="group_invitations")
+    teacher = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="sent_invitations")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["group", "student"], name="group_invitation_unique_student"),
+            models.CheckConstraint(
+                condition=~models.Q(teacher=models.F("student")), name="group_invitation_distinct_users",
             ),
         ]
 
@@ -32,7 +51,8 @@ class Membership(models.Model):
 
 
 class Assignment(models.Model):
-    group = models.ForeignKey(StudyGroup, on_delete=models.PROTECT, related_name="assignments")
+    # После удаления группы сохраняем пройденные карты с прогрессом и победителями.
+    group = models.ForeignKey(StudyGroup, on_delete=models.SET_NULL, null=True, related_name="assignments")
     # После снятия карта может быть удалена. История прохождения остаётся у группы.
     maze = models.ForeignKey(Maze, on_delete=models.SET_NULL, null=True, related_name="assignments")
     maze_code = models.CharField("Код при назначении", max_length=32)
@@ -59,6 +79,10 @@ class Assignment(models.Model):
             models.CheckConstraint(
                 condition=models.Q(ended_at__isnull=False) | models.Q(maze__isnull=False),
                 name="assignment_active_has_maze",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(ended_at__isnull=False) | models.Q(group__isnull=False),
+                name="assignment_active_has_group",
             ),
             models.CheckConstraint(
                 condition=models.Q(winner=None, won_at=None)
@@ -116,7 +140,7 @@ class StudentStats(models.Model):
 
 class StepGrant(models.Model):
     request_id = models.UUIDField("Идентификатор начисления", primary_key=True)
-    group = models.ForeignKey(StudyGroup, on_delete=models.PROTECT)
+    group = models.ForeignKey(StudyGroup, on_delete=models.SET_NULL, null=True)
     student = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="step_grants"
     )

@@ -9,10 +9,11 @@ from rest_framework import serializers
 from core.management_api import AdminPageSerializer, StrictSerializer
 from maze.models import ObjectType
 from maze.serializers import JsonInteger
+from users.models import User, codeforces_handle
 from users.serializers import AvatarSerializer, PositivePageField
 
 from .game_rules import midnight
-from .group_services import MAX_STEPS, describe_group, save_group
+from .group_services import MAX_STEPS, describe_group
 from .models import Assignment, StudyGroup
 
 
@@ -22,9 +23,17 @@ class GroupListQuerySerializer(StrictSerializer):
     search = serializers.CharField(default="", allow_blank=True, max_length=150)
 
 
+class GroupPersonSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    username = serializers.CharField()
+    first_name = serializers.CharField()
+    last_name = serializers.CharField()
+
+
 class GroupRowSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     name = serializers.CharField()
+    teacher = GroupPersonSerializer(allow_null=True)
     student_count = serializers.IntegerField()
     maze_count = serializers.IntegerField()
 
@@ -33,11 +42,7 @@ class GroupPageSerializer(AdminPageSerializer):
     results = GroupRowSerializer(many=True)
 
 
-class StudentIdentitySerializer(serializers.Serializer):
-    id = serializers.IntegerField()
-    username = serializers.CharField()
-    first_name = serializers.CharField()
-    last_name = serializers.CharField()
+class StudentIdentitySerializer(GroupPersonSerializer):
     avatar = AvatarSerializer(allow_null=True)
 
 
@@ -117,8 +122,14 @@ class GroupAssignmentSerializer(serializers.Serializer):
         return obj.won_at is not None and obj.won_at < self.day_start
 
 
+class GroupInvitationSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    student = GroupPersonSerializer()
+
+
 class GroupDetailSerializer(GroupRowSerializer):
     students = GroupStudentSerializer(many=True)
+    invitations = GroupInvitationSerializer(many=True)
     assignments = GroupAssignmentSerializer(many=True)
 
     def to_representation(self, instance: StudyGroup) -> dict[str, Any]:
@@ -127,17 +138,25 @@ class GroupDetailSerializer(GroupRowSerializer):
 
 class GroupWriteSerializer(StrictSerializer):
     name = serializers.CharField(max_length=150)
+    teacher_id = JsonInteger(
+        min_value=1, max_value=2**63 - 1, allow_null=True, required=False,
+        help_text="Только для администратора. Передайте null, чтобы снять учителя с группы.",
+    )
 
     def to_internal_value(self, data: Any) -> dict[str, Any]:
         if isinstance(data, dict) and "name" in data and not isinstance(data["name"], str):
             raise serializers.ValidationError({"name": ["Введите название группы."]})
         return super().to_internal_value(data)
 
-    def create(self, validated_data: dict[str, Any]) -> StudyGroup:
-        return save_group(None, **validated_data)
 
-    def update(self, instance: StudyGroup, validated_data: dict[str, Any]) -> StudyGroup:
-        return save_group(instance, **validated_data)
+class InviteStudentSerializer(StrictSerializer):
+    username = serializers.CharField(max_length=151)
+
+    def validate_username(self, value: str) -> str:
+        username = User.normalize_username(codeforces_handle(value))
+        if not isinstance(self.initial_data["username"], str) or not 1 <= len(username) <= 150:
+            raise serializers.ValidationError("Введите хендл ученика.")
+        return username
 
 
 class UniqueIds(serializers.ListField):

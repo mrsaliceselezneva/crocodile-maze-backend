@@ -3,6 +3,7 @@ from typing import Any
 from rest_framework import serializers
 
 from core.management_api import AdminPageSerializer, StrictSerializer
+from users.models import Role
 from users.serializers import PositivePageField
 
 from .limits import MAX_CELLS, MAX_SIDE, MIN_SIDE
@@ -82,7 +83,7 @@ class MazeCreateSerializer(MazeLayoutSerializer):
         return attrs
 
     def create(self, validated_data: dict[str, Any]) -> Maze:
-        return save_maze(None, **validated_data)
+        return save_maze(None, owner=self.context["request"].user, **validated_data)
 
 
 class MazeRevisionSerializer(StrictSerializer):
@@ -145,11 +146,18 @@ class MazeMonsterSerializer(MonsterCountSerializer):
 
 class MazeRowSerializer(serializers.ModelSerializer):
     code = serializers.CharField(read_only=True)
+    can_edit = serializers.SerializerMethodField(
+        help_text="Владелец или администратор. Для IN_USE доступно только копирование и чтение.",
+    )
     monsters = MazeMonsterSerializer(many=True, source="regular_monsters", read_only=True)
     mimics = MazeMonsterSerializer(many=True, read_only=True)
     chests = serializers.IntegerField(
         read_only=True, help_text="Все сундуки, включая старые без выбранного мимика."
     )
+
+    def get_can_edit(self, instance: Maze) -> bool:
+        user = self.context["request"].user
+        return user.role.code == Role.Code.ADMIN or instance.owner_id == user.pk
 
     def to_representation(self, instance: Maze) -> dict[str, Any]:
         row = super().to_representation(instance)
@@ -159,7 +167,7 @@ class MazeRowSerializer(serializers.ModelSerializer):
     class Meta:
         model = Maze
         fields = (
-            "id", "code", "revision", "status", "width", "height", "path_length",
+            "id", "code", "can_edit", "revision", "status", "width", "height", "path_length",
             "camps", "chests", "merchants", "monsters", "mimics",
         )
         read_only_fields = fields
@@ -191,6 +199,7 @@ class MazePageSerializer(AdminPageSerializer):
 class MazeListQuerySerializer(StrictSerializer):
     page = PositivePageField(min_value=1, default=1)
     page_size = PositivePageField(min_value=1, max_value=100, default=10)
+    mine = serializers.BooleanField(default=False, help_text="Показать только карты, созданные вами.")
     search = serializers.CharField(default="", allow_blank=True, max_length=64, help_text="Код карты.")
     ordering = serializers.ChoiceField(
         choices=[

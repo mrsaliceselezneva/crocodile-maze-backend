@@ -14,6 +14,7 @@ from maze.models import Maze, MazeStatus, ObjectType
 from users.models import Role, User
 
 from .game_rules import midnight
+from .invitations import pending_invitations
 from .models import Assignment, Membership, Progress, StepBalance, StepGrant, StudyGroup
 from .patrol import location, prepare_day
 
@@ -94,7 +95,7 @@ def describe_positions(assignment: Assignment, *, student_id: int | None = None)
 
 
 def describe_group(group: StudyGroup) -> dict[str, Any]:
-    """Администратору видны текущий состав, очередь лабиринтов и прогресс участников."""
+    """Состав, ожидающие приглашения, очередь лабиринтов и прогресс участников."""
     students = list(
         User.objects.filter(memberships__group=group)
         .select_related("avatar")
@@ -112,19 +113,25 @@ def describe_group(group: StudyGroup) -> dict[str, Any]:
         .order_by("id")
     )
     return {
-        "id": group.pk, "name": group.name,
+        "id": group.pk, "name": group.name, "teacher": group.teacher,
+        "invitations": pending_invitations().filter(group=group).select_related("student").only(
+            "student__username", "student__first_name", "student__last_name",
+        ),
         "student_count": len(students), "maze_count": len(assignments),
         "students": students, "assignments": assignments,
     }
 
 
-def save_group(group: StudyGroup | None, name: str) -> StudyGroup:
+def save_group(group: StudyGroup | None, **changes: Any) -> StudyGroup:
     try:
         with transaction.atomic():
             if group is None:
-                return StudyGroup.objects.create(name=name)
-            group.name = name
-            group.save(update_fields=["name"])
+                return StudyGroup.objects.create(**changes)
+            if "teacher" in changes and group.teacher != changes["teacher"]:
+                group.invitations.all().delete()
+            for name, value in changes.items():
+                setattr(group, name, value)
+            group.save(update_fields=changes.keys())
             return group
     except IntegrityError as exc:
         if getattr(getattr(exc.__cause__, "diag", None), "constraint_name", None) == "study_group_unique_name":
@@ -144,6 +151,7 @@ def add_students(group: StudyGroup, student_ids: list[int]) -> None:
     Membership.objects.bulk_create(
         [Membership(group=group, student_id=pk) for pk in ids.difference(existing)]
     )
+    group.invitations.filter(student_id__in=ids).delete()
 
 
 def remove_student(group: StudyGroup, student_id: int) -> None:
@@ -155,9 +163,13 @@ def remove_student(group: StudyGroup, student_id: int) -> None:
     membership.delete()
 
 
-def assign_mazes(group: StudyGroup, maze_ids: list[int]) -> None:
+def assign_mazes(group: StudyGroup, maze_ids: list[int], *, teacher_id: int | None = None) -> None:
     # Блокируем карты в едином порядке независимо от порядка их выбора в разных группах.
     rows = Maze.objects.select_for_update().filter(pk__in=maze_ids).only("status").order_by("pk")
+    if teacher_id is not None:
+        # Можно повторить активное назначение, даже если его сделал администратор.
+        current = group.assignments.filter(ended_at=None, maze_id=OuterRef("pk"))
+        rows = rows.filter(Q(owner_id=teacher_id) | Exists(current))
     maps = {maze.pk: maze for maze in rows}
     if set(maps) != set(maze_ids) or any(m.status == MazeStatus.DRAFT for m in maps.values()):
         raise ValidationError({"maze_ids": ["Выберите готовые или уже используемые лабиринты."]})
@@ -176,18 +188,24 @@ def assign_mazes(group: StudyGroup, maze_ids: list[int]) -> None:
     ])
 
 
-def unassign_maze(group: StudyGroup, maze_id: int) -> None:
-    maze = get_object_or_404(Maze.objects.select_for_update().only("status"), pk=maze_id)
-    assignment = get_object_or_404(
-        group.assignments.select_for_update(), maze=maze, ended_at=None
+def unassign_maze(group: StudyGroup, maze_id: int | None = None) -> None:
+    """Закрыть одно назначение или все перед удалением уже заблокированной группы."""
+    active = group.assignments.filter(ended_at=None)
+    if maze_id is not None:
+        active = active.filter(maze_id=maze_id)
+    managed = dict(active.values_list("maze_id", "manages_status"))
+    if maze_id is not None and not managed:
+        raise NotFound("Лабиринт не назначен этой группе.")
+    if not managed:
+        return
+    # Тот же порядок блокировок карт, что при назначении сразу нескольким группам.
+    locked = Maze.objects.select_for_update().filter(pk__in=managed).order_by("pk")
+    ids = [pk for pk in locked.values_list("pk", flat=True) if managed[pk]]
+    active.update(ended_at=timezone.now())
+    other = Assignment.objects.filter(maze_id=OuterRef("pk"), ended_at=None)
+    Maze.objects.filter(~Exists(other), pk__in=ids, status=MazeStatus.IN_USE).update(
+        status=MazeStatus.READY, revision=F("revision") + 1,
     )
-    assignment.ended_at = timezone.now()
-    assignment.save(update_fields=["ended_at"])
-    if (
-        assignment.manages_status and maze.status == MazeStatus.IN_USE
-        and not maze.assignments.filter(ended_at=None).exists()
-    ):
-        Maze.objects.filter(pk=maze_id).update(status=MazeStatus.READY, revision=F("revision") + 1)
 
 
 def credit_steps(student: User, amount: int) -> int:

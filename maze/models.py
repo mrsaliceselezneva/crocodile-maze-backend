@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 
 from catalog.models import MonsterKind, MonsterTemplate
@@ -27,6 +28,10 @@ class ObjectType(models.TextChoices):
 
 
 class Maze(models.Model):
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, editable=False,
+        related_name="created_mazes", verbose_name="Создатель",
+    )
     width = models.PositiveSmallIntegerField("Ширина")
     height = models.PositiveSmallIntegerField("Высота")
     status = models.CharField("Статус", max_length=6, choices=MazeStatus.choices)
