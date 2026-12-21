@@ -6,17 +6,20 @@ from django.db import IntegrityError, connections, transaction
 from django.test import Client, TestCase, skipUnlessDBFeature
 from django.utils import timezone
 
+from inventory.models import Inventory, InventoryItem
+from inventory.services import get_items
+from inventory.starter import item
 from users.models import Role, User
 from users.testing import RoleTransactionTestCase, bearer_client
 
 from .group_services import grant_steps
 from .models import CodeforcesSync, Progress, StepBalance, StudentStats, StudyGroup
 from .stats import stats_for
-from .test_game import assign, student
+from .test_game import assign, path, student
 
 URL = "/api/game/stats/"
 BASE = {"strength": 1, "dexterity": 1, "intellect": 1, "max_health": 10}
-INITIAL = {**BASE, "points": 0, "revision": 0, "in_battle": False}
+INITIAL = {**BASE, "health": 10, "health_limit": 10, "points": 0, "revision": 0, "in_battle": False}
 
 
 def improve(client, stat="strength", revision=0, **extra):
@@ -35,6 +38,7 @@ class StudentStatsTests(TestCase):
         with self.assertNumQueries(1):
             self.assertEqual(stats_for(self.player.pk), BASE)
         self.assertEqual(improve(self.client).status_code, 409)
+        self.assertFalse(Inventory.objects.exists())
         self.assertFalse(StudentStats.objects.exists())
         self.assertFalse(StepBalance.objects.exists())
         self.assertFalse(CodeforcesSync.objects.exists())
@@ -75,9 +79,9 @@ class StudentStatsTests(TestCase):
         previous = Progress.objects.values().get()
         CodeforcesSync.objects.create(student=self.player, bonus={"points": 109}, solved=9)
         for _ in range(2):
-            self.assertEqual(self.client.get(URL).json(), {**INITIAL, "points": 10})
+            self.assertEqual(self.client.get(URL).json(), {**INITIAL, "points": 10, "health": 8})
         state = improve(self.client, "max_health").json()
-        self.assertEqual(state, {**INITIAL, "max_health": 12, "revision": 1})
+        self.assertEqual(state, {**INITIAL, "max_health": 12, "health_limit": 12, "revision": 1})
         self.assertEqual(improve(self.client, revision=1).status_code, 409)
         self.assertEqual(self.client.get(URL).json(), state)
         self.assertEqual(StepBalance.objects.get().steps, 100)
@@ -91,6 +95,7 @@ class StudentStatsTests(TestCase):
             for _ in range(5):
                 revision = expected["revision"]
                 expected[stat] += 2 if stat == "max_health" else 1
+                expected["health"] = expected["health_limit"] = expected["max_health"]
                 expected["revision"] += 1
                 expected["points"] -= 10
                 self.assertEqual(improve(self.client, stat, revision).json(), expected)
@@ -101,6 +106,50 @@ class StudentStatsTests(TestCase):
             self.assertEqual(stats_for(self.player.pk), {
                 "strength": 6, "dexterity": 6, "intellect": 6, "max_health": 20,
             })
+
+    def test_current_health_uses_selected_run_and_equipment_including_after_upgrade(self):
+        def start(name, wounds):
+            group = StudyGroup.objects.create(name=name)
+            group.memberships.create(student=self.player)
+            return Progress.objects.create(
+                assignment=assign(group), student=self.player, position=4, visited=[0, 3, 4], wounds=wounds,
+            )
+
+        first, second = start("Лес", 2), start("Гора", 6)
+        first_url = f"{URL}?assignment_id={first.assignment_id}"
+        second_url = f"{URL}?assignment_id={second.assignment_id}"
+        self.assertIsNone(self.client.get(URL).json()["health"])
+        self.assertEqual(self.client.get(first_url).json()["health"], 8)
+        self.assertEqual(self.client.get(second_url).json()["health"], 4)
+        get_items(self.player.pk)
+        InventoryItem.objects.create(
+            inventory_id=self.player.pk, slot="armor_1",
+            snapshot=item("armor", "Наруч", "", "ARMOR", "FULL", effect=("health", 3)),
+        )
+        stats = self.client.get(first_url).json()
+        hero = self.client.get(path(first.assignment)).json()["hero"]
+        self.assertEqual((stats["health"], stats["health_limit"], stats["max_health"]), (11, 13, 10))
+        self.assertEqual((stats["health"], stats["health_limit"]), (hero["health"], hero["max_health"]))
+        StudentStats.objects.create(student=self.player, points=10)
+        state = self.client.post(second_url, {"stat": "max_health", "revision": 0}, content_type="application/json").json()
+        self.assertEqual((state["health"], state["health_limit"], state["max_health"]), (9, 15, 12))
+        Progress.objects.filter(pk=first.pk).update(battle={"defeated": True}, wounds=15)
+        self.assertEqual(self.client.get(first_url).json()["health"], 0)
+        self.assertEqual(self.client.get(URL).json()["health"], 0)
+        self.assertEqual(self.client.get(second_url).json()["health"], 9)
+
+    def test_invalid_assignment_does_not_spend_points_or_reveal_another_players_wounds(self):
+        group = StudyGroup.objects.create(name="Лес")
+        game = assign(group)
+        Progress.objects.create(assignment=game, student=student("other", group), position=4, wounds=8)
+        self.assertEqual(self.client.get(URL, {"assignment_id": game.pk}).json()["health"], 10)
+        StudentStats.objects.create(student=self.player, points=10)
+        for value in ("0", "abc", "1&assignment_id=2"):
+            url = f"{URL}?assignment_id={value}"
+            self.assertEqual(self.client.get(url).status_code, 400)
+            result = self.client.post(url, {"stat": "max_health", "revision": 0}, content_type="application/json")
+            self.assertEqual(result.status_code, 400)
+        self.assertEqual(StudentStats.objects.get().points, 10)
 
     def test_database_rejects_levels_outside_the_progression(self):
         StudentStats.objects.create(student=self.player)

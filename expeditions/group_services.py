@@ -2,24 +2,52 @@ from typing import Any
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
-from django.db.models import BigIntegerField, Exists, F, FilteredRelation, OuterRef, Prefetch, Q
+from django.db.models import BigIntegerField, Case, Exists, F, FilteredRelation, OuterRef, Prefetch, Q, When
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 
+from catalog.models import MonsterKind, MonsterTemplate
 from core.management_api import StateConflict
-from maze.models import Maze, MazeStatus
+from maze.models import Maze, MazeStatus, ObjectType
 from users.models import Role, User
 
 from .game_rules import midnight
 from .models import Assignment, Membership, Progress, StepBalance, StepGrant, StudyGroup
+from .patrol import location
 
 MAX_STEPS = 2_147_483_647
 
 
-def describe_positions(assignment: Assignment) -> dict[str, Any]:
-    """Один запрос на состав и позиции. Сетку, маршруты и содержимое боёв не загружаем."""
+def _encounters(maze: Maze, progress: Progress) -> list[dict[str, Any]]:
+    # Один и тот же шаблон может встречаться несколько раз. Победы привязаны к исходной клетке.
+    cleared = set(progress.cleared)
+    remaining = [
+        row for row in maze.placements
+        if row["type"] in (ObjectType.MONSTER, ObjectType.CHEST) and row["index"] not in cleared
+    ]
+    ids = {row["monster_id"] for row in remaining if row.get("monster_id")}
+    kinds = dict(MonsterTemplate.objects.filter(
+        pk__in=ids, is_active=True, is_archived=False,
+    ).values_list("pk", "kind"))
+    objects = []
+    for row in remaining:
+        template_id = row.get("monster_id")
+        if not template_id:
+            if row["type"] == ObjectType.CHEST:
+                objects.append({"type": ObjectType.CHEST, "index": row["index"]})
+            continue
+        if template_id not in kinds:
+            continue
+        # Как в игре, у старых карт вид шаблона может отличаться от сохранённого типа клетки.
+        kind = ObjectType.CHEST if kinds[template_id] == MonsterKind.MIMIC else ObjectType.MONSTER
+        objects.append({"type": kind, "index": location(progress, row["index"]), "monster_id": template_id})
+    return objects
+
+
+def describe_positions(assignment: Assignment, *, student_id: int | None = None) -> dict[str, Any]:
+    """Позиции всех участников и, по запросу, объекты одного личного прохождения."""
     today = midnight(timezone.now())
     closed = assignment.won_at is not None and assignment.won_at < today
     # Внутренний запрос связан с предыдущим назначением и учеником из внешнего запроса.
@@ -44,17 +72,33 @@ def describe_positions(assignment: Assignment) -> dict[str, Any]:
             position=F("run__position"), moves=Coalesce("run__moves", 0, output_field=BigIntegerField()),
             finished_at=F("run__finished_at"), queued=Exists(earlier),
             fighting=Q(run__pk__isnull=False, is_active=True, role__code=Role.Code.STUDENT) & ~Q(run__battle={}),
+            defeated=Q(run__battle__defeated=True),
         )
         .order_by("last_name", "first_name", "username")
     )
-    for student in students:
-        student.locked = student.queued and student.finished_at is None
-        student.in_battle = student.fighting and not closed and not student.locked and student.finished_at is None
-    return {
+    if student_id is not None:
+        # CASE оставляет большие JSON-поля только у нужного ученика. Позиция, победы и
+        # патрули читаются из одной версии строки, даже если в это время сделан ход.
+        students = students.annotate(
+            cleared=Case(When(pk=student_id, then=F("run__cleared"))),
+            patrols=Case(When(pk=student_id, then=F("run__patrols"))),
+        )
+    result = {
         "group_id": assignment.group_id, "group_name": assignment.group.name,
         "maze_id": assignment.maze_id, "assignment_id": assignment.pk,
         "closed": closed, "students": students,
     }
+    for student in students:
+        student.locked = student.queued and student.finished_at is None
+        active = student.fighting and not closed and not student.locked and student.finished_at is None
+        student.respawn_pending = active and bool(student.defeated)
+        student.in_battle = active and not student.respawn_pending
+        if student.pk == student_id:
+            progress = Progress(cleared=student.cleared or [], patrols=student.patrols or {})
+            result["encounters"] = {"student_id": student_id, "objects": _encounters(assignment.maze, progress)}
+    if student_id is not None and "encounters" not in result:
+        raise NotFound("Ученик не входит в эту группу.")
+    return result
 
 
 def describe_group(group: StudyGroup) -> dict[str, Any]:

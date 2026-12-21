@@ -11,6 +11,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from drf_spectacular.generators import SchemaGenerator
 
+from catalog.models import ItemTemplate, MonsterTemplate
 from maze.models import Maze, MazeStatus
 from users.models import Role, User
 from users.testing import RoleTransactionTestCase, bearer_client
@@ -62,6 +63,7 @@ class GroupApiTests(TestCase):
             (self.url + "mazes/", ("POST",)),
             (self.url + "mazes/1/", ("DELETE",)),
             (self.url + "mazes/1/positions/?assignment_id=1", ("GET",)),
+            (self.url + "mazes/1/positions/?assignment_id=1&student_id=1", ("GET",)),
             (self.url + "steps/", ("POST",)),
         ):
             for verb in verbs:
@@ -280,6 +282,11 @@ class GroupApiTests(TestCase):
             {"assignment_id": value} for value in (0, -1, "1.0", "a", "", 2**63, [assignment.pk, another.pk])
         )):
             self.assertEqual(self.client.get(url, invalid).status_code, 400, invalid)
+        personal = {**params, "student_id": self.student.pk}
+        for value in (0, -1, "1.0", "a", "", " 1", "１", 2**63, [self.student.pk, self.student.pk]):
+            self.assertEqual(self.client.get(url, {**params, "student_id": value}).status_code, 400, value)
+        self.assertEqual(self.client.get(url, {**params, "student_id": self.admin.pk}).status_code, 404)
+        self.assertEqual(self.client.get(url, {**personal, "assignment_id": another.pk}).status_code, 404)
         self.assertEqual(self.client.get(url, {"assignment_id": another.pk}).status_code, 404)
         self.assertEqual(self.client.get(f"{self.url}mazes/{maze().pk}/positions/", params).status_code, 404)
         Progress.objects.create(assignment=another, student=self.student, position=3, moves=5)
@@ -293,6 +300,7 @@ class GroupApiTests(TestCase):
                 "id": self.student.pk, "username": "student", "first_name": "Кира", "last_name": "",
                 "avatar": self.client.get(self.url).json()["students"][0]["avatar"],
                 "position": None, "moves": 0, "finished_at": None, "locked": False, "in_battle": False,
+                "respawn_pending": False,
             }],
         })
         Progress.objects.create(assignment=assignment, student=self.student, position=0, moves=2)
@@ -300,17 +308,96 @@ class GroupApiTests(TestCase):
         self.assertEqual((row["position"], row["moves"]), (0, 2))
         self.group.memberships.all().delete()
         self.assertEqual(self.client.get(url, params).json()["students"], [])
+        self.assertEqual(self.client.get(url, personal).status_code, 404)
         self.assertEqual(self.client.delete(f"{self.url}mazes/{board.pk}/").status_code, 200)
         self.assertEqual(self.client.get(url, params).status_code, 404)
         Membership.objects.create(group=self.group, student=self.student)
         new = self.post(self.url + "mazes/", {"maze_ids": [board.pk]})["assignments"][0]
         self.assertEqual(self.client.get(url, params).status_code, 404)
+        self.assertEqual(self.client.get(url, personal).status_code, 404)
         restarted = self.client.get(url, {"assignment_id": new["id"]}).json()["students"]
         self.assertIsNone(restarted[0]["position"])
 
+    def test_positions_project_only_one_students_remaining_encounters(self) -> None:
+        other = User.objects.create_user(username="other", role=self.student.role)
+        self.post(self.url + "students/", {"student_ids": [self.student.pk, other.pk]})
+        wolf = MonsterTemplate.objects.create(name="Волк", health=5, coins=1)
+        mimic = MonsterTemplate.objects.create(
+            name="Мимик", health=5, coins=1, kind="MIMIC", drop_chance=30,
+            drop_item=ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE"),
+        )
+        inactive = MonsterTemplate.objects.create(name="Паук", health=3, coins=2, is_active=False)
+        archived = MonsterTemplate.objects.create(name="Лис", health=3, coins=2, is_active=False, is_archived=True)
+        board = maze()
+        board.width = board.height = 4
+        board.walls = [0] * 16
+        board.placements += [
+            {"type": "MONSTER", "index": 2, "monster_id": wolf.pk},
+            {"type": "MONSTER", "index": 3, "monster_id": wolf.pk},
+            {"type": "MONSTER", "index": 4, "monster_id": mimic.pk},
+            {"type": "CHEST", "index": 5},
+            {"type": "MONSTER", "index": 6, "monster_id": inactive.pk},
+            {"type": "MONSTER", "index": 7, "monster_id": archived.pk},
+            {"type": "CHEST", "index": 8, "monster_id": mimic.pk},
+            {"type": "CHEST", "index": 9, "monster_id": wolf.pk},
+            {"type": "CAMP", "index": 10}, {"type": "MERCHANT", "index": 11},
+            {"type": "MONSTER", "index": 12, "monster_id": 2**63 - 1},
+        ]
+        board.save()
+        self.post(self.url + "mazes/", {"maze_ids": [board.pk]})
+        game = self.group.assignments.get()
+        url = f"{self.url}mazes/{board.pk}/positions/"
+        params = {"assignment_id": game.pk, "student_id": self.student.pk}
+        expected = [
+            {"type": "MONSTER", "index": 2, "monster_id": wolf.pk},
+            {"type": "MONSTER", "index": 3, "monster_id": wolf.pk},
+            {"type": "CHEST", "index": 4, "monster_id": mimic.pk},
+            {"type": "CHEST", "index": 5},
+            {"type": "CHEST", "index": 8, "monster_id": mimic.pk},
+            {"type": "MONSTER", "index": 9, "monster_id": wolf.pk},
+        ]
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(url, params)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertEqual(response.json()["encounters"], {"student_id": self.student.pk, "objects": expected})
+        self.assertFalse(Progress.objects.exists())
+        query_count = len(queries)
+        # Выборка позиции и личных объектов использует одну версию строки прохождения.
+        snapshots = [q["sql"] for q in queries if '"patrols"' in q["sql"]]
+        self.assertEqual(len(snapshots), 1)
+        for column in ('"position"', '"cleared"', "CASE WHEN"):
+            self.assertIn(column, snapshots[0])
+        for query in queries:
+            for name in ("walls", "visited", "log"):
+                self.assertNotIn(f'"{name}"', query["sql"])
+        progress = Progress.objects.create(
+            assignment=game, student=self.student, position=13, moves=5, battle={"home": 2},
+            cleared=[3, 8], patrols={"2": {"at": 13, "seen": {"2": 1, "13": 5}, "radius": 4}},
+            log=["Скрытый ход"], visited=[0, 3, 8, 13],
+        )
+        Progress.objects.create(assignment=game, student=other, position=4, cleared=[2, 3, 4, 5, 8, 9])
+        previous = Progress.objects.values().get(pk=progress.pk)
+        ordinary = self.client.get(url, {"assignment_id": game.pk}).json()
+        self.assertNotIn("encounters", ordinary)
+        with self.assertNumQueries(query_count):
+            data = self.client.get(url, params).json()
+        self.assertEqual(data, {**ordinary, "encounters": {
+            "student_id": self.student.pk,
+            "objects": [{**expected[0], "index": 13}, expected[2], expected[3], expected[5]],
+        }})
+        row = next(student for student in data["students"] if student["id"] == self.student.pk)
+        self.assertEqual(row["position"], 13)
+        self.assertTrue(row["in_battle"])
+        another = self.client.get(url, {**params, "student_id": other.pk}).json()
+        self.assertEqual(another["encounters"], {"student_id": other.pk, "objects": []})
+        self.assertEqual(Progress.objects.values().get(pk=progress.pk), previous)
+        self.assertEqual(Maze.objects.get(pk=board.pk).placements, board.placements)
+
     def test_positions_match_personal_queue_and_moscow_closure(self) -> None:
         leader = User.objects.create_user(username="leader", role=self.student.role)
-        self.post(self.url + "students/", {"student_ids": [self.student.pk, leader.pk]})
+        fallen = User.objects.create_user(username="fallen", role=self.student.role)
+        self.post(self.url + "students/", {"student_ids": [self.student.pk, leader.pk, fallen.pk]})
         self.post(self.url + "mazes/", {"maze_ids": [maze().pk, maze().pk]})
         first, second = self.group.assignments.order_by("pk")
         midnight_utc = datetime(2026, 12, 31, 21, tzinfo=UTC)
@@ -322,6 +409,9 @@ class GroupApiTests(TestCase):
         )
         Progress.objects.create(
             assignment=first, student=self.student, position=2, moves=3, battle={"home": 2},
+        )
+        Progress.objects.create(
+            assignment=first, student=fallen, position=3, moves=4, battle={"defeated": True},
         )
         for seconds, closed in ((-1, False), (0, True)):
             moment = midnight_utc + timedelta(seconds=seconds)
@@ -341,6 +431,10 @@ class GroupApiTests(TestCase):
                     if game == first:
                         self.assertTrue(rows[leader.pk]["finished_at"])
                         self.assertEqual(rows[self.student.pk]["in_battle"], not closed)
+                        self.assertFalse(rows[self.student.pk]["respawn_pending"])
+                        self.assertFalse(rows[fallen.pk]["in_battle"])
+                        self.assertEqual(rows[fallen.pk]["respawn_pending"], not closed)
+                        self.assertEqual(rows[fallen.pk]["position"], 3)
                         self.assertEqual(rows[self.student.pk]["position"], 2)
 
     def test_positions_request_count_is_constant_and_skips_large_fields(self) -> None:

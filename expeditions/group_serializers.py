@@ -7,6 +7,7 @@ from django.utils.timezone import now as current_time
 from rest_framework import serializers
 
 from core.management_api import AdminPageSerializer, StrictSerializer
+from maze.models import ObjectType
 from maze.serializers import JsonInteger
 from users.serializers import AvatarSerializer, PositivePageField
 
@@ -48,6 +49,10 @@ class PositionsQuerySerializer(StrictSerializer):
     assignment_id = PositivePageField(
         min_value=1, max_value=2**63 - 1, help_text="ID назначения из очереди этой группы.",
     )
+    student_id = PositivePageField(
+        min_value=1, max_value=2**63 - 1, required=False,
+        help_text="Добавить текущие позиции монстров и сундуков в прохождении участника группы.",
+    )
 
 
 class StudentPositionSerializer(StudentIdentitySerializer):
@@ -55,7 +60,19 @@ class StudentPositionSerializer(StudentIdentitySerializer):
     moves = serializers.IntegerField(min_value=0)
     finished_at = serializers.DateTimeField(allow_null=True)
     in_battle = serializers.BooleanField()
+    respawn_pending = serializers.BooleanField(help_text="После поражения ученик ещё не подтвердил возвращение.")
     locked = serializers.BooleanField(help_text="Сначала нужно пройти предыдущую карту группы.")
+
+
+class EncounterPositionSerializer(serializers.Serializer):
+    type = serializers.ChoiceField(choices=[ObjectType.MONSTER, ObjectType.CHEST])
+    index = serializers.IntegerField(min_value=0)
+    monster_id = serializers.IntegerField(min_value=1, required=False, help_text="Отсутствует у старых пустых сундуков.")
+
+
+class StudentEncountersSerializer(serializers.Serializer):
+    student_id = serializers.IntegerField()
+    objects = EncounterPositionSerializer(many=True)
 
 
 class GroupPositionsSerializer(serializers.Serializer):
@@ -65,6 +82,7 @@ class GroupPositionsSerializer(serializers.Serializer):
     assignment_id = serializers.IntegerField()
     closed = serializers.BooleanField()
     students = StudentPositionSerializer(many=True)
+    encounters = StudentEncountersSerializer(required=False)
 
 
 class GroupProgressSerializer(serializers.Serializer):

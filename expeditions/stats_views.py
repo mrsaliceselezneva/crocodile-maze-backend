@@ -5,9 +5,22 @@ from rest_framework.response import Response
 
 from core.management_api import CONFLICT, INVALID, StrictSerializer
 from maze.serializers import JsonInteger
+from users.serializers import PositivePageField
 
 from .game_views import GAME_ERRORS, GameView
 from .stats import UPGRADE_COST, UPGRADES, stats_state, upgrade
+
+
+class StatsQuerySerializer(serializers.Serializer):
+    assignment_id = PositivePageField(min_value=1, max_value=2**63 - 1, required=False)
+
+
+def _assignment(request: Request) -> int | None:
+    if len(request.query_params.getlist("assignment_id")) > 1:
+        raise serializers.ValidationError({"assignment_id": ["Укажите назначение один раз."]})
+    query = StatsQuerySerializer(data=request.query_params)
+    query.is_valid(raise_exception=True)
+    return query.validated_data.get("assignment_id")
 
 
 class StudentStatsSerializer(serializers.Serializer):
@@ -15,6 +28,8 @@ class StudentStatsSerializer(serializers.Serializer):
     dexterity = serializers.IntegerField(min_value=1, max_value=6)
     intellect = serializers.IntegerField(min_value=1, max_value=6)
     max_health = serializers.IntegerField(min_value=10, max_value=20, help_text="Без бонусов экипировки.")
+    health = serializers.IntegerField(min_value=0, allow_null=True, help_text="Остаток здоровья на выбранной карте.")
+    health_limit = serializers.IntegerField(min_value=1, help_text="Максимум с учётом экипировки.")
     points = serializers.IntegerField(min_value=0)
     revision = serializers.IntegerField(min_value=0)
     in_battle = serializers.BooleanField()
@@ -28,18 +43,20 @@ class UpgradeStatSerializer(StrictSerializer):
 class StudentStatsView(GameView):
     @extend_schema(
         summary="Мои характеристики и баллы развития",
-        responses={200: StudentStatsSerializer, **GAME_ERRORS},
+        parameters=[StatsQuerySerializer],
+        responses={200: StudentStatsSerializer, 400: INVALID, **GAME_ERRORS},
     )
     def get(self, request: Request) -> Response:
-        return Response(StudentStatsSerializer(stats_state(request.user.pk)).data)
+        return Response(StudentStatsSerializer(stats_state(request.user.pk, _assignment(request))).data)
 
     @extend_schema(
         summary=f"Улучшить характеристику за {UPGRADE_COST} баллов развития",
         request=UpgradeStatSerializer,
+        parameters=[StatsQuerySerializer],
         responses={200: StudentStatsSerializer, 400: INVALID, 409: CONFLICT, **GAME_ERRORS},
     )
     def post(self, request: Request) -> Response:
         form = UpgradeStatSerializer(data=request.data)
         form.is_valid(raise_exception=True)
-        result = upgrade(request.user, **form.validated_data)
+        result = upgrade(request.user, assignment_id=_assignment(request), **form.validated_data)
         return Response(StudentStatsSerializer(result).data)

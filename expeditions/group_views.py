@@ -123,15 +123,21 @@ class GroupViewSet(AdminViewSet):
     def positions(self, request: Request, pk: int, maze_id: int) -> Response:
         if len(request.query_params.getlist("assignment_id")) > 1:
             raise ValidationError({"assignment_id": ["Укажите назначение один раз."]})
+        if len(request.query_params.getlist("student_id")) > 1:
+            raise ValidationError({"student_id": ["Укажите ученика один раз."]})
         query = PositionsQuerySerializer(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
+        student_id = query.validated_data.get("student_id")
+        assignments = Assignment.objects.select_related("group").only("group__name", "maze_id", "won_at")
+        if student_id is not None:
+            assignments = assignments.select_related("maze").only("group__name", "maze__placements", "won_at")
         assignment = get_object_or_404(
-            Assignment.objects.select_related("group").only("group__name", "maze_id", "won_at"),
+            assignments,
             pk=query.validated_data["assignment_id"], group_id=pk, maze_id=maze_id,
             ended_at__isnull=True, maze__status=MazeStatus.IN_USE,
         )
         self.check_object_permissions(request, assignment.group)
-        return Response(GroupPositionsSerializer(describe_positions(assignment)).data)
+        return Response(GroupPositionsSerializer(describe_positions(assignment, student_id=student_id)).data)
 
     @extend_schema(
         summary="Начислить участнику группы шаги на личный баланс",

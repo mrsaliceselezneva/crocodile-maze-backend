@@ -14,20 +14,13 @@ from inventory.services import get_items
 from inventory.trade import receive_reward, wallet
 
 from . import dice, tactics
+from .equipment import current_health, effect, health_limit
 from .models import MonsterExperience, Progress
 from .stats import stats_for
 
 DODGE_CHANCE = 60
 FLEE_CHANCE = 35
 DAMAGE_EFFECTS = ("attack", "fire", "cold_damage", "poison")
-
-
-def effect(item: dict[str, Any], *codes: str) -> int:
-    # Каталог допускает дробные эффекты. В бою очки целые.
-    return sum(
-        int(row["value"])
-        for row in item["effects"] if row["code"] in codes
-    )
 
 
 def speed(item: dict[str, Any]) -> int:
@@ -37,7 +30,7 @@ def speed(item: dict[str, Any]) -> int:
 def equipment(items: list[InventoryItem], progress: Progress) -> dict[str, Any]:
     stats = stats_for(progress.student_id)
     armor = [entry.snapshot for entry in items if entry.slot in ARMOR]
-    maximum = max(1, stats["max_health"] + sum(effect(item, "health") for item in armor))
+    maximum = health_limit(stats["max_health"], armor)
     defense = sum((item.get("defense") or 0) + effect(item, "defense") for item in armor)
     bonus = sum(effect(item, *DAMAGE_EFFECTS) for item in armor)
     weapons, shields, potions = [], [], []
@@ -60,7 +53,7 @@ def equipment(items: list[InventoryItem], progress: Progress) -> dict[str, Any]:
                 healing += (stats["intellect"] - 1) // 2
                 potions.append({**option, "value": healing, "slot": entry.slot})
     return {
-        **stats, "health": max(1, maximum - progress.wounds), "max_health": maximum, "defense": max(0, defense),
+        **stats, "health": current_health(maximum, progress), "max_health": maximum, "defense": max(0, defense),
         "weapons": weapons, "shields": shields, "potions": potions,
     }
 
@@ -91,8 +84,6 @@ def _swaps(items: list[InventoryItem], *, weapons_only: bool = False):
 def hero(student_id: int, progress: Progress) -> dict[str, Any]:
     items = get_items(student_id)
     player = equipment(items, progress)
-    if progress.respawn_pending:
-        player["health"] = 0
     player["defense"] += progress.battle.get("guard", 0)
     return {
         **player, **wallet(student_id),

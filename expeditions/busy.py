@@ -19,7 +19,7 @@ def is_busy(progress: Progress, target: int) -> bool:
         assignment_id=progress.assignment_id, position=target, finished_at__isnull=True,
         student__memberships__group_id=F("assignment__group_id"),
         student__is_active=True, student__role__code=Role.Code.STUDENT,
-    ).exclude(student_id=progress.student_id).exclude(battle={}).exists()
+    ).exclude(student_id=progress.student_id).exclude(battle={}).exclude(battle={"defeated": True}).exists()
 
 
 def warn_if_busy(progress: Progress, target: int, confirmed: bool) -> None:

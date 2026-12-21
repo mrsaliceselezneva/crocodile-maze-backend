@@ -60,6 +60,10 @@ class BusyCellTests(TestCase):
         own = self.client.get(self.url).json()
         self.assertEqual((own["battle"]["health"], own["hero"]["coins"], own["steps"]), (1, 0, 2))
 
+    def test_no_busy_warning_while_defeated_player_waits_to_return(self):
+        Progress.objects.filter(student=self.fighter).update(battle={"defeated": True})
+        self.assertEqual(self.enter().status_code, 200)
+
     def test_player_can_turn_away_or_wait_for_the_fight_to_end(self):
         self.assertEqual(self.enter().status_code, 409)
         camp = move(self.client, self.game, "RIGHT").json()

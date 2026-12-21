@@ -85,6 +85,27 @@ class PatrolTests(TestCase):
             self.assertEqual(location(progress, 2), expected)
         self.assertEqual(progress.log, ["Монстр настиг тебя!"])
 
+    def test_encounters_follow_the_patrol_instead_of_the_spawn_cell(self):
+        self.enemy.intelligence = "MOBILE"
+        self.enemy.save()
+        game = assign(self.group, board(4, [instance(1, self.enemy)], walls=[2] * 4 + [0] * 4))
+        patrols = {"1": {"at": 2, "seen": {"1": 0, "2": 1}}}
+        alice = Progress.objects.create(assignment=game, student=self.alice, position=0, visited=[0], patrols=patrols)
+        for _ in range(2):
+            self.client.get(path(game))
+        alice.refresh_from_db()
+        self.assertEqual(alice.patrols, patrols)
+        # За шаг на исходную клетку 1 монстр из 2 идёт в ещё не посещённую 3.
+        empty = move(self.client, game, "RIGHT").json()
+        self.assertEqual((empty["position"], empty["cell"], empty["battle"]), (1, "EMPTY", None))
+        alice.refresh_from_db()
+        self.assertEqual(location(alice, 1), 3)
+        # В соседнем прохождении монстр по-прежнему на 2. Ученик входит первым.
+        Progress.objects.create(assignment=game, student=self.bob, position=1, visited=[0, 1], patrols=patrols)
+        hit = move(bearer_client(self.bob), game, "RIGHT").json()
+        self.assertFalse(hit["battle"]["monster_first"])
+        self.assertEqual(hit["position"], 2)
+
     def test_mobile_explores_in_radius_and_avoids_special_cells_and_occupied_tiles(self):
         self.enemy.intelligence = "MOBILE"
         self.enemy.radius = 2
