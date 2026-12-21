@@ -8,12 +8,13 @@ from .rewards import status
 
 
 class RewardSerializer(serializers.Serializer):
-    handle = serializers.CharField()
+    handle = serializers.CharField(allow_blank=True)
     active = serializers.BooleanField()
     steps = serializers.IntegerField()
     coins = serializers.IntegerField()
     solved = serializers.IntegerField()
     yesterday = serializers.IntegerField()
+    earned = serializers.IntegerField(allow_null=True, help_text="Шаги и столько же баллов развития за settled_day.")
     settled_day = serializers.DateField(allow_null=True)
     streak = serializers.IntegerField()
     record_days = serializers.IntegerField()

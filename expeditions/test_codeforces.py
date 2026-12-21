@@ -6,7 +6,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
-from .codeforces import PAGE_SIZE, CodeforcesError, Submission, fetch_page
+from .codeforces import PAGE_SIZE, CodeforcesError, Submission, UnknownHandle, fetch_page
 
 ROW = {
     "id": 12, "creationTimeSeconds": 1700000000, "verdict": "OK",
@@ -73,7 +73,7 @@ class CodeforcesPageTests(TestCase):
     def test_unknown_handle_and_transport_errors(self) -> None:
         failed = {"status": "FAILED", "comment": "handle: User with handle missing not found"}
         self.open.return_value = body(failed)
-        with self.assertRaisesRegex(CodeforcesError, "хендл"):
+        with self.assertRaisesRegex(UnknownHandle, "хендл"):
             fetch_page("missing", 1)
         for error, message in (
             (HTTPError("url", 400, "", {}, body(failed)), "хендл"),

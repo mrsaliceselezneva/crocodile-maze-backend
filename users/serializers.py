@@ -9,7 +9,7 @@ from psycopg2.errors import UniqueViolation
 from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
 
-from .models import Role, User, UserAvatar
+from .models import Role, User, UserAvatar, codeforces_handle
 
 
 class AvatarSerializer(serializers.ModelSerializer):
@@ -60,11 +60,32 @@ class LoginSerializer(serializers.Serializer):
     username = serializers.CharField(max_length=150)
     password = serializers.CharField(write_only=True, trim_whitespace=False)
 
+    def validate_username(self, value: str) -> str:
+        # Старые пользователи могли зарегистрироваться с @. Их логины продолжают работать.
+        if value.startswith("@") and not User.objects.filter(username=value).exists():
+            return codeforces_handle(value)
+        return value
+
+
+class CodeforcesHandleField(serializers.CharField):
+    def to_internal_value(self, data: Any) -> str:
+        # Нормализация до UniqueValidator запрещает отдельную регистрацию @name и name.
+        handle = codeforces_handle(super().to_internal_value(data))
+        if not handle:
+            raise serializers.ValidationError("Укажите хендл Codeforces.")
+        # До нормализации такие аккаунты могли быть сохранены с префиксом.
+        legacy = User.objects.filter(username__iexact="@" + handle)
+        if self.parent.instance is not None:
+            legacy = legacy.exclude(pk=self.parent.instance.pk)
+        if legacy.exists():
+            raise serializers.ValidationError("Этот хендл уже занят.")
+        return handle
+
 
 class UserProfileFieldsSerializer(serializers.Serializer):
     first_name = serializers.CharField(max_length=150)
     last_name = serializers.CharField(max_length=150)
-    username = serializers.CharField(
+    username = CodeforcesHandleField(
         label="Хендл Codeforces",
         max_length=150,
         validators=[

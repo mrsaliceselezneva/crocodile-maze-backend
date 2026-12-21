@@ -299,6 +299,27 @@ class UsernameTests(TestCase):
 
 
 class RegistrationTests(TestCase):
+    def test_codeforces_mention_uses_the_same_profile_and_local_password(self):
+        form = {
+            "first_name": "Иван", "last_name": "Петров",
+            "username": " @Runner ", "password": "Quartz47!",
+        }
+        created = self.client.post(reverse("register"), form, content_type="application/json")
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json()["username"], "Runner")
+        for handle in ("Runner", "@Runner"):
+            credentials = {"username": handle, "password": form["password"]}
+            signed_in = self.client.post("/api/auth/login/", credentials, content_type="application/json")
+            self.assertEqual(signed_in.status_code, 200)
+        legacy = User.objects.create_user(username="@Legacy", role=Role.objects.get(code="STUDENT"),
+                                          password=form["password"])
+        duplicate = self.client.post(reverse("register"), {**form, "username": "legacy"}, content_type="application/json")
+        self.assertEqual(duplicate.status_code, 400)
+        signed_in = self.client.post("/api/auth/login/", {
+            "username": legacy.username, "password": form["password"],
+        }, content_type="application/json")
+        self.assertEqual(signed_in.status_code, 200)
+
     def test_server_chooses_avatar_once_and_keeps_it_across_logins(self) -> None:
         supplied = {"dice_type": "D4", "color": "blue", "accessory": "crown", "frame": "ice"}
         generated = {"dice_type": "D8", "color": "red", "accessory": "flower", "frame": "vine"}
@@ -559,6 +580,8 @@ class RegistrationTests(TestCase):
             ("пустая форма", {}, set(valid)),
             ("занятый хендл", valid, {"username"}),
             ("другой регистр", {**valid, "username": "mazerunner"}, {"username"}),
+            ("хендл с префиксом", {**valid, "username": "@MazeRunner"}, {"username"}),
+            ("нет хендла", {**valid, "username": "@"}, {"username"}),
         ]
 
         for password in (" Quartz47!", "Quartz47! ", "Qua rtz47!", "Quartz47!\t",

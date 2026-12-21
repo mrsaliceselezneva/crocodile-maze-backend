@@ -12,7 +12,7 @@ from core.management_api import StateConflict
 from users.models import Role, User
 from users.testing import RoleTransactionTestCase
 
-from .codeforces import CodeforcesError, Submission
+from .codeforces import CodeforcesError, Submission, UnknownHandle
 from .formula import rewards_for
 from .group_services import MAX_STEPS
 from .models import CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership, StepBalance, StudentStats, StudyGroup
@@ -112,6 +112,46 @@ class RewardTests(TestCase):
         sync(self.student.pk)
         self.assertEqual(status(self.student)["steps"], 2)
 
+    def test_changed_verdict_replaces_unsettled_page(self):
+        self.fetch.side_effect = [
+            [entry("A", NOON, "TESTING"), entry("B")],
+            [entry("A"), entry("B", NOON, "WRONG_ANSWER")],
+        ]
+        self.assertEqual(sync(self.student.pk).retry_at, NOW + RETRY)
+        self.assertEqual(CodeforcesSync.objects.get().staged, {})
+        self.advance(minutes=2)
+        sync(self.student.pk)
+        self.assertEqual(CodeforcesSolve.objects.get().problem, "A")
+        self.assertEqual(status(self.student)["earned"], 1)
+
+    def test_unrecognized_handle_is_not_requeued_and_can_be_corrected(self):
+        self.fetch.side_effect = UnknownHandle("Уточните хендл.")
+        result = sync(self.student.pk)
+        self.assertIsNone(result.retry_at)
+        self.assertEqual(status(self.student)["error"], "Уточните хендл.")
+        self.assertFalse(StepBalance.objects.exists())
+        self.advance()
+        self.student.username = "@Runner"
+        self.student.save(update_fields=["username"])
+        self.assertEqual(status(self.student)["error"], "")
+        self.fetch.side_effect = None
+        self.fetch.return_value = [entry("A")]
+        sync(self.student.pk)
+        self.fetch.assert_called_with("Runner", 1)
+        self.assertEqual(status(self.student)["earned"], 1)
+        self.student.username = "new_name"
+        self.student.save(update_fields=["username"])
+        state = status(self.student)
+        self.assertEqual((state["last_sync"], state["settled_day"], state["earned"]), (None, None, None))
+        self.assertEqual((state["steps"], state["yesterday"]), (1, 0))
+        self.advance(days=1)
+        self.fetch.side_effect = UnknownHandle("Уточните хендл.")
+        sync(self.student.pk)
+        state = status(self.student)
+        self.assertEqual(state["error"], "Уточните хендл.")
+        self.assertEqual((state["settled_day"], state["earned"], state["yesterday"]), (None, None, 0))
+        self.assertEqual(state["steps"], 1)
+
     def test_multiplier_changes_only_after_settlement_and_manual_steps_are_preserved(self):
         StepBalance.objects.create(student=self.student, steps=7)
         self.fetch.return_value = [entry("A")]
@@ -122,6 +162,7 @@ class RewardTests(TestCase):
         sync(self.student.pk)
         state = status(self.student)
         self.assertEqual((state["steps"], state["multiplier_tenths"]), (7 + 1 + 11, 12))
+        self.assertEqual(state["earned"], 11)
         self.assertEqual(StudentStats.objects.get().points, 12)
         self.advance(days=1)
         self.fetch.side_effect = CodeforcesError("Сбой.")
@@ -133,6 +174,7 @@ class RewardTests(TestCase):
         sync(self.student.pk)
         state = status(self.student)
         self.assertEqual((state["steps"], state["streak"], state["multiplier_tenths"]), (19, 0, 11))
+        self.assertEqual(state["earned"], 0)
 
     def test_points_carry_fractions_and_never_reissue_spent_points(self):
         self.fetch.return_value = [entry("A")]

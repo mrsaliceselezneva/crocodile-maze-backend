@@ -1,5 +1,6 @@
+import json
 from datetime import UTC, datetime, timedelta
-from io import StringIO
+from io import BytesIO, StringIO
 from unittest.mock import patch
 
 from django.core.management import call_command
@@ -10,7 +11,7 @@ from inventory.models import Inventory
 from users.models import Role, User
 from users.testing import bearer_client
 
-from .codeforces import CodeforcesError
+from .codeforces import CodeforcesError, fetch_page
 from .management.commands.sync_solutions import Command, SPREAD, schedule
 from .models import CodeforcesSync, StepBalance
 from .test_rewards import NOW, YESTERDAY, entry, student
@@ -30,7 +31,7 @@ class RewardViewTests(TestCase):
         self.assertIn("no-store", response.headers["Cache-Control"])
         self.assertEqual(response.json(), {
             "handle": "pilot", "active": True, "steps": 0, "coins": 0, "solved": 0,
-            "yesterday": 0, "settled_day": None, "last_sync": None, "pending": False,
+            "yesterday": 0, "earned": None, "settled_day": None, "last_sync": None, "pending": False,
             "error": "", "multiplier_tenths": 10, "remainder_tenths": 0, "streak": 0, "record_days": 0,
         })
         self.assertFalse(Inventory.objects.exists())
@@ -67,6 +68,26 @@ class RewardViewTests(TestCase):
         self.assertEqual((state["steps"], state["multiplier_tenths"]), (1, 11))
         self.assertEqual(state["settled_day"], YESTERDAY.date().isoformat())
         self.assertEqual(state["last_sync"], "2026-12-10T00:00:00+04:00")
+        self.assertEqual(state["earned"], 1)
+
+    @patch("expeditions.rewards.timezone.now", return_value=NOW)
+    def test_public_submissions_to_balance_and_development_points(self, clock):
+        def row(pk, index, verdict="OK", submitted=YESTERDAY):
+            return {
+                "id": pk, "creationTimeSeconds": int(submitted.timestamp()),
+                "problem": {"contestId": 123, "index": index}, "verdict": verdict,
+            }
+
+        rows = [row(5, "D", submitted=NOW), row(4, "C", "WRONG_ANSWER"), row(3, "B"), row(2, "A"), row(1, "A")]
+        response = BytesIO(json.dumps({"status": "OK", "result": rows}).encode())
+        self.fetch.side_effect = fetch_page
+        with patch("expeditions.codeforces.urlopen", return_value=response) as http:
+            call_command("sync_solutions")
+            call_command("sync_solutions")
+            state = self.client.get(URL).json()
+            stats = self.client.get("/api/game/stats/").json()
+        http.assert_called_once()
+        self.assertEqual((state["yesterday"], state["earned"], state["steps"], stats["points"]), (2, 2, 2, 2))
 
     @patch("expeditions.rewards.timezone.now", return_value=NOW)
     def test_watch_spreads_students_and_retries_with_stable_slots_after_restart(self, clock):

@@ -18,6 +18,10 @@ class CodeforcesError(Exception):
     pass
 
 
+class UnknownHandle(CodeforcesError):
+    """Повторять тот же запрос в течение ночи бессмысленно."""
+
+
 @dataclass(frozen=True, slots=True)
 class Submission:
     id: int
@@ -73,7 +77,7 @@ def _page(raw: bytes) -> list[Submission]:
     if payload.get("status") == "FAILED":
         comment = str(payload.get("comment", "")).casefold()
         if "handle" in comment and ("not found" in comment or "invalid" in comment):
-            raise CodeforcesError("Пользователь не найден в Codeforces. Проверьте хендл.")
+            raise UnknownHandle("Пользователь не найден в Codeforces. Проверьте хендл.")
         if "limit exceeded" in comment:
             raise CodeforcesError(_BUSY)
         raise CodeforcesError("Codeforces отклонил запрос посылок.")

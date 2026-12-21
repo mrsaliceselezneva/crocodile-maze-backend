@@ -9,9 +9,9 @@ from django.utils import timezone
 
 from config.game_time import GAME_ZONE
 from core.management_api import StateConflict
-from users.models import Role, User
+from users.models import Role, User, codeforces_handle
 
-from .codeforces import PAGE_SIZE, CodeforcesError, Submission, fetch_page
+from .codeforces import PAGE_SIZE, CodeforcesError, Submission, UnknownHandle, fetch_page
 from .formula import rewards_for, settled_status
 from .group_services import credit_steps
 from .models import CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership
@@ -46,7 +46,7 @@ def _context(student_id: int) -> tuple[User | None, datetime | None]:
     student = User.objects.select_for_update(of=("self",)).filter(
         pk=student_id, is_active=True, role__code=Role.Code.STUDENT,
     ).first()
-    if not student or not student.username.strip():
+    if not student or not codeforces_handle(student.username):
         return None, None
     return student, since or student.date_joined
 
@@ -61,16 +61,23 @@ def status(student: User) -> dict:
     settled = record.settled_day if record else None
     balance = getattr(user, "step_balance", None)
     inventory = getattr(user, "inventory", None)
-    current = record and record.handle == user.username
+    handle = codeforces_handle(user.username)
+    current = bool(record and handle and record.handle == handle)
+    # Не приписываем новому хендлу результат последней проверки прежнего.
+    summary = settled_status(bonus, settled)
+    if not current or record.last_sync is None:
+        settled = None
+        summary["yesterday"] = 0
     return {
-        "handle": user.username, "active": bool(user.username.strip()),
+        "handle": handle, "active": bool(handle),
+        "earned": bonus.get("earned") if settled else None,
         "steps": balance.steps if balance else 0, "coins": inventory.coins if inventory else 0,
         "solved": record.solved if record else 0,
         "settled_day": settled,
         "last_sync": record.last_sync if current else None,
         "pending": record.pending if current else False,
         "error": record.error if current else "",
-        **settled_status(bonus, settled),
+        **summary,
     }
 
 
@@ -81,12 +88,13 @@ def _claim(student_id: int) -> CodeforcesSync | Result:
     if not student or now.hour != 0:
         return Result()
     yesterday = now.date() - DAY
+    handle = codeforces_handle(student.username)
     record, _ = CodeforcesSync.objects.get_or_create(student=student)
     if record.settled_day and record.settled_day >= yesterday:
         return Result()
     if record.token and record.last_attempt + LEASE > now:
         return Result(record.last_attempt + LEASE)
-    if record.error and record.last_attempt and record.last_attempt + RETRY > now:
+    if record.handle == handle and record.error and record.last_attempt and record.last_attempt + RETRY > now:
         return Result(record.last_attempt + RETRY)
 
     # Один лимит на все процессы. Запрос к Codeforces пойдёт после commit.
@@ -103,12 +111,15 @@ def _claim(student_id: int) -> CodeforcesSync | Result:
     start = record.settled_day + DAY if record.settled_day else record.scan_day or yesterday
     day = max(start, now.date() - 3 * DAY)
     if (
-        record.scan_day != day or record.handle != student.username or record.member_since != since
+        record.scan_day != day or record.handle != handle or record.member_since != since
         or not record.last_attempt or record.last_attempt.astimezone(GAME_ZONE).date() != now.date()
     ):
         # Позиция прошлой ночи больше не указывает на ту же страницу.
         record.scan_day = day
-        record.handle = student.username
+        if record.handle != handle:
+            record.last_sync = None
+            record.bonus.pop("earned", None)
+        record.handle = handle
         record.member_since = since
         record.offset = 1
         record.staged = {}
@@ -169,7 +180,9 @@ def _accepted(student: User, record: CodeforcesSync) -> list[datetime]:
 
 
 @transaction.atomic
-def _finish(ticket: CodeforcesSync, page: list[Submission], error: str = "") -> Result:
+def _finish(
+    ticket: CodeforcesSync, page: list[Submission], *, error: str = "", retry: bool = True,
+) -> Result:
     student, since = _context(ticket.student_id)
     record = CodeforcesSync.objects.select_for_update().filter(
         student_id=ticket.student_id, token=ticket.token
@@ -181,27 +194,29 @@ def _finish(ticket: CodeforcesSync, page: list[Submission], error: str = "") -> 
     record.pending = False
     record.error = error
     result = Result()
-    if not student or since != record.member_since or student.username != record.handle:
+    if not student or since != record.member_since or codeforces_handle(student.username) != record.handle:
         record.error = ""
         record.offset = 1
         record.staged = {}
         if student:
             result = Result(now + INTERVAL)
     elif error:
-        result = Result(now + RETRY, error)
+        result = Result(now + RETRY if retry else None, error)
     else:
         start = datetime.combine(record.scan_day, time.min, GAME_ZONE)
         end = start + DAY
         cutoff = _cutoff(record, start, since)
-        _stage(record, page, cutoff, end)
         # У отправки перед полуночью может ещё не быть вердикта. В конце часа
         # выдаём всё подтверждённое, даже если проверка отдельной задачи зависла.
-        if now.minute < 55 and any(
+        if now.hour == 0 and now.minute < 55 and any(
             row.verdict == "TESTING" and cutoff <= row.created_at < end for row in page
         ):
+            # Повторный ответ целиком заменяет эту страницу, в том числе отменённые OK.
             record.pending = True
-            result = Result(now + RETRY)
-        elif len(page) == PAGE_SIZE and page[-1].created_at >= cutoff:
+            record.save()
+            return Result(now + RETRY)
+        _stage(record, page, cutoff, end)
+        if len(page) == PAGE_SIZE and page[-1].created_at >= cutoff:
             record.pending = True
             record.offset += PAGE_SIZE
             result = Result(now)
@@ -217,6 +232,7 @@ def _finish(ticket: CodeforcesSync, page: list[Submission], error: str = "") -> 
             record.last_sync = now
             record.settled_day = record.scan_day
             record.bonus["settled_until"] = int(end.timestamp())
+            record.bonus["earned"] = steps
             record.scan_day = None
             record.staged = {}
             if record.settled_day < now.date() - DAY:
@@ -233,6 +249,8 @@ def sync(student_id: int) -> Result:
     try:
         page = fetch_page(ticket.handle, ticket.offset)
         return _finish(ticket, page)
-    except (CodeforcesError, StateConflict) as exc:
-        # При ошибке баланса транзакция с итогами уже полностью откатилась.
+    except (UnknownHandle, StateConflict) as exc:
+        # Неверный хендл или переполненный баланс требуют исправления, а не опроса каждые две минуты.
+        return _finish(ticket, [], error=str(exc), retry=False)
+    except CodeforcesError as exc:
         return _finish(ticket, [], error=str(exc))

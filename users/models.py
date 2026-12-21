@@ -5,6 +5,11 @@ from django.db import models, router, transaction
 from django.db.models.functions import Lower
 
 
+def codeforces_handle(username: str) -> str:
+    """Ссылка на профиль и user.status используют хендл без префикса упоминания."""
+    return username.strip().lstrip("@").strip()
+
+
 class Role(models.Model):
     class Code(models.TextChoices):
         ADMIN = "ADMIN", "Администратор"
