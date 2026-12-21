@@ -6,15 +6,16 @@ from django.db import transaction
 from catalog.models import ItemTemplate, MonsterTemplate
 from expeditions.models import StudyGroup
 from maze.models import Maze
+from maze.starter_maps import install_starter_maps
 from posts.models import Post
 from users.models import Role, User
 
 
 class Command(BaseCommand):
-    help = "Создать первого администратора в чистой базе и установить игровой каталог."
+    help = "Создать первого администратора в чистой базе, установить игровой каталог и четыре готовые карты."
 
     def add_arguments(self, parser):
-        parser.add_argument("--without-catalog", action="store_true", help="Не добавлять шаблоны предметов и монстров.")
+        parser.add_argument("--without-catalog", action="store_true", help="Пропустить игровой каталог и карты.")
 
     @transaction.atomic
     def handle(self, *args, **options):
@@ -27,8 +28,22 @@ class Command(BaseCommand):
 
         self.stdout.write("Создайте свой аккаунт. Логин будет использоваться для входа в игру.")
         call_command("createsuperuser", interactive=True, stdout=self.stdout, stderr=self.stderr)
-        if not User.objects.filter(is_superuser=True, role__code=Role.Code.ADMIN, is_active=True).exists():
+        owner = User.objects.filter(is_superuser=True, role__code=Role.Code.ADMIN, is_active=True).first()
+        if not owner:
             raise CommandError("Администратор не создан. Запустите установку из интерактивного терминала.")
         if not options["without_catalog"]:
             call_command("seed_catalog", stdout=self.stdout)
-        self.stdout.write(self.style.SUCCESS("Первый администратор создан. Учеников, групп и карт пока нет."))
+            try:
+                maps = install_starter_maps(owner)
+            except Exception:
+                # Перед seed_catalog обе таблицы были пусты. При откате установки
+                # PostgreSQL отменит добавление строк, но не удалит их файлы.
+                for model in (ItemTemplate, MonsterTemplate):
+                    for row in model.objects.exclude(image="").only("image"):
+                        row.image.storage.delete(row.image.name)
+                raise
+            for title, maze in maps:
+                self.stdout.write(
+                    f"{maze.code} · {title} · {maze.width}×{maze.height} · кратчайший путь {maze.path_length}"
+                )
+        self.stdout.write(self.style.SUCCESS("Первый администратор создан. Учеников, групп и назначений пока нет."))

@@ -1,0 +1,137 @@
+name: Backend CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Django / Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13']
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_DB: maze_ci
+          POSTGRES_USER: maze_ci
+          POSTGRES_PASSWORD: local-ci-${{ github.run_id }}
+          # Django создаёт тестовую БД из шаблона этого кластера.
+          POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=C.UTF-8
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd "pg_isready -U maze_ci -d maze_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: '5432'
+      DB_NAME: maze_ci
+      DB_USER: maze_ci
+      DB_PASSWORD: local-ci-${{ github.run_id }}
+      CODEFORCES_AUTOSTART: '0'
+      MAZE_DOMAIN: maze.example.org
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: deploy/requirements.txt
+      - name: Install server dependencies
+        run: |
+          python -m pip install -r deploy/requirements.txt
+          python -m pip check
+      - name: Check Python and deployment scripts
+        run: |
+          python -m pip install ruff==0.17.8
+          python -m ruff check --no-cache --target-version py312 --select E9,F63,F7,F82 .
+          for script in deploy/manage deploy/backup/*.sh; do
+            bash -n "$script"
+          done
+      - name: Generate throwaway test keys
+        run: |
+          python - <<'PY' >> "$GITHUB_ENV"
+          import secrets
+          for name in ("DJANGO_SECRET_KEY", "JWT_SIGNING_KEY"):
+              print(f"{name}={secrets.token_urlsafe(64)}")
+          PY
+      - name: Check production settings and PostgreSQL locale
+        env:
+          DJANGO_SETTINGS_MODULE: config.production
+        run: |
+          python - <<'PY'
+          from django.conf import settings
+          from django.core.management import execute_from_command_line
+          # HSTS на первом этапе распространяется только на игровой домен.
+          settings.SILENCED_SYSTEM_CHECKS = ["security.W005", "security.W021"]
+          execute_from_command_line(["manage.py", "check", "--deploy", "--database", "default", "--fail-level", "WARNING"])
+          PY
+      - name: Check and apply migrations on a fresh database
+        run: |
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+          python manage.py migrate --check
+      - name: Validate OpenAPI schema
+        run: python manage.py spectacular --validate --fail-on-warn --file "$RUNNER_TEMP/schema.yml"
+      - name: Run Django test suite
+        run: python manage.py test --noinput
+
+  package:
+    name: Package server
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Build and verify the backend bundle
+        run: |
+          python deploy/package.py --backend-only "$RUNNER_TEMP/release/backend.tar.gz"
+          cd "$RUNNER_TEMP/release"
+          sha256sum --check backend.tar.gz.sha256
+          mkdir unpacked
+          tar -xzf backend.tar.gz -C unpacked
+          test "$(cat unpacked/VERSIONS)" = "backend $GITHUB_SHA"
+          test -f unpacked/backend/manage.py
+          test -f unpacked/backend/deploy/requirements.txt
+          test -x unpacked/backend/deploy/manage
+          test -x unpacked/backend/deploy/backup/backup.sh
+          test -f unpacked/backend/config/production.py
+          test -d unpacked/backend/catalog/art
+      - name: Upload backend release
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: maze-backend-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/release/backend.tar.gz
+            ${{ runner.temp }}/release/backend.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

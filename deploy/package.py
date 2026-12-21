@@ -1,4 +1,4 @@
-"""Build the server bundle from two clean commits. Does not read the user's database."""
+"""Build a combined release or a standalone backend from clean commits."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -22,8 +22,14 @@ def checkout(root, target, scratch):
 
 
 def include(path):
+    if any(part.startswith(".") or part in {"fixtures", "tests", "__pycache__"} for part in path.parts):
+        return False
     if path.parts[0] == "deploy":
-        return path.name != "package.py" and path.suffix not in {".env", ".dump", ".gz"}
+        # Keep credentials, generated configuration and database exports out of releases.
+        return path.name in {"manage", "requirements.txt", "Caddyfile.template", "README.md"} or (
+            path.suffix in {".py", ".sh", ".service", ".timer"}
+            and path.name != "package.py" and not path.name.startswith("test")
+        )
     if path.parts[0] == "docs":
         return path.name in {"pilot-balance.md", "solutions.md"}
     if path.parts[:2] == ("catalog", "art"):
@@ -37,26 +43,32 @@ def include(path):
 
 def main():
     parser = argparse.ArgumentParser(description="Собрать архив для установки на сервер игры")
-    parser.add_argument("frontend", type=Path)
+    parser.add_argument("--backend-only", action="store_true", help="Собрать только сервер для CI")
+    parser.add_argument("frontend", type=Path, nargs="?")
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
+    if args.backend_only != (args.frontend is None):
+        parser.error("Укажите либо каталог фронтенда, либо --backend-only.")
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     backend = Path(__file__).resolve().parents[1]
-    frontend = args.frontend.resolve()
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         api, web = root / "backend", root / "web"
         api_revision = checkout(backend, api, root / "backend.tar")
-        ui_revision = checkout(frontend, web, root / "frontend.tar")
-        subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=web, check=True)
-        subprocess.run(["npm", "run", "verify"], cwd=web, check=True)
-        (root / "VERSIONS").write_text(f"backend {api_revision}\nfrontend {ui_revision}\n")
+        versions = f"backend {api_revision}\n"
+        if not args.backend_only:
+            ui_revision = checkout(args.frontend.resolve(), web, root / "frontend.tar")
+            subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=web, check=True)
+            subprocess.run(["npm", "run", "verify"], cwd=web, check=True)
+            versions += f"frontend {ui_revision}\n"
+        (root / "VERSIONS").write_text(versions)
         with tarfile.open(output, "x:gz") as tar:
             for path in sorted(api.rglob("*")):
                 if path.is_file() and not path.is_symlink() and include(path.relative_to(api)):
                     tar.add(path, "backend/" + str(path.relative_to(api)), recursive=False)
-            tar.add(web / "dist", "frontend")
+            if not args.backend_only:
+                tar.add(web / "dist", "frontend")
             tar.add(root / "VERSIONS", "VERSIONS")
     with output.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()

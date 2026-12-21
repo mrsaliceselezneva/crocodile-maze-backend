@@ -1,3 +1,4 @@
+from datetime import datetime
 from unittest.mock import patch
 
 from django.test import TestCase
@@ -61,7 +62,8 @@ class BossTests(TestCase):
         self.assertFalse(MonsterReward.objects.exists())
         self.assertFalse(StudentStats.objects.exists())
         self.assertEqual(act(self.client, self.game, action="RESPAWN", revision=3).status_code, 200)
-        retry = move(self.client, self.game, "RIGHT", 4).json()
+        with patch("expeditions.game.current_time", return_value=datetime.fromisoformat(dead["movement_locked_until"])):
+            retry = move(self.client, self.game, "RIGHT", 4).json()
         self.assertTrue(retry["battle"]["learned"])
         self.assertEqual(retry["battle"]["health"], self.boss.health)
 

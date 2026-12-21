@@ -112,6 +112,7 @@ class StepBalance(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="step_balance", primary_key=True
     )
     steps = models.PositiveIntegerField("Остаток шагов", default=0)
+    movement_locked_until = models.DateTimeField("Запрет перемещения после поражения до", null=True)
 
 
 class StudentStats(models.Model):

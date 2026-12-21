@@ -110,6 +110,8 @@ class CampTests(TestCase):
         self.assertEqual(camp_answer(self.client, self.game, 7).status_code, 409)
         returned = camp_answer(self.client, self.game, 7, "RESPAWN").json()
         self.assertEqual((returned["position"], returned["camp_pending"]), (3, False))
+        self.assertEqual(move(self.client, self.game, "DOWN", 8).status_code, 409)
+        self.enterContext(patch("expeditions.game.current_time", return_value=timezone.now() + timedelta(days=1)))
         self.assertEqual(move(self.client, self.game, "DOWN", 8).status_code, 200)
         self.assertTrue(move(self.client, self.game, "UP", 9).json()["camp_pending"])
 

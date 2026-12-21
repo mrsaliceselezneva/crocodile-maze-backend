@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -10,8 +11,8 @@ from inventory.services import get_items, move_item
 from inventory.starter import LARGE_POTION, POTION, item
 from users.testing import bearer_client
 
-from .models import Progress, StepBalance, StudentStats, StudyGroup
-from .test_game import assign, camp_answer, move, path, student
+from .models import Membership, Progress, StepBalance, StudentStats, StudyGroup
+from .test_game import assign, camp_answer, move, path, start, student
 
 
 class CombatTests(TestCase):
@@ -463,7 +464,10 @@ class CombatTests(TestCase):
         self.act()
         self.assertEqual(self.client.get(self.url).json()["hero"]["health"], 600_000_005)
 
-    def test_lethal_damage_returns_to_camp_and_resets_the_fight(self):
+    @patch("expeditions.game.current_time")
+    def test_lethal_damage_returns_to_camp_and_resets_the_fight(self, clock):
+        boundary = datetime(2026, 12, 31, 20, tzinfo=UTC)
+        clock.return_value = boundary - timedelta(seconds=1)
         self.enemy.attacks.update(value=5, speed=1)
         self.fight()
         state = self.act()
@@ -489,7 +493,40 @@ class CombatTests(TestCase):
         self.assertEqual((state["moves"], state["steps"]), (2, 18))
         self.assertIsNone(state["battle"])
         self.assertFalse(MonsterReward.objects.exists())
+        self.assertEqual(state["movement_locked_until"], "2027-01-01T00:00:00+04:00")
+        self.assertFalse(state["directions"])
+        self.assertEqual(move(self.client, self.game, "RIGHT", self.revision).status_code, 409)
+        self.assertEqual(self.client.get(self.url).json(), {**state, "event": None})
+        clock.return_value = boundary
+        ready = self.client.get(self.url).json()
+        self.assertIsNone(ready["movement_locked_until"])
+        self.assertIn("RIGHT", ready["directions"])
         self.assertEqual(self.go("RIGHT")["battle"]["health"], 5)
+
+    @patch("expeditions.game.current_time")
+    def test_lock_follows_student_across_maps_and_late_confirmation_does_not_extend_it(self, clock):
+        boundary = datetime(2026, 12, 31, 20, tzinfo=UTC)
+        clock.return_value = boundary - timedelta(microseconds=1)
+        self.enemy.attacks.update(value=5, speed=1)
+        self.fight()
+        death = self.act()
+        self.assertEqual(death["movement_locked_until"], "2027-01-01T00:00:00+04:00")
+        # У другого ученика ограничений нет, даже пока проигравший не нажал кнопку.
+        self.assertEqual(move(bearer_client(self.other), self.game).status_code, 200)
+        second = assign(StudyGroup.objects.create(name="Вторая группа"))
+        Membership.objects.create(student=self.student, group=second.group)
+        self.client = bearer_client(self.student)
+        entered = start(self.client, second).json()
+        self.assertEqual(entered["movement_locked_until"], death["movement_locked_until"])
+        self.assertEqual(entered["directions"], [])
+        self.assertEqual(move(self.client, second).status_code, 409)
+        self.assertEqual(self.client.get(path(second)).json(), entered)
+        clock.return_value = boundary
+        self.assertTrue(self.client.get(self.url).json()["respawn_pending"])
+        returned = self.act("RESPAWN")
+        self.assertIsNone(returned["movement_locked_until"])
+        self.assertIn("RIGHT", returned["directions"])
+        self.assertEqual(move(self.client, second).status_code, 200)
 
     def test_death_before_first_camp_returns_to_start_including_last_step(self):
         maze = self.game.maze

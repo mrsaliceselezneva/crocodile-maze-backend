@@ -164,7 +164,7 @@ def visible_image(student_id: int, assignment_id: int, item_id: int | None) -> F
 
 
 def _state(
-    assignment: Assignment, progress: Progress, steps: int, now: datetime, event: str | None,
+    assignment: Assignment, progress: Progress, balance: StepBalance, now: datetime, event: str | None,
     *, camp: int | None = None,
 ) -> dict[str, Any]:
     maze = assignment.maze
@@ -179,10 +179,11 @@ def _state(
     shop = merchant(progress, now) if not paused and cell.kind == ObjectType.MERCHANT else None
     player = hero(progress.student_id, progress)
     player["loot"] = loot_offer(decision) if decision and decision.progress_id == progress.pk else None
-    mask = 0 if cell.enemy or paused else exit_mask(maze, progress.position)
+    mask = 0 if cell.enemy or paused or balance.movement_locked_until else exit_mask(maze, progress.position)
     return {
         **_summary(assignment, progress, now),
-        "steps": steps,
+        "steps": balance.steps,
+        "movement_locked_until": balance.movement_locked_until,
         "revision": progress.revision,
         "position": progress.position,
         "facing": progress.facing,
@@ -278,6 +279,21 @@ def _act(
     return action
 
 
+def _save_turn(progress: Progress, balance: StepBalance, now: datetime, event: str, *, moved: bool) -> None:
+    # И засада при переходе, и удар в бою могут убить героя. Срок один на все
+    # карты и отсчитывается от поражения, даже если игрок закрыл вкладку.
+    fields = []
+    if moved:
+        balance.steps -= 1
+        fields.append("steps")
+    if event == "DEATH":
+        balance.movement_locked_until = midnight(now, 1)
+        fields.append("movement_locked_until")
+    if fields:
+        balance.save(update_fields=fields)
+    progress.save()
+
+
 @transaction.atomic
 def play(
     student: User, assignment_id: int, *, direction: str | None = None, revision: int | None = None,
@@ -310,10 +326,11 @@ def play(
     if changing:
         balances = balances.select_for_update()
         records = records.select_for_update()
-    balance = balances.first()
+    balance = balances.first() or StepBalance(student=student)
     progress = records.first()
-    steps = balance.steps if balance else 0
     now = current_time()
+    if balance.movement_locked_until and now >= balance.movement_locked_until:
+        balance.movement_locked_until = None
     maze = assignment.maze
     prepare_day(assignment, now)
     if progress is None:
@@ -338,10 +355,10 @@ def play(
         # Выход из группы не удаляет его. Повторный вход только читает состояние.
         if camp is not None or active_loot(student.pk, now).exists():
             raise StateConflict("Сначала заверши выбор на другой карте.")
-        steps = credit_steps(student, isqrt(min(maze.width, maze.height)))
+        balance.steps = credit_steps(student, isqrt(min(maze.width, maze.height)))
         progress.save()
     if not changing or entering:
-        return _state(assignment, progress, steps, now, None, camp=camp)
+        return _state(assignment, progress, balance, now, None, camp=camp)
 
     if revision != progress.revision:
         raise StateConflict("Этот ход уже обработан. Обнови состояние игры.")
@@ -353,7 +370,7 @@ def play(
         respawn(progress)
         progress.actions += 1
         progress.save()
-        return _state(assignment, progress, steps, now, action)
+        return _state(assignment, progress, balance, now, action)
     if action == "RESPAWN":
         raise StateConflict("Вернуться можно только после поражения.")
     if camp is not None and (camp != assignment.pk or action not in CAMP_ACTIONS):
@@ -369,7 +386,7 @@ def play(
         progress.camp_membership_id = None
         progress.actions += 1
         progress.save(update_fields=["camp_membership", "checkpoint", "actions", "log"])
-        return _state(assignment, progress, steps, now, action)
+        return _state(assignment, progress, balance, now, action)
     # Под блокировкой пользователя проверяем все группы, чтобы до решения о добыче
     # нельзя было освободить место расходованием вещи в другом бою.
     decision = active_loot(student.pk, now).first()
@@ -381,21 +398,23 @@ def play(
         progress.log.append(resolve_loot(student.pk, decision, action, discard_ids or []))
         progress.actions += 1
         progress.save(update_fields=["log", "actions"])
-        return _state(assignment, progress, steps, now, action)
+        return _state(assignment, progress, balance, now, action)
     if not progress.battle and in_combat(student.pk, exclude_assignment=assignment.pk):
         raise StateConflict("Сначала заверши бой на другой карте.")
     if action is not None:
         metrics = PilotCounters()
         event = _act(maze, progress, action, item_id, hand_id, now, offer_index, metrics)
         progress.actions += 1
-        progress.save()
-        result = _state(assignment, progress, steps, now, event)
+        _save_turn(progress, balance, now, event, moved=False)
+        result = _state(assignment, progress, balance, now, event)
         metrics.save(now)
         return result
 
     if _cell(maze, progress, lock=True).enemy:
         raise StateConflict("Сначала заверши бой.")
-    if not balance or not balance.steps:
+    if balance.movement_locked_until:
+        raise StateConflict("После поражения можно снова ходить с полуночи.")
+    if not balance.steps:
         raise StateConflict("Шагов больше нет.")
     target = destination(maze, progress.position, direction)
     if target is None:
@@ -439,10 +458,8 @@ def play(
             assignment.winner = student
             assignment.won_at = progress.finished_at
             assignment.save(update_fields=["winner", "won_at"])
-    balance.steps -= 1
-    balance.save(update_fields=["steps"])
-    progress.save()
-    result = _state(assignment, progress, balance.steps, now, event, camp=camp)
+    _save_turn(progress, balance, now, event, moved=True)
+    result = _state(assignment, progress, balance, now, event, camp=camp)
     if event == "DEATH" and cell.enemy:
         metrics = PilotCounters()
         metrics.result("DEATH", cell.enemy.pk)

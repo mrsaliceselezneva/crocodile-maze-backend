@@ -236,6 +236,10 @@ class GameStateSerializer(GameSummarySerializer):
     checkpoint = serializers.IntegerField(allow_null=True)
     camping = serializers.BooleanField(help_text="В палатке до первого шага.")
     rest_at = serializers.DateTimeField(allow_null=True, default_timezone=GAME_ZONE)
+    movement_locked_until = serializers.DateTimeField(
+        allow_null=True, default_timezone=GAME_ZONE,
+        help_text="Ближайшая полночь после поражения. Пока действует запрет, выходы недоступны на всех картах.",
+    )
     respawn_pending = serializers.BooleanField(help_text="Подтверди возврат действием RESPAWN.")
     camp_pending = serializers.BooleanField(help_text="Выбери SAVE_CAMP или SKIP_CAMP перед следующим ходом.")
     directions = serializers.ListField(child=serializers.ChoiceField(choices=DIRECTION_CHOICES))

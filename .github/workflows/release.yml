@@ -1,0 +1,67 @@
+name: Release bundle
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Require successful main builds for both commits
+        id: versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRONTEND: mrsaliceselezneva/crocodile-maze-frontend
+        run: |
+          set -euo pipefail
+          frontend=$(gh api "repos/$FRONTEND/commits/main" --jq .sha)
+          [[ $frontend =~ ^[0-9a-f]{40}$ ]]
+          check_ci() {
+            local repo=$1 commit=$2
+            local runs="repos/$repo/actions/workflows/ci.yml/runs?head_sha=$commit&branch=main&event=push"
+            result=$(gh api "$runs" --jq '.workflow_runs[0].conclusion')
+            if [[ "$result" != success ]]; then
+              echo "No successful main build for $repo at $commit" >&2
+              exit 1
+            fi
+          }
+          check_ci "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          check_ci "$FRONTEND" "$frontend"
+          echo "frontend=$frontend" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: backend
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mrsaliceselezneva/crocodile-maze-frontend
+          ref: ${{ steps.versions.outputs.frontend }}
+          path: frontend
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build deployment bundle
+        run: |
+          python backend/deploy/package.py frontend crocodile-maze.tar.gz
+          sha256sum --check crocodile-maze.tar.gz.sha256
+          tar -xOzf crocodile-maze.tar.gz VERSIONS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crocodile-maze-${{ github.run_number }}
+          path: |
+            crocodile-maze.tar.gz
+            crocodile-maze.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

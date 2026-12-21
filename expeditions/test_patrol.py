@@ -1,3 +1,4 @@
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.test import TestCase
@@ -68,6 +69,8 @@ class PatrolTests(TestCase):
         self.assertTrue(result["respawn_pending"])
         result = camp_answer(self.client, game, 1, "RESPAWN").json()
         self.assertEqual((result["position"], result["steps"]), (0, 19))
+        self.assertIsNotNone(result["movement_locked_until"])
+        self.assertEqual(move(self.client, game, "RIGHT", 2).status_code, 409)
         self.assertEqual(result["facing"], "UP")
         self.assertEqual(self.client.get(path(game)).json()["facing"], "UP")
         self.assertIsNone(result["battle"])
@@ -226,6 +229,7 @@ class PatrolTests(TestCase):
         self.assertEqual(choose.call_count, 2)
         self.assertEqual(self.hit(game, 2)["event"], "DEATH")
         self.assertEqual(camp_answer(self.client, game, 3, "RESPAWN").status_code, 200)
+        self.enterContext(patch("expeditions.game.current_time", return_value=now() + timedelta(days=1)))
         retry = move(self.client, game, "RIGHT", 4).json()
         self.assertTrue(retry["battle"]["learned"])
         self.assertEqual(retry["battle"]["health"], 9)
@@ -253,6 +257,7 @@ class PatrolTests(TestCase):
         self.assertEqual(self.client.get(path(game)).json()["battle"], after)
         self.assertEqual(self.hit(game, 2)["event"], "DEATH")
         self.assertEqual(camp_answer(self.client, game, 3, "RESPAWN").status_code, 200)
+        self.enterContext(patch("expeditions.game.current_time", return_value=now() + timedelta(days=1)))
         retry = move(self.client, game, "RIGHT", 4).json()
         self.assertEqual(retry["battle"]["chances"], [50, 50])
         self.assertFalse(MonsterExperience.objects.exists())
