@@ -17,8 +17,8 @@ from .models import ItemTemplate, MonsterAttack, MonsterTemplate
 from .tests import ITEMS, JSON, png
 
 MONSTERS = "/api/admin/monsters/"
-BITE = {"description": "Кусает за руку", "effect": "DAMAGE", "value": 7, "speed": 1}
-BLOCK = {"description": "", "effect": "DEFENSE", "value": 2, "speed": 2}
+BITE = {"description": "Кусает за руку", "effect": "DAMAGE", "value": 7, "speed": 1, "allowed_stats": ["strength"]}
+BLOCK = {"description": "", "effect": "DEFENSE", "value": 2, "speed": 2, "allowed_stats": []}
 MONSTER = {"name": "Волк", "health": 10, "coins": 8, "attacks": [BITE, BLOCK]}
 
 
@@ -97,12 +97,14 @@ class MonsterCatalogTests(TestCase):
         self.assertFalse(MonsterAttack.objects.filter(pk__in=before).exists())
 
     def test_actions_allow_optional_description_and_repeated_effects(self) -> None:
-        heal = {"effect": "HEAL", "value": 9, "speed": 2, "description": "а" * 150}
-        for effect in ("DAMAGE", "COLD_DAMAGE", "FIRE", "POISON"):
+        heal = {"effect": "HEAL", "value": 9, "speed": 2, "description": "а" * 150, "allowed_stats": []}
+        for effect, stat in (
+            ("DAMAGE", "strength"), ("COLD_DAMAGE", "intellect"), ("FIRE", "intellect"), ("POISON", "dexterity"),
+        ):
             with self.subTest(effect=effect):
                 attack = {"effect": effect, "value": 3, "speed": 1}
                 url = self.create(attacks=[attack, heal])
-                expected = {**attack, "description": ""}
+                expected = {**attack, "description": "", "allowed_stats": [stat]}
                 self.assertEqual(self.client.get(url).json()["attacks"], [expected, heal])
                 change = {"attacks": [attack, attack, BLOCK, heal]}
                 result = self.client.patch(url, change, content_type=JSON)
@@ -114,7 +116,7 @@ class MonsterCatalogTests(TestCase):
         url = self.create(attacks=[legacy])
         initial = self.client.get(url).json()
         self.assertEqual(initial["radius"], 3)
-        self.assertEqual(initial["attacks"], [{**legacy, "description": ""}])
+        self.assertEqual(initial["attacks"], [{**legacy, "description": "", "allowed_stats": ["strength"]}])
         actions = [BITE, BLOCK, BITE]
         changed = self.client.patch(url, {"radius": 20, "attacks": actions}, content_type=JSON)
         self.assertEqual(changed.status_code, 200, changed.content)

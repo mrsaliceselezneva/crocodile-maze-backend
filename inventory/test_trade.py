@@ -88,7 +88,7 @@ class TradeTests(TestCase):
             "id": item.pk, "name": "Панцирь", "category": "ARMOR", "description": "Чешуя",
             "price": 16, "rarity": "RARE", "effects": [{"code": "luck", "value": 1.5}],
             "size": "SMALL", "damage": None, "defense": 2, "action_type": "FULL", "slot": "",
-            "illustration": None, "has_image": False, "remaining": 1,
+            "illustration": None, "has_image": False, "remaining": 1, "allowed_stats": [],
         }])
         for unavailable in (hidden.pk, archived.pk, potion.pk, item.pk + 100):
             with self.assertRaises(StateConflict):
@@ -105,6 +105,30 @@ class TradeTests(TestCase):
         old = {**POTION, "action_type": "FULL"}
         pending = self.player.inventory.pending.create(snapshot=old)
         self.assertEqual(loot_offer(pending)["action_type"], "QUICK")
+
+    def test_weapon_stats_are_frozen_in_purchase_and_mimic_loot(self) -> None:
+        get_items(self.owner)
+        Inventory.objects.filter(pk=self.owner).update(coins=10)
+        selected = ["intellect", "dexterity"]
+        weapon = ItemTemplate.objects.create(
+            name="Меч", category="WEAPON", is_equippable=True, equipment_slot="hands",
+            damage=2, allowed_stats=selected,
+        )
+        offers = merchant(self.progress, self.time)["buy"]
+        self.assertEqual(next(row for row in offers if row["id"] == weapon.pk)["allowed_stats"], selected)
+        trade(self.progress, "BUY", weapon.pk, self.time)
+        mimic = MonsterTemplate.objects.create(
+            name="Мимик", health=2, coins=4, kind="MIMIC", drop_item=weapon, drop_chance=100,
+        )
+        receive_reward(self.owner, award_victory(victory_id=uuid4(), player_id=self.owner, monster_id=mimic.pk))
+        weapon.allowed_stats = ["strength"]
+        weapon.save()
+        for slot in ("bag_1", "bag_2"):
+            self.assertEqual(self.player.inventory.items.get(slot=slot).snapshot["allowed_stats"], selected)
+        old = {**self.player.inventory.items.get(slot="bag_1").snapshot, "illustration": "staff"}
+        del old["allowed_stats"]
+        pending = self.player.inventory.pending.create(snapshot=old)
+        self.assertEqual(loot_offer(pending)["allowed_stats"], ["intellect"])
 
     def test_full_bag_can_use_one_empty_pocket_but_never_stack_potions(self) -> None:
         merchant(self.progress, self.time)

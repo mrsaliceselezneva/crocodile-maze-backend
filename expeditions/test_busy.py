@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from django.test import TestCase
 
 from catalog.models import MonsterTemplate
@@ -22,6 +24,7 @@ class BusyCellTests(TestCase):
         maze.save(update_fields=["walls", "placements", "camps"])
 
     def setUp(self):
+        self.enterContext(patch("expeditions.dice.randint", return_value=15))
         self.client = bearer_client(self.player)
         self.first = bearer_client(self.fighter)
         self.url = path(self.game)

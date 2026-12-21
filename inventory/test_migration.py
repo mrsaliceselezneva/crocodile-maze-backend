@@ -5,7 +5,7 @@ from users.models import Role, User
 from users.testing import RoleTransactionTestCase
 
 from .models import InventoryItem
-from .rules import footprint
+from .rules import footprint, playable_snapshot
 from .services import get_items
 from .starter import POTION, STARTER
 from .trade import wallet
@@ -54,7 +54,7 @@ class CompactInventoryMigrationTests(RoleTransactionTestCase):
         self.assertEqual(pending.get(image="inventory/blade.png").snapshot, dagger)
         self.assertEqual(wallet(custom.pk)["coins"], 19)
         self.assertNotIn("pending", wallet(custom.pk))
-        self.assertCountEqual([(e.slot, e.snapshot) for e in get_items(demo.pk)], STARTER)
+        self.assertCountEqual([(e.slot, playable_snapshot(e.snapshot)) for e in get_items(demo.pk)], STARTER)
         self.assertEqual(pending.filter(inventory_id=demo.pk).count(), 6)
         self.assertEqual(get_items(empty.pk), [])
         for invalid in ("armor", "accessory", "bag_3"):
@@ -66,8 +66,15 @@ class QuickPotionMigrationTests(RoleTransactionTestCase):
     def test_normalizes_only_potions_and_preserves_every_instance_on_rollback(self):
         source = [("catalog", "0009_shield"), ("inventory", "0004_immediate_loot")]
         target = [("catalog", "0010_quick_potions"), ("inventory", "0005_quick_potions")]
-        self.addCleanup(lambda: MigrationExecutor(connection).migrate(target))
-        before = MigrationExecutor(connection).migrate(source).apps
+        latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
+
+        def migrate_to(targets):
+            executor = MigrationExecutor(connection)
+            executor.migrate(targets)
+            return executor.loader.project_state(targets).apps
+
+        before = migrate_to(source)
         role, _ = Role.objects.get_or_create(code="STUDENT")
         user = User.objects.create_user(username="alchemist", role=role)
         bag = before.get_model("inventory", "Inventory").objects.create(owner_id=user.pk, coins=19)
@@ -81,7 +88,7 @@ class QuickPotionMigrationTests(RoleTransactionTestCase):
         expected = {**snapshot, "action_type": "QUICK"}
 
         for migrations in (target, source):
-            apps = MigrationExecutor(connection).migrate(migrations).apps
+            apps = migrate_to(migrations)
             items = apps.get_model("inventory", "InventoryItem").objects
             loot = apps.get_model("inventory", "PendingLoot").objects
             kept = items.get(pk=potion.pk, inventory_id=bag.pk, slot="bag_2", image=potion.image.name)

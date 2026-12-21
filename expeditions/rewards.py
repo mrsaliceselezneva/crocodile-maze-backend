@@ -14,6 +14,7 @@ from .codeforces import PAGE_SIZE, CodeforcesError, Submission, fetch_page
 from .formula import MOSCOW, rewards_for, settled_status
 from .group_services import credit_steps
 from .models import CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership
+from .stats import credit_points
 
 DAY = timedelta(days=1)
 WINDOW = timedelta(hours=72)
@@ -195,6 +196,7 @@ def _finish(ticket: CodeforcesSync, page: list[Submission], error: str = "") -> 
             steps = rewards_for(record.bonus, accepted, end)
             if steps:
                 credit_steps(student, steps)
+                credit_points(student.pk, steps, record.bonus["points"] // 10)
             CodeforcesSolve.objects.filter(student=student, accepted_at__lt=end - WINDOW).delete()
             record.solved += len(accepted)
             record.offset = 1

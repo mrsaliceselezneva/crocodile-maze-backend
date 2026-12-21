@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
+from unittest.mock import patch
 
 from django.db import connections
 from django.test import Client, TestCase, skipUnlessDBFeature
@@ -70,6 +71,7 @@ class ActionIntegrityTests(TestCase):
     def test_only_server_can_select_player_and_reward(self):
         for change in (
             {"student_id": self.player.pk}, {"coins": 100}, {"damage": 10},
+            {"face": 20}, {"rolls": []}, {"stat": "strength"}, {"bonus": 30},
             {"action": "VICTORY"}, {"revision": True}, {"revision": "1"},
             {"item_id": False}, {"item_id": "0"}, {"item_id": -1},
         ):
@@ -79,6 +81,7 @@ class ActionIntegrityTests(TestCase):
         self.assertEqual(self.client.get(path(self.game)).json()["revision"], 1)
 
     def test_action_and_movement_share_revision_and_check_current_cell(self):
+        self.enterContext(patch("expeditions.dice.randint", return_value=15))
         self.assertEqual(move(self.client, self.game, "RIGHT", 1).status_code, 409)
         self.assertEqual(act(self.client, self.game, **dict(self.attack, revision=0)).status_code, 409)
         self.assertEqual(act(self.client, self.game, **self.attack).status_code, 200)
@@ -97,6 +100,7 @@ class ActionIntegrityTests(TestCase):
 @skipUnlessDBFeature("has_select_for_update")
 class ConcurrentActionTests(RoleTransactionTestCase):
     def test_two_simultaneous_attacks_then_purchases_and_potion_uses(self):
+        self.enterContext(patch("expeditions.dice.randint", return_value=15))
         group = StudyGroup.objects.create(name="Параллель")
         game = arena(group)
         player = student("player", group, steps=2)

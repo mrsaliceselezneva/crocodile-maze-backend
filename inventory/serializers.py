@@ -19,7 +19,7 @@ class SnapshotSerializer(ItemSerializer):
         fields = (
             "id", "name", "description", "image", "illustration", "category", "size",
             "rarity", "action_type", "damage", "defense", "effects", "hands_required",
-            "fits_in_pocket",
+            "fits_in_pocket", "allowed_stats",
         )
         read_only_fields = fields
 

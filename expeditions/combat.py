@@ -1,20 +1,24 @@
 """Личный бой на текущей клетке. Время боя не расходует шаги по карте."""
 
+from random import randrange
 from typing import Any
 from uuid import uuid4
 
 from catalog.models import ActionType, AttackEffect, ItemCategory, MonsterTemplate
 from catalog.rewards import award_victory
+from catalog.stats import attack_stats, weapon_stats
 from core.management_api import StateConflict
 from inventory.models import ARMOR, BAG, HANDS, POCKETS, InventoryItem
 from inventory.rules import move_plan, playable_snapshot
 from inventory.services import get_items
 from inventory.trade import receive_reward, wallet
 
-from . import tactics
+from . import dice, tactics
 from .models import MonsterExperience, Progress
+from .stats import stats_for
 
-BASE_HEALTH = 10
+DODGE_CHANCE = 60
+FLEE_CHANCE = 35
 DAMAGE_EFFECTS = ("attack", "fire", "cold_damage", "poison")
 
 
@@ -30,9 +34,10 @@ def speed(item: dict[str, Any]) -> int:
     return 1 if playable_snapshot(item)["action_type"] == ActionType.QUICK else 2
 
 
-def equipment(items: list[InventoryItem], wounds: int) -> dict[str, Any]:
+def equipment(items: list[InventoryItem], progress: Progress) -> dict[str, Any]:
+    stats = stats_for(progress.student_id)
     armor = [entry.snapshot for entry in items if entry.slot in ARMOR]
-    maximum = max(1, BASE_HEALTH + sum(effect(item, "health") for item in armor))
+    maximum = max(1, stats["max_health"] + sum(effect(item, "health") for item in armor))
     defense = sum((item.get("defense") or 0) + effect(item, "defense") for item in armor)
     bonus = sum(effect(item, *DAMAGE_EFFECTS) for item in armor)
     weapons, shields, potions = [], [], []
@@ -44,16 +49,18 @@ def equipment(items: list[InventoryItem], wounds: int) -> dict[str, Any]:
         }
         if entry.slot in HANDS and item["category"] == ItemCategory.WEAPON:
             damage = (item["damage"] or 0) + bonus + effect(item, *DAMAGE_EFFECTS)
-            weapons.append({**option, "value": max(1, damage)})
+            stat = max(weapon_stats(item), key=stats.__getitem__)
+            weapons.append({**option, "value": max(1, damage), "stat": stat, "bonus": stats[stat]})
         if entry.slot in HANDS and item["category"] == ItemCategory.SHIELD:
             protection = (item["defense"] or 0) + effect(item, "defense")
-            shields.append({**option, "value": max(1, protection)})
+            shields.append({**option, "value": max(1, protection) + (stats["strength"] - 1) // 2})
         if entry.slot in (*POCKETS, *BAG) and item["category"] == ItemCategory.CONSUMABLE:
             healing = effect(item, "health")
             if healing > 0:
+                healing += (stats["intellect"] - 1) // 2
                 potions.append({**option, "value": healing, "slot": entry.slot})
     return {
-        "health": max(1, maximum - wounds), "max_health": maximum, "defense": max(0, defense),
+        **stats, "health": max(1, maximum - progress.wounds), "max_health": maximum, "defense": max(0, defense),
         "weapons": weapons, "shields": shields, "potions": potions,
     }
 
@@ -83,7 +90,7 @@ def _swaps(items: list[InventoryItem], *, weapons_only: bool = False):
 
 def hero(student_id: int, progress: Progress) -> dict[str, Any]:
     items = get_items(student_id)
-    player = equipment(items, progress.wounds)
+    player = equipment(items, progress)
     player["defense"] += progress.battle.get("guard", 0)
     return {
         **player, **wallet(student_id),
@@ -116,7 +123,7 @@ def engage(
 ) -> bool:
     """Начинает тот, кто вошёл в клетку. Возвращает True при гибели игрока."""
     items = get_items(progress.student_id)
-    player = equipment(items, progress.wounds)
+    player = equipment(items, progress)
     if not player["weapons"] and not any(_swaps(items, weapons_only=True)):
         raise StateConflict("Для боя сначала возьми оружие в руку в разделе «Рюкзак».")
     memory = _memory(monster, progress)
@@ -147,6 +154,7 @@ def _current_battle(monster: MonsterTemplate, progress: Progress) -> dict[str, A
         "round": saved.get("round", 1),
         "monster_first": saved.get("monster_first", False),
         "guard": saved.get("guard", 0),
+        "dodging": saved.get("dodging", False),
         "remaining": saved.get("remaining", 2) if "round" in saved else 2,
         "attacks": attacks,
         "uses": saved.get("uses", {}) if unchanged else {},
@@ -156,6 +164,10 @@ def _current_battle(monster: MonsterTemplate, progress: Progress) -> dict[str, A
     }
 
 
+def maneuver_chance(base: int, player: dict, monster: MonsterTemplate) -> int:
+    return max(5, min(95, base + 5 * (player["dexterity"] - monster.dexterity)))
+
+
 def battle_state(
     monster: MonsterTemplate, progress: Progress, player: dict[str, Any]
 ) -> dict[str, Any]:
@@ -163,6 +175,8 @@ def battle_state(
     memory = _memory(monster, progress)
     return {
         **state,
+        "dodge_chance": maneuver_chance(DODGE_CHANCE, player, monster),
+        "flee_chance": maneuver_chance(FLEE_CHANCE, player, monster),
         "chances": tactics.probabilities(monster, memory, player, state),
         "learned": bool(memory),
     }
@@ -174,6 +188,8 @@ def _enemy_turn(
     """Один полный приём или два быстрых. Убивший удар завершает бой сразу."""
     attacks = list(monster.attacks.all())
     battle = progress.battle
+    # Уклонение действует только в этот ход, до первого приёма с уроном.
+    dodging = battle.pop("dodging", False)
     budget = 2
     index = battle["attack_index"]
     while budget and index >= 0:
@@ -194,13 +210,25 @@ def _enemy_turn(
             battle["defense"] = monster.defense + attack.value
             progress.log.append(f"{monster.name} усиливает защиту до {battle['defense']} на один удар.")
         else:
-            armor = 0 if attack.effect == AttackEffect.POISON else player["defense"]
-            benefit = min(max(1, attack.value - armor), max(1, player["max_health"] - progress.wounds))
+            stat = max(attack_stats(attack), key=lambda code: getattr(monster, code))
+            roll = dice.strike("MONSTER", stat, getattr(monster, stat), player["defense"], attack.value)
+            if dodging and roll["face"] not in (1, 20) and roll["damage"]:
+                if randrange(100) < maneuver_chance(DODGE_CHANCE, player, monster):
+                    roll.update(damage=0, dodged=True)
+                else:
+                    progress.log.append("Не удалось уклониться.")
+            progress.turn_rolls.append(roll)
+            benefit = min(roll["damage"], max(1, player["max_health"] - progress.wounds))
             progress.wounds += benefit
-            progress.log.append(f"{monster.name} · {attack.get_effect_display()}. Потеряно {benefit} ед. здоровья.")
+            progress.log.append(
+                f"{monster.name} · {attack.get_effect_display()} · {dice.describe(roll)}. Потеряно {benefit} ед. здоровья."
+            )
+            dodging = False
         if attack.effect != AttackEffect.DEFENSE:
             tactics.learn(monster, memory, player, index, benefit)
-        if progress.wounds >= player["max_health"]:
+        # После снятия брони с бонусом HP интерфейс оставляет герою 1 HP.
+        # Старые раны сами по себе не смертельны при промахе, лечении или блоке.
+        if attack.effect not in (AttackEffect.HEAL, AttackEffect.DEFENSE) and benefit and progress.wounds >= player["max_health"]:
             return True
         if budget:
             index = tactics.choose(tactics.probabilities(monster, memory, player, battle, budget))
@@ -243,8 +271,10 @@ def fight(
 ) -> str:
     if action != "USE" and not monster:
         raise StateConflict("На этой клетке нет противника.")
+    if action in ("DODGE", "FLEE") and not progress.battle:
+        raise StateConflict("Это действие доступно только в бою.")
     items = get_items(progress.student_id)
-    player = equipment(items, progress.wounds)
+    player = equipment(items, progress)
     if monster:
         progress.battle = _current_battle(monster, progress)
         player["defense"] += progress.battle["guard"]
@@ -262,17 +292,34 @@ def fight(
             raise StateConflict("Возьми это оружие в руку.")
         spend(weapon["speed"])
         battle = progress.battle
-        damage = max(1, weapon["value"] - battle["defense"])
+        roll = dice.strike("HERO", weapon["stat"], weapon["bonus"], battle["defense"], weapon["value"])
+        progress.turn_rolls.append(roll)
+        damage = roll["damage"]
         if battle["shield"] is not None:
-            prevented = max(1, weapon["value"] - monster.defense) - damage
+            # Сколько поглотил щит при том же самом броске, без повторного d20.
+            prevented = dice.damage(
+                roll["face"], weapon["bonus"], monster.defense + dice.BASE_DEFENSE, weapon["value"]
+            ) - damage
             tactics.learn(monster, memory, player, battle["shield"], max(0, prevented))
             battle["shield"] = None
         battle["health"] -= damage
         battle["defense"] = monster.defense
-        progress.log.append(f"{weapon['name']} · нанесено {damage} ед. урона.")
+        progress.log.append(f"{weapon['name']} · {dice.describe(roll)}. Нанесено {damage} ед. урона.")
         if battle["health"] <= 0:
             _remember(monster, progress, memory)
             return _victory(progress, monster)
+    elif action == "DODGE":
+        if progress.battle["dodging"]:
+            raise StateConflict("В этом раунде ты уже готов уклониться.")
+        spend(1)
+        progress.battle["dodging"] = True
+        progress.log.append("Ты готов уклониться от первого удара противника.")
+    elif action == "FLEE":
+        spend(2)
+        if randrange(100) < maneuver_chance(FLEE_CHANCE, player, monster):
+            progress.battle = {}
+            return action
+        progress.log.append("Не удалось сбежать. Противник ходит.")
     elif action == "GUARD":
         shield = next((s for s in player["shields"] if s["id"] == item_id), None)
         if not shield:

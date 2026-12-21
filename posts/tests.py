@@ -25,6 +25,7 @@ class PostTests(TestCase):
         if not Post.objects.exists():
             import_module("posts.migrations.0002_rules").publish_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0004_update_rules").update_rules(apps, connection.schema_editor())
+            import_module("posts.migrations.0005_combat_rules").update_rules(apps, connection.schema_editor())
         cls.users = {
             code: User.objects.create_user(username=code.lower(), role=Role.objects.get(code=code))
             for code in ("STUDENT", "TEACHER", "ADMIN", "GUEST")
@@ -42,7 +43,7 @@ class PostTests(TestCase):
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
             self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
-            self.assertEqual(rules["revision"], 2)
+            self.assertEqual(rules["revision"], 3)
             self.assertGreater(rules["id"], 0)
             self.assertTrue(rules["is_rules"])
             self.assertEqual(rules["title"], "Правила лабиринта")
@@ -57,6 +58,13 @@ class PostTests(TestCase):
             self.assertIn("двух зелий здоровья и трёх случайных предметов", rules["body"])
             self.assertIn("У костра здоровье полностью восстанавливается.", rules["body"])
             self.assertIn("Если откажешься, прежняя точка возврата останется.", rules["body"])
+            self.assertIn("«Баланс и начисления»", rules["body"])
+            self.assertIn("За 10 баллов", rules["body"])
+            self.assertIn("кубик с 20 гранями (d20)", rules["body"])
+            self.assertIn("критический удар с двойным уроном", rules["body"])
+            self.assertIn("Побег стоит два действия.", rules["body"])
+            self.assertIn("шанс уклониться — 60%, сбежать — 35%", rules["body"])
+            self.assertNotIn("и наносит два урона", rules["body"])
             self.assertNotIn("прода", rules["body"])
             self.assertLessEqual(len(rules["body"]), 10_000)
             self.assertIsNotNone(datetime.fromisoformat(rules["created_at"]).tzinfo)
@@ -64,27 +72,36 @@ class PostTests(TestCase):
             Post.objects.create(title="Другие правила", body="Текст", is_rules=True)
 
     def test_rules_migration_only_rewrites_untouched_system_post(self):
-        migration = import_module("posts.migrations.0004_update_rules")
-        seed = import_module("posts.migrations.0002_rules").RULES.strip()
-        original = {
-            "title": "Правила лабиринта", "body": seed, "author_id": None, "revision": 1, "is_rules": True,
-        }
-        for edits in (
-            {"title": "Договорённости"}, {"body": seed + "\nМои правки"}, {"revision": 3},
-            {"author_id": self.users["ADMIN"].pk}, {"is_rules": False},
+        for revision, previous, current in (
+            (1, "0002_rules", "0004_update_rules"),
+            (2, "0004_update_rules", "0005_combat_rules"),
         ):
-            with self.subTest(fields=list(edits)):
-                expected = {**original, **edits}
-                Post.objects.update(**expected)
-                migration.update_rules(apps, connection.schema_editor())
-                self.assertEqual(Post.objects.values(*expected).get(), expected)
-        Post.objects.update(**original)
-        migration.update_rules(apps, connection.schema_editor())
-        self.assertEqual(Post.objects.get().body, migration.RULES)
-        self.assertEqual(Post.objects.get().revision, 2)
+            migration = import_module(f"posts.migrations.{current}")
+            seed = import_module(f"posts.migrations.{previous}").RULES.strip()
+            original = {
+                "title": "Правила лабиринта", "body": seed, "author_id": None,
+                "revision": revision, "is_rules": True,
+            }
+            for edits in (
+                {"title": "Договорённости"}, {"body": seed + "\nМои правки"},
+                {"revision": revision + 1}, {"author_id": self.users["ADMIN"].pk}, {"is_rules": False},
+            ):
+                with self.subTest(migration=current, fields=list(edits)):
+                    expected = {**original, **edits}
+                    Post.objects.update(**expected)
+                    migration.update_rules(apps, connection.schema_editor())
+                    self.assertEqual(Post.objects.values(*expected).get(), expected)
+            Post.objects.update(**original)
+            before = Post.objects.values().get()
+            migration.update_rules(apps, connection.schema_editor())
+            migration.update_rules(apps, connection.schema_editor())
+            self.assertEqual(Post.objects.values().get(), {
+                **before, "body": migration.RULES, "revision": revision + 1,
+            })
         Post.objects.all().delete()
-        migration.update_rules(apps, connection.schema_editor())
-        self.assertFalse(Post.objects.exists())
+        for name in ("0004_update_rules", "0005_combat_rules"):
+            import_module(f"posts.migrations.{name}").update_rules(apps, connection.schema_editor())
+            self.assertFalse(Post.objects.exists())
 
     def test_authentication_and_admin_only_publication(self):
         session = Client()

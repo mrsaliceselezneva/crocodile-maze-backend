@@ -77,6 +77,8 @@ class InventoryTests(TestCase):
             [("right_hand", "bow"), ("pocket_1", "potion"), ("pocket_2", "dagger")],
         )
         bow, potion, dagger = [entry["item"] for entry in student]
+        self.assertEqual([bow["allowed_stats"], potion["allowed_stats"], dagger["allowed_stats"]],
+                         [["dexterity"], [], ["strength", "dexterity"]])
         self.assertEqual((bow["size"], bow["hands_required"], bow["damage"]), ("LARGE", 2, 2))
         self.assertEqual((dagger["hands_required"], dagger["damage"]), (1, 1))
         self.assertFalse(bow["fits_in_pocket"])

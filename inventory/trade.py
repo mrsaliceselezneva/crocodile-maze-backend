@@ -34,6 +34,7 @@ PRICES = {
 }
 OFFER_FIELDS = (
     "name", "category", "rarity", "size", "description", "damage", "defense", "action_type",
+    "allowed_stats",
 )
 NO_SPACE = "Освободи место в рюкзаке. Большому предмету нужны две соседние ячейки."
 

@@ -5,6 +5,8 @@ from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
+from .stats import attack_stats, weapon_stats
+
 
 class ItemCategory(models.TextChoices):
     WEAPON = "WEAPON", "Оружие"
@@ -50,6 +52,7 @@ class ItemTemplate(models.Model):
     damage = models.PositiveIntegerField(
         "Урон", null=True, blank=True, validators=[MinValueValidator(1)]
     )
+    allowed_stats = models.JSONField("Характеристики оружия", default=list, blank=True)
     defense = models.PositiveIntegerField(
         "Защита", null=True, blank=True, validators=[MinValueValidator(1)]
     )
@@ -114,11 +117,17 @@ class ItemTemplate(models.Model):
 
     def save(self, **kwargs: Any) -> None:
         fields = kwargs.get("update_fields")
+        if fields is None or {"category", "allowed_stats"}.intersection(fields):
+            self.allowed_stats = weapon_stats({
+                "category": self.category, "name": self.name, "allowed_stats": self.allowed_stats,
+            })
+            if fields:
+                kwargs["update_fields"] = {*fields, "allowed_stats"}
         if fields is None or {"category", "action_type"}.intersection(fields):
             if self.category == ItemCategory.CONSUMABLE:
                 self.action_type = ActionType.QUICK
                 if fields:
-                    kwargs["update_fields"] = {*fields, "action_type"}
+                    kwargs["update_fields"] = {*kwargs["update_fields"], "action_type"}
         super().save(**kwargs)
 
     @property
@@ -186,6 +195,15 @@ class MonsterTemplate(models.Model):
     radius = models.PositiveSmallIntegerField(
         "Радиус движения", default=DEFAULT_RADIUS, validators=[MaxValueValidator(MAX_RADIUS)],
     )
+    strength = models.PositiveSmallIntegerField(
+        "Сила", default=1, validators=[MinValueValidator(1), MaxValueValidator(6)],
+    )
+    dexterity = models.PositiveSmallIntegerField(
+        "Ловкость", default=1, validators=[MinValueValidator(1), MaxValueValidator(6)],
+    )
+    intellect = models.PositiveSmallIntegerField(
+        "Интеллект для броска", default=1, validators=[MinValueValidator(1), MaxValueValidator(6)],
+    )
     health = models.PositiveIntegerField("Здоровье", validators=[MinValueValidator(1)])
     defense = models.PositiveIntegerField("Защита", default=0)
     coins = models.PositiveIntegerField("Монеты за победу", validators=[MinValueValidator(1)])
@@ -203,6 +221,10 @@ class MonsterTemplate(models.Model):
         verbose_name = "Шаблон монстра"
         verbose_name_plural = "Шаблоны монстров"
         constraints = [
+            models.CheckConstraint(
+                condition=models.Q(strength__range=(1, 6), dexterity__range=(1, 6), intellect__range=(1, 6)),
+                name="catalog_monster_stat_range",
+            ),
             models.CheckConstraint(
                 condition=models.Q(name__regex=r"\S"), name="catalog_monster_name_not_blank"
             ),
@@ -284,6 +306,7 @@ class MonsterAttack(models.Model):
     monster = models.ForeignKey(MonsterTemplate, related_name="attacks", on_delete=models.CASCADE)
     description = models.CharField("Описание", max_length=150, blank=True, default="")
     effect = models.CharField("Эффект", max_length=11, choices=AttackEffect.choices)
+    allowed_stats = models.JSONField("Характеристики приёма", default=list, blank=True)
     value = models.PositiveIntegerField("Значение", validators=[MinValueValidator(1)])
     speed = models.PositiveIntegerField("Скорость", choices=AttackSpeed.choices)
 
@@ -300,6 +323,14 @@ class MonsterAttack(models.Model):
                 name="catalog_attack_stats",
             ),
         ]
+
+    def save(self, **kwargs: Any) -> None:
+        fields = kwargs.get("update_fields")
+        if fields is None or {"effect", "allowed_stats"}.intersection(fields):
+            self.allowed_stats = attack_stats(self)
+            if fields:
+                kwargs["update_fields"] = {*fields, "allowed_stats"}
+        super().save(**kwargs)
 
     def __str__(self) -> str:
         return self.get_effect_display()

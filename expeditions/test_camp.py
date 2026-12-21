@@ -87,6 +87,7 @@ class CampTests(TestCase):
         self.assertEqual(move(self.client, self.other_map, "LEFT", 4).status_code, 200)
 
     def test_skipping_second_camp_preserves_respawn_point_without_another_prompt(self):
+        self.enterContext(patch("expeditions.dice.randint", return_value=15))
         monster = MonsterTemplate.objects.create(name="Волк", health=5, coins=1, intelligence="STATIC")
         monster.attacks.create(effect="DAMAGE", value=10, speed=2)
         maze = self.game.maze

@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from tempfile import TemporaryDirectory
 from threading import Barrier
+from unittest.mock import patch
 
 from django.core.files.base import ContentFile
 from django.db import connections
@@ -43,7 +44,8 @@ def act(client, game, action, revision, **data):
 def win(client, game, bow):
     move(client, game, "UP", 0)
     act(client, game, "OPEN", 1)
-    return act(client, game, "ATTACK", 2, item_id=bow)
+    with patch("expeditions.dice.randint", return_value=15):
+        return act(client, game, "ATTACK", 2, item_id=bow)
 
 
 class LootTests(TestCase):

@@ -15,7 +15,6 @@ from core.management_api import (
 
 from .models import (
     ActionType,
-    AttackEffect,
     ItemCategory,
     ItemSize,
     ItemTemplate,
@@ -25,6 +24,7 @@ from .models import (
     MonsterTemplate,
 )
 from .services import AttackData, EffectData, save_item, save_monster
+from .stats import ATTACK_DEFAULTS, STAT_CODES
 
 
 def check_json_types(data: object, **types: tuple[type, ...]) -> None:
@@ -37,6 +37,25 @@ def check_json_types(data: object, **types: tuple[type, ...]) -> None:
         }
         if errors:
             raise serializers.ValidationError(errors)
+
+
+class AllowedStatsField(serializers.ListField):
+    child = serializers.ChoiceField(choices=STAT_CODES)
+
+    def to_internal_value(self, data: Any) -> list[str]:
+        values = super().to_internal_value(data)
+        if len(set(values)) != len(values):
+            raise serializers.ValidationError("Характеристики не должны повторяться.")
+        return values
+
+
+def validate_stats(attrs: dict, damaging: bool) -> None:
+    if "allowed_stats" not in attrs:
+        return
+    if damaging and not attrs["allowed_stats"]:
+        raise serializers.ValidationError({"allowed_stats": ["Выберите хотя бы одну характеристику."]})
+    if not damaging and attrs["allowed_stats"]:
+        raise serializers.ValidationError({"allowed_stats": ["Здесь характеристики не используются."]})
 
 
 class ItemEffectSerializer(StrictSerializer):
@@ -67,6 +86,7 @@ ITEM_FIELDS = (
     "size",
     "action_type",
     "damage",
+    "allowed_stats",
     "defense",
     "effects",
     "is_active",
@@ -91,6 +111,7 @@ PLAYABLE_CATEGORIES = [c for c in ItemCategory if c != ItemCategory.ACCESSORY]
 
 class ItemSerializer(TemplateSerializer):
     category = serializers.ChoiceField(choices=PLAYABLE_CATEGORIES, read_only=True)
+    allowed_stats = AllowedStatsField(read_only=True)
     image_route = "admin-item-image"
     hands_required = serializers.IntegerField(
         read_only=True, help_text="Для оружия и щита 1 или 2 руки, для остальных предметов 0."
@@ -111,6 +132,7 @@ class ItemSerializer(TemplateSerializer):
 
 class ItemWriteSerializer(StrictModelSerializer):
     category = serializers.ChoiceField(choices=PLAYABLE_CATEGORIES)
+    allowed_stats = AllowedStatsField(required=False, max_length=len(STAT_CODES))
     damage = serializers.IntegerField(
         min_value=1, max_value=2_147_483_647, allow_null=True, required=False,
         help_text="Урон. Обязателен только у оружия.",
@@ -135,6 +157,7 @@ class ItemWriteSerializer(StrictModelSerializer):
             size=(str,),
             action_type=(str,),
             damage=(int, type(None)),
+            allowed_stats=(list,),
             defense=(int, type(None)),
             effects=(list,),
             is_active=(bool,),
@@ -149,6 +172,7 @@ class ItemWriteSerializer(StrictModelSerializer):
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         previous = getattr(self.instance, "category", None)
         category = attrs.get("category", previous)
+        validate_stats(attrs, category == ItemCategory.WEAPON)
         if category not in ItemCategory.values:
             if set(attrs) == {"is_active"}:
                 return attrs
@@ -207,24 +231,27 @@ class ItemPageSerializer(AdminPageSerializer):
 
 
 class MonsterAttackSerializer(StrictModelSerializer):
+    allowed_stats = AllowedStatsField(required=False, max_length=len(STAT_CODES))
+
     class Meta:
         model = MonsterAttack
-        fields = ("effect", "description", "value", "speed")
+        fields = ("effect", "description", "value", "speed", "allowed_stats")
 
     def to_internal_value(self, data: Any) -> dict[str, Any]:
         check_json_types(
-            data, description=(str,), effect=(str,), value=(int,), speed=(int,)
+            data, description=(str,), effect=(str,), value=(int,), speed=(int,), allowed_stats=(list,)
         )
         return super().to_internal_value(data)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        # PATCH шаблона заменяет список целиком. Пропустить можно только описание.
+        # PATCH шаблона заменяет список целиком. Обязательные поля проверяем и у вложенных строк.
         missing = {
             key: ["Обязательное поле."]
             for key, field in self.fields.items() if field.required and key not in attrs
         }
         if missing:
             raise serializers.ValidationError(missing)
+        validate_stats(attrs, attrs["effect"] in ATTACK_DEFAULTS)
         return attrs
 
 
@@ -233,6 +260,7 @@ MONSTER_FIELDS = (
     "description",
     "kind",
     "intelligence",
+    *STAT_CODES,
     "radius",
     "health",
     "defense",
@@ -286,6 +314,9 @@ class MonsterWriteSerializer(StrictModelSerializer):
             description=(str,),
             kind=(str,),
             intelligence=(str,),
+            strength=(int,),
+            dexterity=(int,),
+            intellect=(int,),
             radius=(int,),
             health=(int,),
             defense=(int,),
@@ -298,8 +329,7 @@ class MonsterWriteSerializer(StrictModelSerializer):
         return super().to_internal_value(data)
 
     def validate_attacks(self, attacks: list[AttackData]) -> list[AttackData]:
-        damaging = {AttackEffect.DAMAGE, AttackEffect.COLD_DAMAGE, AttackEffect.FIRE, AttackEffect.POISON}
-        if not any(action["effect"] in damaging for action in attacks):
+        if not any(action["effect"] in ATTACK_DEFAULTS for action in attacks):
             raise serializers.ValidationError("Добавьте хотя бы одно действие с уроном.")
         return attacks
 

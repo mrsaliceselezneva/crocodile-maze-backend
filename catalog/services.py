@@ -4,6 +4,7 @@ from django.core.files.storage import Storage
 from django.db import transaction
 
 from .models import ItemEffect, ItemTemplate, MonsterAttack, MonsterTemplate
+from .stats import attack_stats
 
 
 def can_hold_weapons(*weapons: ItemTemplate) -> bool:
@@ -39,6 +40,7 @@ def save_item(
 
 class AttackData(TypedDict):
     description: NotRequired[str]
+    allowed_stats: NotRequired[list[str]]
     effect: str
     value: int
     speed: int
@@ -49,30 +51,33 @@ def save_monster(
     instance: MonsterTemplate | None, *, attacks: list[AttackData] | None = None, **fields: Any
 ) -> MonsterTemplate:
     """Сохраняем ID действий и боевой опыт, пока список приёмов не менялся."""
+    previous = list(instance.attacks.all()) if instance is not None and attacks is not None else []
     if instance is None:
         instance = MonsterTemplate.objects.create(**fields)
     else:
         for field, value in fields.items():
             setattr(instance, field, value)
         instance.save(update_fields=[*fields, "updated_at"])
-        if attacks is not None:
-            current = [
-                (row.effect, row.description, row.value, row.speed)
-                for row in instance.attacks.all()
-            ]
-            incoming = [
-                (row["effect"], row.get("description", ""), row["value"], row["speed"])
-                for row in attacks
-            ]
-            if current == incoming:
-                return instance
+    if attacks is None:
+        return instance
+
+    incoming = []
+    for index, attack in enumerate(attacks):
+        row = MonsterAttack(monster=instance, **attack)
+        # Старые клиенты не присылают характеристики при повторном сохранении.
+        if "allowed_stats" not in attack and index < len(previous) and previous[index].effect == row.effect:
+            row.allowed_stats = previous[index].allowed_stats
+        row.allowed_stats = attack_stats(row)
+        incoming.append(row)
+
+    def values(row: MonsterAttack) -> tuple:
+        return row.effect, row.description, row.value, row.speed, row.allowed_stats
+
+    if list(map(values, previous)) != list(map(values, incoming)):
+        if previous:
             instance.attacks.all().delete()
             getattr(instance, "_prefetched_objects_cache", {}).pop("attacks", None)
-
-    if attacks:
-        MonsterAttack.objects.bulk_create(
-            [MonsterAttack(monster=instance, **attack) for attack in attacks]
-        )
+        MonsterAttack.objects.bulk_create(incoming)
     return instance
 
 

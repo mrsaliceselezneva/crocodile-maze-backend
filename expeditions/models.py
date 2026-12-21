@@ -84,6 +84,31 @@ class StepBalance(models.Model):
     steps = models.PositiveIntegerField("Остаток шагов", default=0)
 
 
+class StudentStats(models.Model):
+    """Характеристики ученика общие для всех его прохождений."""
+
+    student = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="student_stats", primary_key=True,
+    )
+    strength = models.PositiveSmallIntegerField("Сила", default=1)
+    dexterity = models.PositiveSmallIntegerField("Ловкость", default=1)
+    intellect = models.PositiveSmallIntegerField("Интеллект", default=1)
+    max_health = models.PositiveSmallIntegerField("Максимум здоровья", default=10)
+    points = models.PositiveBigIntegerField("Баллы развития", default=0)
+    revision = models.PositiveBigIntegerField("Версия характеристик", default=0)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(
+                    strength__range=(1, 6), dexterity__range=(1, 6), intellect__range=(1, 6),
+                    max_health__in=(10, 12, 14, 16, 18, 20),
+                ),
+                name="student_stats_valid_levels",
+            ),
+        ]
+
+
 class StepGrant(models.Model):
     request_id = models.UUIDField("Идентификатор начисления", primary_key=True)
     group = models.ForeignKey(StudyGroup, on_delete=models.PROTECT)

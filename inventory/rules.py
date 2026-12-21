@@ -1,19 +1,18 @@
 from typing import Any
 
 from catalog.models import ActionType, ItemCategory, ItemSize
+from catalog.stats import weapon_stats
 from core.management_api import StateConflict
 
 from .models import ARMOR, BAG, HANDS, POCKETS, SLOTS, InventoryItem
 
 
 def playable_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Старые снимки зелий, включая восстановленные из копии, тоже стоят одно действие."""
-    if (
-        snapshot.get("category") == ItemCategory.CONSUMABLE
-        and snapshot.get("action_type") != ActionType.QUICK
-    ):
-        return {**snapshot, "action_type": ActionType.QUICK}
-    return snapshot
+    """Дополняем старые снимки без обращения к изменяемому каталогу."""
+    data = {**snapshot, "allowed_stats": weapon_stats(snapshot)}
+    if data.get("category") == ItemCategory.CONSUMABLE:
+        data["action_type"] = ActionType.QUICK
+    return data
 
 
 def footprint(entry: InventoryItem, slot: str) -> tuple[str, ...]:

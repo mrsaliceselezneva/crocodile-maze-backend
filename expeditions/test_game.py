@@ -118,7 +118,7 @@ class GameTests(TestCase):
             "camp_pending": False,
             "directions": ["UP"], "cell": "START", "visited": [0], "visited_exits": [1],
             "event": None, "encounter": None,
-            "log": [], "shop": None, "battle": None, "can_open": False,
+            "log": [], "rolls": [], "shop": None, "battle": None, "can_open": False,
         })
         self.assertFalse(Progress.objects.exists())
 
@@ -286,6 +286,7 @@ class GameTests(TestCase):
         self.assertFalse(Progress.objects.filter(student=self.bob, assignment=second).exists())
 
     def test_encounters_only_reveal_the_current_monster_or_opened_mimic(self) -> None:
+        self.enterContext(patch("expeditions.dice.randint", return_value=15))
         wolf = MonsterTemplate.objects.create(name="Волк", health=1, coins=1)
         wolf.attacks.create(effect="DAMAGE", value=2, speed=1)
         potion = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
@@ -304,7 +305,8 @@ class GameTests(TestCase):
         self.assertEqual(first["encounter"], {
             "name": "Волк", "kind": "MONSTER", "intelligence": "MOBILE", "radius": 3,
             "health": 1, "defense": 0, "coins": 1, "has_image": False,
-            "attacks": [{"effect": "DAMAGE", "description": "", "value": 2, "speed": 1}],
+            "strength": 1, "dexterity": 1, "intellect": 1,
+            "attacks": [{"effect": "DAMAGE", "description": "", "value": 2, "speed": 1, "allowed_stats": ["strength"]}],
             "drop_item_name": None, "drop_item_available": False, "drop_chance": 0,
         })
         def action(revision: int, name: str, **extra):

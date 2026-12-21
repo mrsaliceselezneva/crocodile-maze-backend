@@ -1,6 +1,7 @@
 from typing import Any
 
 from catalog.models import ActionType, ItemCategory, ItemRarity, ItemSize, ItemTemplate
+from catalog.stats import weapon_stats
 
 from .models import Inventory, InventoryItem
 
@@ -21,6 +22,7 @@ def item(
         "size": size,
         "action_type": action,
         "damage": damage,
+        "allowed_stats": weapon_stats({"category": category, "illustration": illustration, "name": name}),
         "defense": defense,
         "effects": [{"code": effect[0], "value": effect[1]}] if effect else [],
         "hands_required": template.hands_required,

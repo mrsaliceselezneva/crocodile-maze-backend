@@ -15,7 +15,7 @@ from inventory.trade import active_loot, loot_offer, merchant, offered_item, res
 from maze.models import Maze, MazeStatus, ObjectType
 from users.models import User
 
-from .busy import warn_if_busy
+from .busy import is_busy, warn_if_busy
 from .combat import battle_state, engage, fight, hero
 from .game_rules import CAMP_ACTIONS, DIRECTIONS, destination, exit_mask, midnight
 from .models import Assignment, Membership, Progress, StepBalance
@@ -193,7 +193,28 @@ def _state(
         "shop": shop,
         "event": event,
         "log": progress.log,
+        "rolls": progress.turn_rolls,
     }
+
+
+def _retreat(maze: Maze, progress: Progress) -> None:
+    # visited содержит только первые посещения. Обратный проход задаёт последний шаг.
+    back = {"UP": "DOWN", "DOWN": "UP", "LEFT": "RIGHT", "RIGHT": "LEFT"}[progress.facing]
+    previous = destination(maze, progress.position, back)
+    if previous is not None and previous in progress.visited and not is_busy(progress, previous):
+        progress.position = previous
+        # На освободившуюся клетку за этот шаг мог перейти другой патруль.
+        if not _cell(maze, progress).enemy:
+            progress.facing = back
+            progress.log.append("Ты сбежал на предыдущую клетку.")
+            return
+    if progress.checkpoint is not None:
+        progress.position = progress.checkpoint
+        progress.log.append("Ты сбежал к сохранённому костру.")
+    else:
+        progress.position = next(obj["index"] for obj in maze.placements if obj["type"] == ObjectType.START)
+        progress.log.append("Ты сбежал на старт.")
+    progress.facing = "UP"
 
 
 def _act(
@@ -208,8 +229,11 @@ def _act(
         engage(progress, cell.enemy, cell.home)
         progress.log.append("В сундуке спрятался мимик!")
         return action
-    if action in ("ATTACK", "USE", "SWAP", "GUARD", "END_TURN"):
-        return fight(progress, cell.enemy, action, item_id, hand_id)
+    if action in ("ATTACK", "USE", "SWAP", "GUARD", "DODGE", "FLEE", "END_TURN"):
+        event = fight(progress, cell.enemy, action, item_id, hand_id)
+        if event == "FLEE" and not progress.battle:
+            _retreat(maze, progress)
+        return event
     if item_id is None:
         raise StateConflict("Выбери предмет для действия.")
     if cell.enemy:
@@ -259,6 +283,8 @@ def play(
     if progress is None:
         start = next(cell["index"] for cell in maze.placements if cell["type"] == ObjectType.START)
         progress = Progress(assignment=assignment, student=student, position=start, visited=[start])
+    # Кубики показываются только в ответ на новый ход. Журнал доступен и после перезагрузки.
+    progress.turn_rolls = []
     finished = progress.finished_at
     if not finished and _locked(assignment, student.pk, now):
         raise StateConflict("Сначала пройди предыдущий лабиринт группы.")

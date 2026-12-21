@@ -10,7 +10,7 @@ from inventory.services import get_items, move_item
 from inventory.starter import POTION, item
 from users.testing import bearer_client
 
-from .models import StepBalance, StudyGroup
+from .models import Progress, StepBalance, StudentStats, StudyGroup
 from .test_game import assign, camp_answer, move, path, student
 
 
@@ -36,6 +36,8 @@ class CombatTests(TestCase):
         maze.save(update_fields=["placements"])
 
     def setUp(self):
+        # Для прежних сценариев раундов и наград фиксируем обычное попадание.
+        self.d20 = self.enterContext(patch("expeditions.dice.randint", return_value=15))
         self.client = bearer_client(self.student)
         self.url = path(self.game)
         self.revision = 0
@@ -65,6 +67,174 @@ class CombatTests(TestCase):
         if self.go("UP")["camp_pending"]:
             self.act("SAVE_CAMP")
         return self.go("RIGHT")
+
+    def test_natural_faces_override_bonuses_and_target_and_cannot_replay(self):
+        self.enemy.defense = 99
+        self.enemy.save()
+        self.fight()
+        self.d20.side_effect = [20, 1, 1, 20]
+        first = self.act()
+        self.assertEqual((first["battle"]["health"], first["hero"]["health"]), (1, 10))
+        self.assertEqual([(r["side"], r["face"], r["damage"]) for r in first["rolls"]],
+                         [("HERO", 20, 4), ("MONSTER", 1, 0)])
+        self.assertEqual(self.client.get(self.url).json()["rolls"], [])
+        self.assertEqual(self.d20.call_count, 2)
+        second = self.act()
+        self.assertEqual((second["battle"]["health"], second["hero"]["health"]), (1, 4))
+
+    def test_old_wounds_after_armor_change_cannot_kill_on_a_miss(self):
+        self.fight()
+        Progress.objects.filter(student=self.student).update(wounds=12)
+        self.d20.side_effect = [1, 1, 1, 20]
+        missed = self.act()
+        self.assertEqual((missed["event"], missed["hero"]["health"]), ("ATTACK", 1))
+        self.assertEqual(self.act()["event"], "DEATH")
+
+    def test_critical_attack_beats_dodging_and_excess_strength_does_not_change_staff_damage(self):
+        StudentStats.objects.create(student=self.student, strength=6, intellect=3, dexterity=4, max_health=14)
+        self.enemy.attacks.update(allowed_stats=["intellect", "strength"])
+        self.enemy.intellect = 5
+        self.enemy.dexterity = 2
+        self.enemy.save()
+        staff = InventoryItem.objects.get(pk=self.bow)
+        staff.snapshot.update(name="Посох", allowed_stats=["intellect"])
+        staff.save()
+        state = self.fight()
+        hero = state["hero"]
+        self.assertEqual((hero["health"], hero["max_health"], hero["potions"][0]["value"]), (14, 14, 3))
+        self.assertEqual((state["battle"]["dodge_chance"], state["battle"]["flee_chance"]), (70, 45))
+        self.assertEqual((hero["weapons"][0]["bonus"], hero["weapons"][0]["value"]), (3, 2))
+        self.d20.side_effect = [20, 7, 5]
+        self.act("DODGE")
+        with patch("expeditions.combat.randrange") as chance:
+            crit = self.act("END_TURN")
+            chance.assert_not_called()
+        self.assertEqual(crit["hero"]["health"], 8)
+        self.assertEqual(crit["rolls"][0]["stat"], "intellect")
+        tied = self.act()
+        self.assertEqual([(r["bonus"], r["target"], r["damage"]) for r in tied["rolls"]],
+                         [(3, 10, 1), (5, 10, 1)])
+
+    def test_dagger_chooses_higher_stat_and_half_damage_rounds_down(self):
+        StudentStats.objects.create(student=self.student, strength=2, dexterity=4)
+        swap = self.fight()["hero"]["swaps"][0]
+        self.act("SWAP", swap["item_id"], hand_id=self.bow)
+        self.d20.side_effect = [6, 1, 7]
+        miss = self.act("ATTACK", swap["item_id"])
+        self.assertEqual(miss["rolls"][0]["stat"], "dexterity")
+        self.assertEqual(miss["battle"]["health"], 5)
+        hit = self.act("ATTACK", swap["item_id"])
+        self.assertEqual(hit["battle"]["health"], 4)
+
+    @patch("expeditions.combat.randrange", side_effect=[59, 60])
+    def test_dodge_persists_until_first_strike_and_cannot_be_stacked(self, roll):
+        for action in ("DODGE", "FLEE"):
+            self.act(action, status=409)
+        battle = self.fight()["battle"]
+        self.assertEqual((battle["dodge_chance"], battle["flee_chance"], battle["dodging"]), (60, 35, False))
+        for action in ("DODGE", "FLEE"):
+            self.act(action, self.bow, status=400)
+            self.act(action, status=400, dodge_chance=100, flee_chance=100)
+        ready = self.act("DODGE")
+        self.assertEqual((ready["event"], ready["battle"]["remaining"]), ("DODGE", 1))
+        self.assertTrue(ready["battle"]["dodging"])
+        self.act("DODGE", status=409)
+        self.act("FLEE", status=409)
+        self.assertEqual(self.client.get(self.url).json(), {**ready, "event": None})
+        roll.assert_not_called()
+        defended = self.act("END_TURN")
+        self.assertEqual(defended["hero"]["health"], 10)
+        self.assertFalse(defended["battle"]["dodging"])
+        roll.assert_called_once_with(100)
+        self.act("DODGE")
+        self.assertEqual(self.act("END_TURN")["hero"]["health"], 7)
+        self.assertEqual(roll.call_count, 2)
+
+    @patch("expeditions.combat.randrange", return_value=0)
+    def test_second_action_dodge_only_prevents_first_of_two_quick_hits(self, roll):
+        self.enemy.attacks.update(speed=1)
+        swap = self.fight()["hero"]["swaps"][0]
+        self.act("SWAP", swap["item_id"], hand_id=swap["hand_id"])
+        state = self.act("DODGE")
+        self.assertEqual((state["hero"]["health"], state["battle"]["round"]), (7, 2))
+        self.assertFalse(state["battle"]["dodging"])
+        roll.assert_called_once_with(100)
+
+    @patch("expeditions.tactics.choose", side_effect=[0, 1, 1, 2, 0])
+    @patch("expeditions.combat.randrange", return_value=0)
+    def test_dodge_waits_through_healing_but_expires_after_a_harmless_turn(self, roll, choose):
+        self.enemy.attacks.update(effect="DEFENSE", speed=1)
+        self.enemy.attacks.create(effect="HEAL", speed=1, value=1)
+        self.enemy.attacks.create(effect="POISON", speed=1, value=2)
+        self.fight()
+        self.act("DODGE")
+        self.assertFalse(self.act("END_TURN")["battle"]["dodging"])
+        roll.assert_not_called()
+        self.act("DODGE")
+        self.assertEqual(self.act("END_TURN")["hero"]["health"], 10)
+        roll.assert_called_once_with(100)
+
+    @patch("expeditions.combat.randrange", return_value=34)
+    def test_escape_to_previous_camp_preserves_wounds_and_costs_no_steps(self, roll):
+        StepBalance.objects.filter(student=self.student).update(steps=2)
+        self.fight()
+        before = self.act()
+        with patch("expeditions.game.advance") as advance:
+            escaped = self.act("FLEE")
+            advance.assert_not_called()
+        self.assertEqual((escaped["event"], escaped["position"], escaped["facing"]), ("FLEE", 3, "LEFT"))
+        self.assertIsNone(escaped["battle"])
+        self.assertFalse(escaped["camp_pending"])
+        self.assertEqual((escaped["hero"]["health"], escaped["steps"]), (7, 0))
+        for field in ("moves", "visited", "checkpoint"):
+            self.assertEqual(escaped[field], before[field])
+        self.assertEqual(escaped["hero"], {**before["hero"], "swaps": []})
+        self.assertFalse(MonsterReward.objects.exists())
+        self.act("FLEE", status=409)
+        roll.assert_called_once_with(100)
+
+    @patch("expeditions.combat.randrange", return_value=35)
+    def test_failed_escape_gives_monster_both_actions_and_can_be_lethal(self, roll):
+        self.enemy.attacks.update(speed=1)
+        self.fight()
+        failed = self.act("FLEE")
+        self.assertEqual((failed["event"], failed["hero"]["health"], failed["position"]), ("FLEE", 4, 4))
+        self.assertEqual((failed["battle"]["round"], failed["battle"]["remaining"]), (2, 2))
+        self.assertIn("Не удалось сбежать", failed["log"][0])
+        self.act("FLEE", status=409, revision=failed["revision"] - 1)
+        end = self.act("FLEE")
+        self.assertEqual((end["event"], end["position"], end["steps"]), ("DEATH", 3, 18))
+        self.assertIn("Не удалось сбежать", end["log"][0])
+        self.assertIn("Поражение", end["log"][-1])
+        self.assertEqual(roll.call_count, 2)
+
+    @patch("expeditions.combat.randrange", return_value=0)
+    def test_mimic_closes_again_and_only_pays_for_a_victory(self, roll):
+        maze = self.game.maze
+        maze.placements = maze.placements[:2] + [{"index": 3, "type": "CHEST", "monster_id": self.mimic.pk}]
+        maze.save(update_fields=["placements"])
+        self.assertTrue(self.go("UP")["can_open"])
+        self.act("FLEE", status=409)
+        self.act("OPEN")
+        escaped = self.act("FLEE")
+        self.assertEqual((escaped["position"], escaped["hero"]["coins"]), (0, 0))
+        self.assertFalse(MonsterReward.objects.exists())
+        again = self.go("UP")
+        self.assertTrue(again["can_open"])
+        self.assertIsNone(again["encounter"])
+        self.assertEqual(self.act("OPEN")["battle"]["round"], 1)
+        self.assertEqual(self.act()["hero"]["coins"], 3)
+        self.assertEqual(MonsterReward.objects.count(), 1)
+
+    @patch("expeditions.combat.randrange", return_value=0)
+    def test_escape_skips_a_cell_where_another_member_is_fighting(self, roll):
+        maze = self.game.maze
+        maze.placements = [obj for obj in maze.placements if obj["type"] != "CAMP"]
+        maze.save(update_fields=["placements"])
+        self.fight()
+        Progress.objects.create(assignment=self.game, student=self.other, position=3, battle={"home": 3})
+        escaped = self.act("FLEE")
+        self.assertEqual((escaped["position"], escaped["facing"]), (0, "UP"))
 
     def test_quick_full_and_potions_in_and_out_of_combat(self):
         state = self.fight()
@@ -196,6 +366,7 @@ class CombatTests(TestCase):
         self.assertFalse(self.student.inventory.items.filter(slot="pocket_1").exists())
 
     def test_guard_then_attack_and_two_small_items_exchange(self):
+        self.d20.side_effect = [15, 11]
         dagger = InventoryItem.objects.get(inventory_id=self.student.pk, slot="pocket_2")
         move_item(self.student.pk, dagger.pk, "right_hand")
         shield = InventoryItem.objects.create(inventory_id=self.student.pk, slot="left_hand",
@@ -246,6 +417,7 @@ class CombatTests(TestCase):
 
     @patch("expeditions.tactics.choose", side_effect=[0, 1, 2, 3, 0])
     def test_equipment_attack_sequence_and_one_hit_shield(self, choose):
+        self.d20.side_effect = [15, 11, 12, 15]
         get_items(self.student.pk)
         for slot in ("armor_1", "armor_2"):
             armor = item("armor", "Наруч", "", "ARMOR", "FULL", defense=1)

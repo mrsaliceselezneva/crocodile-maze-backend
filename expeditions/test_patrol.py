@@ -40,6 +40,7 @@ class PatrolTests(TestCase):
         cls.enemy.attacks.create(effect="POISON", value=1, speed=1)
 
     def setUp(self):
+        self.d20 = self.enterContext(patch("expeditions.dice.randint", return_value=15))
         self.client = bearer_client(self.alice)
         self.bow = get_items(self.alice.pk)[0].pk
 
@@ -139,6 +140,42 @@ class PatrolTests(TestCase):
         self.assertEqual(reply.status_code, 200, reply.content)
         return reply.json()
 
+    @patch("expeditions.combat.randrange", return_value=0)
+    @patch("expeditions.tactics.choose", return_value=0)
+    def test_escape_from_chaser_keeps_patrol_and_experience(self, choose, roll):
+        game = assign(self.group, board(4, [instance(2, self.enemy)]))
+        ambushed = move(self.client, game, "RIGHT").json()
+        self.assertTrue(ambushed["battle"]["monster_first"])
+        patrols = Progress.objects.get().patrols
+        scores = MonsterExperience.objects.get().scores
+        escaped = self.client.post(path(game) + "action/", {
+            "action": "FLEE", "revision": 1,
+        }, content_type="application/json").json()
+        self.assertEqual((escaped["position"], escaped["steps"], escaped["hero"]["health"]), (0, 19, 6))
+        self.assertEqual(Progress.objects.get().patrols, patrols)
+        self.assertEqual(MonsterExperience.objects.get().scores, scores)
+        reentered = move(self.client, game, "RIGHT", 2).json()
+        self.assertFalse(reentered["battle"]["monster_first"])
+        self.assertEqual(reentered["battle"]["health"], self.enemy.health)
+
+    @patch("expeditions.combat.randrange", return_value=0)
+    def test_previous_tile_occupied_by_patrol_falls_back_to_saved_camp(self, roll):
+        game = assign(self.group, board(5, [
+            {"index": 1, "type": "CAMP"}, instance(3, self.enemy), instance(7, self.enemy),
+        ]))
+        run = Progress.objects.create(
+            assignment=game, student=self.alice, position=3, facing="RIGHT", checkpoint=1,
+            moves=3, visited=[0, 1, 2, 3], battle={"home": 3}, wounds=4,
+            patrols={"7": {"at": 2, "seen": {"7": 0, "2": 3}}},
+        )
+        result = self.client.post(path(game) + "action/", {
+            "action": "FLEE", "revision": run.revision,
+        }, content_type="application/json").json()
+        self.assertEqual((result["position"], result["hero"]["health"], result["facing"]), (1, 6, "UP"))
+        self.assertFalse(result["camp_pending"])
+        self.assertIsNone(result["battle"])
+        self.assertEqual(Progress.objects.get().patrols, run.patrols)
+
     @patch("expeditions.tactics.choose", return_value=0)
     def test_adapts_remembers_defeat_and_never_rerolls_on_refresh(self, choose):
         self.enemy.attacks.filter(effect="DAMAGE").update(value=6, speed=2)
@@ -155,7 +192,7 @@ class PatrolTests(TestCase):
         self.assertTrue(result["battle"]["learned"])
         for _ in range(2):
             restored = self.client.get(path(game)).json()
-            self.assertEqual(restored, {**result, "event": None})
+            self.assertEqual(restored, {**result, "event": None, "rolls": []})
             self.assertFalse({"lessons", "patrols"} & restored.keys())
         self.assertEqual(choose.call_count, 2)
         self.assertEqual(self.hit(game, 2)["event"], "DEATH")
@@ -237,6 +274,7 @@ class PatrolTests(TestCase):
 
     @patch("expeditions.tactics.choose", side_effect=[1, 0, 0, 0])
     def test_shield_learns_from_prevented_damage_only_after_a_hit(self, choose):
+        self.d20.return_value = 11
         self.enemy.attacks.filter(effect="POISON").update(effect="DEFENSE", value=2, speed=2)
         game = assign(self.group, board(4, [instance(1, self.enemy)]))
         first = move(self.client, game, "RIGHT", 0).json()

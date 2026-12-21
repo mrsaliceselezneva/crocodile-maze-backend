@@ -12,8 +12,8 @@ def smart(monster: MonsterTemplate) -> bool:
 
 
 def _key(index: int, attack: MonsterAttack, player: dict) -> str:
-    # Не смешиваем удары по разной броне. Яд, защита и лечение от неё не зависят.
-    if attack.effect in (AttackEffect.POISON, AttackEffect.DEFENSE, AttackEffect.HEAL):
+    # Для всех атак d20 учитывает защиту цели.
+    if attack.effect in (AttackEffect.DEFENSE, AttackEffect.HEAL):
         return str(index)
     return f"{index}:{min(player['defense'], 4)}"
 

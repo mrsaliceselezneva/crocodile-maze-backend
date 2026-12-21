@@ -7,14 +7,16 @@ from django.db import connection, connections
 from django.test import TestCase, skipUnlessDBFeature
 from django.utils import timezone
 
+from core.management_api import StateConflict
 from users.models import Role, User
 from users.testing import RoleTransactionTestCase
 
 from .codeforces import CodeforcesError, Submission
 from .formula import MOSCOW, rewards_for
 from .group_services import MAX_STEPS
-from .models import CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership, StepBalance, StudyGroup
+from .models import CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership, StepBalance, StudentStats, StudyGroup
 from .rewards import DAY, RETRY, cleanup, status, sync
+from .stats import upgrade
 
 NOW = datetime(2026, 12, 10, tzinfo=MOSCOW)
 YESTERDAY = NOW - DAY
@@ -91,6 +93,7 @@ class RewardTests(TestCase):
         sync(self.student.pk)
         state = status(self.student)
         self.assertEqual((state["steps"], state["multiplier_tenths"]), (7 + 1 + 11, 12))
+        self.assertEqual(StudentStats.objects.get().points, 12)
         self.advance(days=1)
         self.fetch.side_effect = CodeforcesError("Сбой.")
         sync(self.student.pk)
@@ -101,6 +104,38 @@ class RewardTests(TestCase):
         sync(self.student.pk)
         state = status(self.student)
         self.assertEqual((state["steps"], state["streak"], state["multiplier_tenths"]), (19, 0, 11))
+
+    def test_points_carry_fractions_and_never_reissue_spent_points(self):
+        self.fetch.return_value = [entry("A")]
+        sync(self.student.pk)
+        self.advance(days=1)
+        self.fetch.return_value = [entry(str(i), NOW) for i in range(9)]
+        sync(self.student.pk)
+        stats = StudentStats.objects.get()
+        self.assertEqual((stats.points, stats.revision), (10, 2))
+        self.assertEqual(status(self.student)["remainder_tenths"], 9)
+        upgrade(self.student, "strength", stats.revision)
+        self.advance(days=1)
+        self.fetch.return_value = [entry("B", NOW + DAY)]
+        sync(self.student.pk)
+        sync(self.student.pk)
+        stats.refresh_from_db()
+        self.assertEqual((stats.points, stats.strength, stats.revision), (2, 2, 4))
+        self.assertEqual(StepBalance.objects.get().steps, 12)
+        with self.assertRaises(StateConflict):
+            upgrade(self.student, "strength", 3)
+
+    def test_steps_and_points_are_committed_together_after_retry(self):
+        self.fetch.return_value = [entry("A")]
+        with patch("expeditions.rewards.credit_points", side_effect=StateConflict("Сбой.")):
+            self.assertTrue(sync(self.student.pk).error)
+        self.assertFalse(StudentStats.objects.exists())
+        self.assertFalse(StepBalance.objects.exists())
+        self.assertFalse(CodeforcesSolve.objects.exists())
+        self.advance(minutes=2)
+        sync(self.student.pk)
+        self.assertEqual(StudentStats.objects.get().points, 1)
+        self.assertEqual(StepBalance.objects.get().steps, 1)
 
     def test_legacy_payments_and_duplicate_guard_relative_to_submission_time(self):
         bonus = {}
@@ -116,6 +151,7 @@ class RewardTests(TestCase):
         sync(self.student.pk)
         state = status(self.student)
         self.assertEqual((state["steps"], state["solved"], state["yesterday"]), (2, 2, 2))
+        self.assertEqual(StudentStats.objects.get().points, 2)
         self.assertEqual(CodeforcesSolve.objects.get(problem="repeat").accepted_at, NOON)
         self.advance(days=6)
         self.assertEqual(cleanup(), 3)
