@@ -98,6 +98,8 @@ class ItemCatalogTests(TestCase):
         url = self.create()
         item = self.client.get(url).json()
         self.assertEqual({key: item[key] for key in SWORD}, SWORD)
+        self.assertEqual(item["merchant_price"], 22)
+        self.assertEqual(self.client.get(ITEMS).json()["results"][0]["merchant_price"], 22)
         self.assertIsNone(item["image"])
         self.assertFalse(item["is_archived"])
         self.assertTrue(item["created_at"] and item["updated_at"])
@@ -107,6 +109,7 @@ class ItemCatalogTests(TestCase):
         self.assertEqual(self.client.get(url).json()["effects"], SWORD["effects"])
         cleared = self.client.patch(url, {"effects": []}, content_type=JSON)
         self.assertEqual(cleared.status_code, 200)
+        self.assertEqual(cleared.json()["merchant_price"], 18)
         self.assertEqual(self.client.get(url).json()["effects"], [])
         replacement = {**SWORD, "name": "Лук", "effects": [{"code": "range", "value": 3}]}
         self.assertEqual(self.client.put(url, replacement, content_type=JSON).status_code, 200)
@@ -121,6 +124,7 @@ class ItemCatalogTests(TestCase):
         self.assertEqual(response.status_code, 201)
         data = response.json()
         self.assertEqual((data["rarity"], data["action_type"], data["effects"]), ("COMMON", "QUICK", []))
+        self.assertIsNone(data["merchant_price"])
         for field in ("created_at", "updated_at"):
             self.assertTrue(data[field].endswith("+04:00"))
         self.assertEqual(data["size"], "SMALL")
@@ -151,6 +155,7 @@ class ItemCatalogTests(TestCase):
             {"damage": True},
             {"defense": 2},
             {"action_cost": 1},
+            {"merchant_price": 1},
             {"action_type": "SLOW"},
             {"action_type": 2},
             {"size": "MEDIUM"},

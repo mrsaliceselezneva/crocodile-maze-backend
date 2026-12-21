@@ -229,6 +229,7 @@ def _retreat(maze: Maze, progress: Progress) -> None:
 
 def _act(
     maze: Maze, progress: Progress, action: str, item_id: int | None, hand_id: int | None, now: datetime,
+    offer_index: int | None,
 ) -> str:
     cell = _cell(maze, progress, lock=True, opening=action == "OPEN")
     if not cell.enemy or progress.battle.get("remaining") != 1:
@@ -254,7 +255,7 @@ def _act(
         raise StateConflict("Сначала заверши бой.")
     if cell.kind != ObjectType.MERCHANT:
         raise StateConflict("На этой клетке нет торговца.")
-    progress.log.append(trade(progress, action, item_id, now))
+    progress.log.append(trade(progress, action, item_id, now, offer_index=offer_index))
     return action
 
 
@@ -262,7 +263,7 @@ def _act(
 def play(
     student: User, assignment_id: int, *, direction: str | None = None, revision: int | None = None,
     action: str | None = None, item_id: int | None = None, hand_id: int | None = None,
-    confirmed: bool = False, discard_ids: list[int] | None = None,
+    confirmed: bool = False, discard_ids: list[int] | None = None, offer_index: int | None = None,
 ) -> dict[str, Any]:
     changing = direction is not None or action is not None
     assignments = _assignments(student.pk)
@@ -356,7 +357,7 @@ def play(
     if not progress.battle and in_combat(student.pk, exclude_assignment=assignment.pk):
         raise StateConflict("Сначала заверши бой на другой карте.")
     if action is not None:
-        event = _act(maze, progress, action, item_id, hand_id, now)
+        event = _act(maze, progress, action, item_id, hand_id, now, offer_index)
         progress.actions += 1
         progress.save()
         return _state(assignment, progress, steps, now, event)

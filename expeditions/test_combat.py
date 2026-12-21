@@ -7,7 +7,7 @@ from django.test import TestCase, override_settings
 from catalog.models import ItemTemplate, MonsterReward, MonsterTemplate
 from inventory.models import InventoryItem
 from inventory.services import get_items, move_item
-from inventory.starter import POTION, item
+from inventory.starter import LARGE_POTION, POTION, item
 from users.testing import bearer_client
 
 from .models import Progress, StepBalance, StudentStats, StudyGroup
@@ -279,15 +279,51 @@ class CombatTests(TestCase):
         state = move(other, self.game, "RIGHT", 2).json()
         self.assertEqual((state["cell"], state["battle"], state["hero"]["coins"]), ("EMPTY", None, 0))
 
+    def check_bag_potion_at_nine_health(self, snapshot, value):
+        self.enemy.attacks.update(value=1)
+        bag = self.student.inventory.items
+        pocket = bag.get(slot="pocket_1")
+        selected = bag.create(slot="bag_1", snapshot=snapshot)
+        full = self.fight()
+        option = next(p for p in full["hero"]["potions"] if p["id"] == selected.pk)
+        self.assertEqual((option["name"], option["slot"], option["speed"], option["value"]),
+                         (snapshot["name"], "bag_1", 1, value))
+        self.act("USE", selected.pk, 409)
+        self.assertEqual(self.client.get(self.url).json(), {**full, "event": None})
+        wounded = self.act()
+        self.assertEqual((wounded["hero"]["health"], wounded["hero"]["max_health"]), (9, 10))
+        used = self.act("USE", selected.pk)
+        self.assertEqual((used["hero"]["health"], used["battle"]["remaining"], used["steps"]), (10, 1, 18))
+        self.assertEqual([p["id"] for p in used["hero"]["potions"]], [pocket.pk])
+        self.assertFalse(bag.filter(pk=selected.pk).exists())
+        self.assertIn("восстановлено 1 ед. здоровья", used["log"][-1])
+
+    def test_small_potion_heals_last_point_in_one_action_from_bag(self):
+        self.check_bag_potion_at_nine_health(POTION, 2)
+
+    def test_large_potion_heals_last_point_in_one_action_from_bag(self):
+        self.check_bag_potion_at_nine_health(LARGE_POTION, 5)
+
+    def test_large_potion_outside_combat_keeps_intellect_bonus(self):
+        StudentStats.objects.create(student=self.student, intellect=5)
+        Progress.objects.create(assignment=self.game, student=self.student, position=0, visited=[0], wounds=9)
+        large = self.student.inventory.items.create(slot="bag_1", snapshot=LARGE_POTION)
+        hero = self.client.get(self.url).json()["hero"]
+        self.assertCountEqual([p["value"] for p in hero["potions"]], [4, 7])
+        used = self.act("USE", large.pk)
+        self.assertEqual((used["hero"]["health"], used["steps"], used["battle"]), (8, 20, None))
+        self.assertFalse(self.student.inventory.items.filter(pk=large.pk).exists())
+
     def test_use_consumes_only_selected_bag_potion_even_with_legacy_snapshots(self):
         bag = self.student.inventory.items
         first, second = [
-            bag.create(slot=slot, snapshot={**POTION, "action_type": "FULL"})
+            bag.create(slot=slot, snapshot={**POTION, "name": "Зелье здоровья", "action_type": "FULL"})
             for slot in ("bag_1", "bag_2")
         ]
         pocket = bag.get(slot="pocket_1")
         foreign = get_items(self.other.pk)[1]
         state = self.fight()
+        self.assertEqual({p["name"] for p in state["hero"]["potions"]}, {POTION["name"]})
         self.assertCountEqual(
             [(p["id"], p["slot"], p["speed"]) for p in state["hero"]["potions"]],
             [(entry.pk, entry.slot, 1) for entry in (pocket, first, second)],

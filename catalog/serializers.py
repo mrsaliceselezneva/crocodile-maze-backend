@@ -23,6 +23,7 @@ from .models import (
     MonsterKind,
     MonsterTemplate,
 )
+from .pricing import EQUIPMENT, equipment_price
 from .services import AttackData, EffectData, save_item, save_monster
 from .stats import ATTACK_DEFAULTS, STAT_CODES, attack_stats
 
@@ -123,12 +124,19 @@ class ItemSerializer(TemplateSerializer):
         read_only=True, help_text="Только маленькие предметы помещаются в карман."
     )
     effects = ItemEffectSerializer(many=True, read_only=True)
+    merchant_price = serializers.SerializerMethodField()
+
+    @extend_schema_field(serializers.IntegerField(allow_null=True, min_value=1))
+    def get_merchant_price(self, obj: ItemTemplate) -> int | None:
+        if obj.category not in EQUIPMENT:
+            return None
+        return equipment_price(obj.rarity, obj.damage, obj.defense, obj.effects.count())
 
     class Meta:
         model = ItemTemplate
         fields = (
             "id", *ITEM_FIELDS, "image", "equipment_slot", "hands_required", "fits_in_pocket",
-            "is_usable", "is_equippable", "is_archived",
+            "is_usable", "is_equippable", "is_archived", "merchant_price",
             "created_at", "updated_at",
         )
         read_only_fields = fields

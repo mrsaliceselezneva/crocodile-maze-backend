@@ -31,8 +31,12 @@ def item(
 
 
 POTION = item(
-    "potion", "Зелье здоровья", "Настой рябины и целебных трав.",
+    "potion", "Маленькое зелье здоровья", "Настой рябины и целебных трав.",
     ItemCategory.CONSUMABLE, ActionType.QUICK, effect=("health", 2),
+)
+LARGE_POTION = item(
+    POTION["illustration"], "Большое зелье здоровья", "Большой флакон настоя рябины и целебных трав.",
+    ItemCategory.CONSUMABLE, ActionType.QUICK, size=ItemSize.LARGE, effect=("health", 5),
 )
 BOW = item(
     "bow", "Лук", "Двуручный лук из гибкого ясеня.",

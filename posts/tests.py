@@ -28,6 +28,7 @@ class PostTests(TestCase):
             import_module("posts.migrations.0005_combat_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0006_game_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0007_shared_encounters").update_rules(apps, connection.schema_editor())
+            import_module("posts.migrations.0008_merchant_rules").update_rules(apps, connection.schema_editor())
         cls.users = {
             code: User.objects.create_user(username=code.lower(), role=Role.objects.get(code=code))
             for code in ("STUDENT", "TEACHER", "ADMIN", "GUEST")
@@ -45,7 +46,7 @@ class PostTests(TestCase):
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
             self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
-            self.assertEqual(rules["revision"], 5)
+            self.assertEqual(rules["revision"], 6)
             self.assertGreater(rules["id"], 0)
             self.assertTrue(rules["is_rules"])
             self.assertEqual(rules["title"], "Правила лабиринта")
@@ -56,7 +57,8 @@ class PostTests(TestCase):
             self.assertIn("нижняя разворачивает тебя и возвращает на предыдущую клетку", rules["body"])
             self.assertIn("У торговца можно покупать вещи за золото.", rules["body"])
             self.assertIn("У каждого торговца один запас на всех игроков.", rules["body"])
-            self.assertIn("В полночь он пополняет запас", rules["body"])
+            self.assertIn("В полночь торговцы обновляют ассортимент независимо друг от друга", rules["body"])
+            self.assertIn("либо два маленьких зелья, либо два больших", rules["body"])
             self.assertIn("В полночь игра начинает начислять шаги", rules["body"])
             self.assertIn("у всей группы общие противники, включая мимиков", rules["body"])
             self.assertIn("исчезает для всех и возвращается в полночь", rules["body"])
@@ -64,7 +66,21 @@ class PostTests(TestCase):
             self.assertIn("Обычные сундуки у каждого свои", rules["body"])
             for outdated in ("по Москве", "московск", "местному времени", "UTC", "всё же войти", "свой бой"):
                 self.assertNotIn(outdated, rules["body"])
-            self.assertIn("двух зелий здоровья и трёх случайных предметов", rules["body"])
+            self.assertNotIn("двух зелий здоровья и трёх случайных предметов", rules["body"])
+            self.assertIn("одну ячейку, стоит 4 золотых и восстанавливает 2 единицы здоровья", rules["body"])
+            self.assertIn("две ячейки рюкзака, стоит 8 золотых и восстанавливает 5 единиц здоровья", rules["body"])
+            self.assertIn("оружие, броня или щиты, торговец трижды выбирает", rules["body"])
+            self.assertIn("Каждый выбор независим, поэтому вещи могут повторяться", rules["body"])
+            self.assertIn("один меч, на витрине будут три одинаковых меча", rules["body"])
+            self.assertIn("Если экипировки нет, на витрине только два зелья", rules["body"])
+            self.assertIn("Каждую копию предмета и каждое зелье покупают отдельно", rules["body"])
+            self.assertIn("Чем выше редкость, урон или защита предмета, тем он дороже", rules["body"])
+            self.assertIn("Дополнительные эффекты тоже повышают цену", rules["body"])
+            self.assertIn("У дорогой вещи меньше шансов попасть на витрину, чем у дешёвой", rules["body"])
+            self.assertIn("В бою это одно быстрое действие", rules["body"])
+            self.assertIn("зелье вернёт её и израсходуется целиком", rules["body"])
+            self.assertIn("На уровнях интеллекта 3 и 5 зелья восстанавливают ещё по единице здоровья", rules["body"])
+            self.assertIn("награды за все пропущенные дни по порядку", rules["body"])
             self.assertIn("У костра здоровье полностью восстанавливается.", rules["body"])
             self.assertIn("Если откажешься, прежняя точка возврата останется.", rules["body"])
             self.assertIn("«Баланс и начисления»", rules["body"])
@@ -98,6 +114,7 @@ class PostTests(TestCase):
             (2, "0004_update_rules", "0005_combat_rules"),
             (3, "0005_combat_rules", "0006_game_rules"),
             (4, "0006_game_rules", "0007_shared_encounters"),
+            (5, "0007_shared_encounters", "0008_merchant_rules"),
         ):
             migration = import_module(f"posts.migrations.{current}")
             seed = import_module(f"posts.migrations.{previous}").RULES.strip()
@@ -122,7 +139,10 @@ class PostTests(TestCase):
                 **before, "body": migration.RULES, "revision": revision + 1,
             })
         Post.objects.all().delete()
-        for name in ("0004_update_rules", "0005_combat_rules", "0006_game_rules", "0007_shared_encounters"):
+        for name in (
+            "0004_update_rules", "0005_combat_rules", "0006_game_rules",
+            "0007_shared_encounters", "0008_merchant_rules",
+        ):
             import_module(f"posts.migrations.{name}").update_rules(apps, connection.schema_editor())
             self.assertFalse(Post.objects.exists())
 

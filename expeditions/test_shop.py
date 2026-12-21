@@ -10,6 +10,8 @@ from django.test import TestCase, override_settings, skipUnlessDBFeature
 
 from catalog.models import ItemTemplate
 from inventory.models import Inventory
+from inventory.trade import _draw_equipment
+from inventory.starter import LARGE_POTION
 from inventory.services import get_items
 from users.testing import RoleTransactionTestCase, bearer_client
 
@@ -44,16 +46,15 @@ def buy(client, game, item_id, revision=1, **extra):
 
 
 def quantities(shop):
-    return {offer["id"]: offer["remaining"] for offer in shop["buy"]}
+    return [offer["remaining"] for offer in shop["buy"]]
 
 
 class SharedShopTests(TestCase):
     def setUp(self):
-        clock = patch(
+        self.clock = self.enterContext(patch(
             "expeditions.game.current_time", return_value=datetime(2027, 1, 19, 19, 59, 59, tzinfo=UTC),
-        )
-        self.clock = clock.start()
-        self.addCleanup(clock.stop)
+        ))
+        self.potion = self.enterContext(patch("inventory.trade.choice", return_value=0))
         group = StudyGroup.objects.create(name="Лес")
         self.game = market(group)
         self.url = path(self.game)
@@ -68,110 +69,128 @@ class SharedShopTests(TestCase):
         shop = move(self.alice, self.game).json()["shop"]
         self.assertEqual(shop, move(self.bob, self.game).json()["shop"])
         self.assertEqual(shop, self.alice.get(self.url).json()["shop"])
-        self.assertEqual(len(shop["buy"]), 4)
-        stock = quantities(shop)
-        self.assertEqual(len(stock), 4)
-        self.assertEqual(list(stock.values()), [2, 1, 1, 1])
-        self.assertTrue(all(pk >= 0 for pk in stock))
+        self.assertEqual(quantities(shop), [2, 1, 1, 1])
+        self.assertEqual([row["offer_index"] for row in shop["buy"]], list(range(4)))
         selected = shop["buy"][1]["id"]
-        hidden = next(row.pk for row in self.catalog if row.pk not in stock)
+        hidden = next(row.pk for row in self.catalog if row.pk not in {o["id"] for o in shop["buy"]})
         self.assertEqual(buy(self.alice, self.game, hidden).status_code, 409)
-        self.assertEqual(buy(self.alice, self.game, -1).status_code, 409)
         self.assertEqual(buy(self.alice, self.game, selected, price=0).status_code, 400)
         self.assertEqual(buy(self.alice, self.game, selected, remaining=5).status_code, 400)
+        self.assertEqual(buy(self.alice, self.game, selected, offer_index=0).status_code, 409)
+        self.assertEqual(buy(self.alice, self.game, selected, offer_index=4).status_code, 400)
         self.assertEqual(self.alice.get(self.url).json()["shop"], shop)
-        self.assertEqual(buy(self.alice, self.game, selected).json()["hero"]["coins"], 36)
-        self.assertEqual(buy(self.bob, self.game, selected).status_code, 409)
+        self.assertEqual(buy(self.alice, self.game, selected, offer_index=1).json()["hero"]["coins"], 36)
+        self.assertEqual(buy(self.bob, self.game, selected, offer_index=1).status_code, 409)
         self.assertEqual(buy(self.alice, self.game, 0, 2).json()["shop"]["buy"][0]["remaining"], 1)
         self.assertEqual(buy(self.bob, self.game, 0).json()["hero"]["coins"], 36)
         self.assertEqual(buy(self.bob, self.game, 0, 2).status_code, 409)
         state = self.bob.get(self.url).json()
         self.assertEqual((state["revision"], state["steps"], state["hero"]["coins"]), (2, 9, 36))
-        self.assertEqual(quantities(state["shop"]), {**stock, 0: 0, selected: 0})
+        self.assertEqual(quantities(state["shop"]), [0, 0, 1, 1])
 
     def test_midnight_utc_plus_four_and_independent_merchants(self):
         first = move(self.alice, self.game).json()["shop"]
         self.assertEqual(first["resets_at"], "2027-01-20T00:00:00+04:00")
         self.assertEqual(buy(self.alice, self.game, 0).status_code, 200)
+        self.potion.return_value = -4
         other = move(self.alice, self.game, "RIGHT", 2).json()["shop"]
-        self.assertEqual(quantities(other)[0], 2)
+        self.assertEqual((other["buy"][0]["id"], quantities(other)[0]), (-4, 2))
         back = move(self.alice, self.game, "LEFT", 3).json()["shop"]
-        self.assertEqual(quantities(back)[0], 1)
+        self.assertEqual((back["buy"][0]["id"], quantities(back)[0]), (0, 1))
         group = StudyGroup.objects.create(name="Другая группа")
         game = assign(group, self.game.maze)
         outsider = bearer_client(customer("other", group))
         self.assertEqual(quantities(move(outsider, game).json()["shop"])[0], 2)
         ItemTemplate.objects.update(is_active=False)
         added = ItemTemplate.objects.create(name="Новый", category="ARMOR", defense=2)
-        self.assertEqual(quantities(self.alice.get(self.url).json()["shop"]), {0: 1})
+        self.assertEqual(quantities(self.alice.get(self.url).json()["shop"]), [1])
         self.clock.return_value += timedelta(seconds=1)
         self.assertEqual(buy(self.alice, self.game, 0, 4).status_code, 409)
         state = self.alice.get(self.url).json()
-        refreshed = quantities(state["shop"])
-        self.assertEqual((refreshed.pop(0), refreshed.pop(added.pk)), (2, 1))
-        self.assertEqual(len(refreshed), 2)
-        self.assertTrue(set(refreshed) <= {-1, -2, -3})
+        self.assertEqual([row["id"] for row in state["shop"]["buy"]], [-4, added.pk, added.pk, added.pk])
+        self.assertEqual(quantities(state["shop"]), [2, 1, 1, 1])
         self.assertEqual(state["shop"]["resets_at"], "2027-01-21T00:00:00+04:00")
         self.assertEqual((state["revision"], state["hero"]["coins"]), (4, 36))
         self.assertEqual(DailyShop.objects.count(), 3)
 
-    def test_short_catalog_offers_only_drawn_basic_items_and_charges_once(self):
-        ItemTemplate.objects.exclude(pk=self.catalog[0].pk).update(is_active=False)
-        shop = move(self.alice, self.game).json()["shop"]
-        selected = {row["id"]: row for row in shop["buy"] if row["id"] < 0}
-        self.assertEqual(len(selected), 2)
-        [missing] = {-1, -2, -3}.difference(selected)
-        self.assertEqual(buy(self.alice, self.game, missing).status_code, 409)
-        self.assertEqual(buy(self.alice, self.game, -4).status_code, 400)
-        self.assertIsNone(self.bob.get(self.url).json()["shop"])
-        self.assertEqual(move(self.bob, self.game).json()["shop"], shop)
-        for (pk, row), client in zip(selected.items(), [self.alice, self.bob]):
-            used = buy(client, self.game, pk).json()
-            self.assertEqual(quantities(used["shop"])[pk], 0)
-            self.assertEqual(used["hero"]["coins"], 36)
-            items = client.get("/api/inventory/").json()["items"]
-            acquired = next(entry for entry in items if entry["slot"] == "bag_1")
-            self.assertGreater(acquired["id"], 0)
-            self.assertEqual(acquired["item"]["name"], row["name"])
-            self.assertEqual(buy(client, self.game, pk, revision=2).status_code, 409)
-
-    def test_no_catalog_gives_a_functional_shield_bow_and_dagger(self):
+    def test_single_sword_fills_three_independent_slots(self):
         ItemTemplate.objects.all().delete()
-        goods = {row["id"]: row for row in move(self.alice, self.game).json()["shop"]["buy"]}
-        self.assertEqual(set(goods), {0, -1, -2, -3})
-        self.assertEqual((goods[-1]["damage"], goods[-2]["damage"]), (1, 2))
-        self.assertEqual((goods[-1]["size"], goods[-2]["size"]), ("SMALL", "LARGE"))
-        self.assertEqual((goods[-3]["category"], goods[-3]["defense"]), ("SHIELD", 1))
-        self.assertEqual(buy(self.alice, self.game, -3).status_code, 200)
-        self.assertFalse(ItemTemplate.objects.exists())
+        sword = ItemTemplate.objects.create(
+            name="Меч", category="WEAPON", damage=10, is_equippable=True, equipment_slot="hands",
+        )
+        shop = move(self.alice, self.game).json()["shop"]
+        self.assertEqual([row["id"] for row in shop["buy"]], [0, sword.pk, sword.pk, sword.pk])
+        self.assertEqual([row["price"] for row in shop["buy"]], [4, 13, 13, 13])
+        for pk in (-1, -2, -3, -4):
+            self.assertEqual(buy(self.alice, self.game, pk).status_code, 409)
+        self.assertEqual(move(self.bob, self.game).json()["shop"], shop)
+        first = buy(self.alice, self.game, sword.pk, offer_index=2).json()
+        self.assertEqual(quantities(first["shop"]), [2, 1, 0, 1])
+        self.assertEqual(first["hero"]["coins"], 27)
+        self.assertEqual(buy(self.bob, self.game, sword.pk, offer_index=2).status_code, 409)
+        second = buy(self.bob, self.game, sword.pk, offer_index=3).json()
+        self.assertEqual(quantities(second["shop"]), [2, 1, 0, 0])
+        last = buy(self.alice, self.game, sword.pk, revision=2, offer_index=1).json()
+        self.assertEqual(quantities(last["shop"]), [2, 0, 0, 0])
+        self.assertEqual(last["hero"]["coins"], 14)
 
-    def test_catalog_consumables_cannot_replace_equipment_or_add_a_third_potion(self):
+    def test_large_potion_pair_and_insufficient_room(self):
+        self.potion.return_value = -4
         ItemTemplate.objects.all().delete()
         potion = ItemTemplate.objects.create(name="Настой", category="CONSUMABLE")
         shop = move(self.alice, self.game).json()["shop"]
-        self.assertEqual(quantities(shop), {0: 2, -1: 1, -2: 1, -3: 1})
-        self.assertCountEqual([row["category"] for row in shop["buy"]], [
-            "CONSUMABLE", "WEAPON", "WEAPON", "SHIELD",
-        ])
+        self.assertEqual(quantities(shop), [2])
+        row = shop["buy"][0]
+        self.assertEqual((row["id"], row["effects"], row["size"], row["price"], row["action_type"]),
+                         (-4, LARGE_POTION["effects"], "LARGE", 8, "QUICK"))
         self.assertEqual(buy(self.alice, self.game, potion.pk).status_code, 409)
+        bought = buy(self.alice, self.game, -4, offer_index=0).json()
+        self.assertEqual((quantities(bought["shop"]), bought["hero"]["coins"]), ([1], 32))
+        entry = Inventory.objects.get(owner__username="alice").items.get(slot="bag_1")
+        self.assertEqual(entry.snapshot, LARGE_POTION)
+        self.assertEqual(buy(self.alice, self.game, -4, revision=2, offer_index=0).status_code, 409)
+        self.assertEqual(quantities(move(self.bob, self.game).json()["shop"]), [1])
+        self.assertEqual(quantities(buy(self.bob, self.game, -4).json()["shop"]), [0])
+        self.assertEqual(self.alice.get(self.url).json()["hero"]["coins"], 32)
 
-    def test_weapons_shields_and_armor_fill_the_three_slots(self):
+    def test_legacy_slots_preserve_purchases_without_rerolling_real_offers(self):
+        pk = self.catalog[0].pk
+        ItemTemplate.objects.exclude(pk=pk).delete()
+        shop = DailyShop.objects.create(
+            assignment=self.game, position=3, day=self.clock.return_value.date(), offers=[
+                {"id": 0, "remaining": 1}, {"id": pk, "remaining": 0},
+                {"id": -1, "remaining": 1}, {"id": -3, "remaining": 0},
+            ],
+        )
+        shown = move(self.alice, self.game).json()["shop"]
+        self.assertEqual([row["id"] for row in shown["buy"]], [0, pk, pk, pk])
+        self.assertEqual(quantities(shown), [1, 0, 1, 0])
+        shop.refresh_from_db()
+        self.assertEqual(shop.offers[2], {"id": pk, "remaining": 1})
+        self.assertEqual(move(self.bob, self.game).json()["shop"], shown)
+        self.potion.assert_not_called()
+
+    def test_all_equipment_enters_every_draw_with_weight_inverse_to_price(self):
         ItemTemplate.objects.exclude(pk=self.catalog[0].pk).delete()
         weapon = ItemTemplate.objects.create(
             name="Копьё", category="WEAPON", damage=3, is_equippable=True, equipment_slot="hands",
         )
         shield = ItemTemplate.objects.create(
-            name="Щит", category="SHIELD", defense=3, is_equippable=True, equipment_slot="hands",
+            name="Щит", category="SHIELD", defense=3, is_equippable=True, equipment_slot="hands", rarity="RARE",
         )
+        shield.effects.create(code="speed", value=1)
         ItemTemplate.objects.create(name="Настой", category="CONSUMABLE")
-        shop = move(self.alice, self.game).json()["shop"]
-        self.assertEqual(quantities(shop), {0: 2, weapon.pk: 1, shield.pk: 1, self.catalog[0].pk: 1})
+        with patch("inventory.trade.choices", return_value=[weapon.pk] * 3) as draw:
+            self.assertEqual(_draw_equipment(3), [weapon.pk] * 3)
+        self.assertEqual(draw.call_args.kwargs["k"], 3)
+        weights = dict(zip(draw.call_args.args[0], draw.call_args.kwargs["weights"]))
+        self.assertEqual(weights, {self.catalog[0].pk: 1/4, weapon.pk: 1/6, shield.pk: 1/16})
 
     def test_only_active_items_on_todays_shelf_expose_an_image(self):
         with TemporaryDirectory() as root, override_settings(MEDIA_ROOT=root):
             for item in self.catalog:
                 item.image.save("armor.png", ContentFile(b"image"))
-            stock = quantities(move(self.alice, self.game).json()["shop"])
+            stock = {row["id"] for row in move(self.alice, self.game).json()["shop"]["buy"]}
             for item in self.catalog:
                 url = self.url + f"offer-image/{item.pk}/"
                 response = self.alice.get(url)
@@ -202,7 +221,7 @@ class ConcurrentShopTests(RoleTransactionTestCase):
                 barrier.wait()
                 fresh = client.get(path(game)).json()["shop"]
                 self.assertEqual(fresh["resets_at"], "2027-01-21T00:00:00+04:00")
-                response = client.get(path(game)) if read else buy(client, game, item.pk)
+                response = client.get(path(game)) if read else buy(client, game, item.pk, offer_index=2)
                 return response.status_code
             finally:
                 connections.close_all()
@@ -213,4 +232,4 @@ class ConcurrentShopTests(RoleTransactionTestCase):
             self.assertEqual(reader.result(), 200)
         states = [client.get(path(game)).json() for client in clients]
         self.assertCountEqual([state["hero"]["coins"] for state in states], [36, 40, 40])
-        self.assertTrue(all(quantities(state["shop"])[item.pk] == 0 for state in states))
+        self.assertTrue(all(quantities(state["shop"]) == [2, 1, 0, 1] for state in states))

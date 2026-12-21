@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from catalog.models import ActionType, AttackEffect, ItemCategory, MonsterTemplate
 from catalog.rewards import award_victory
-from catalog.stats import attack_stats, weapon_stats
+from catalog.stats import attack_stats
 from core.management_api import StateConflict
 from inventory.models import ARMOR, BAG, HANDS, POCKETS, InventoryItem
 from inventory.rules import move_plan, playable_snapshot
@@ -23,10 +23,6 @@ FLEE_CHANCE = 35
 DAMAGE_EFFECTS = ("attack", "fire", "cold_damage", "poison")
 
 
-def speed(item: dict[str, Any]) -> int:
-    return 1 if playable_snapshot(item)["action_type"] == ActionType.QUICK else 2
-
-
 def equipment(items: list[InventoryItem], progress: Progress) -> dict[str, Any]:
     stats = stats_for(progress.student_id)
     armor = [entry.snapshot for entry in items if entry.slot in ARMOR]
@@ -35,14 +31,15 @@ def equipment(items: list[InventoryItem], progress: Progress) -> dict[str, Any]:
     bonus = sum(effect(item, *DAMAGE_EFFECTS) for item in armor)
     weapons, shields, potions = [], [], []
     for entry in items:
-        item = entry.snapshot
+        item = playable_snapshot(entry.snapshot)
         option = {
-            "id": entry.pk, "name": item["name"], "speed": speed(item),
+            "id": entry.pk, "name": item["name"],
+            "speed": 1 if item["action_type"] == ActionType.QUICK else 2,
             "description": item["description"],
         }
         if entry.slot in HANDS and item["category"] == ItemCategory.WEAPON:
             damage = (item["damage"] or 0) + bonus + effect(item, *DAMAGE_EFFECTS)
-            stat = max(weapon_stats(item), key=stats.__getitem__)
+            stat = max(item["allowed_stats"], key=stats.__getitem__)
             weapons.append({**option, "value": max(1, damage), "stat": stat, "bonus": stats[stat]})
         if entry.slot in HANDS and item["category"] == ItemCategory.SHIELD:
             protection = (item["defense"] or 0) + effect(item, "defense")

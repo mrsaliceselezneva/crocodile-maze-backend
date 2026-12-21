@@ -18,7 +18,7 @@ from users.testing import RoleTransactionTestCase, bearer_client
 from .models import Inventory, InventoryItem
 from .rules import destinations
 from .services import get_items, in_combat, move_item
-from .starter import POTION, item
+from .starter import LARGE_POTION, POTION, item
 
 INVENTORY = "/api/inventory/"
 MOVE = f"{INVENTORY}move/"
@@ -82,6 +82,8 @@ class InventoryTests(TestCase):
         self.assertEqual((bow["size"], bow["hands_required"], bow["damage"]), ("LARGE", 2, 2))
         self.assertEqual((dagger["hands_required"], dagger["damage"]), (1, 1))
         self.assertFalse(bow["fits_in_pocket"])
+        self.assertEqual((potion["name"], potion["size"]), ("Маленькое зелье здоровья", "SMALL"))
+        self.assertTrue(potion["fits_in_pocket"])
         self.assertEqual(potion["effects"], [{"code": "health", "value": 2}])
         self.assertEqual([bow["action_type"], potion["action_type"], dagger["action_type"]],
                          ["FULL", "QUICK", "QUICK"])
@@ -94,6 +96,35 @@ class InventoryTests(TestCase):
         self.student.inventory.items.all().delete()
         self.assertEqual(self.contents(), [])
         self.assertEqual(self.admin.inventory.items.count(), 3)
+
+    def test_large_potion_occupies_both_bag_slots_and_cannot_move_to_a_pocket(self) -> None:
+        self.contents()
+        large = self.student.inventory.items.create(slot="bag_1", snapshot=LARGE_POTION)
+        row = next(entry for entry in self.contents() if entry["id"] == large.pk)
+        potion = row["item"]
+        self.assertEqual((potion["name"], potion["illustration"]), ("Большое зелье здоровья", "potion"))
+        self.assertEqual((potion["size"], potion["action_type"]), ("LARGE", "QUICK"))
+        self.assertEqual(potion["effects"], [{"code": "health", "value": 5}])
+        self.assertFalse(potion["fits_in_pocket"])
+        self.assertEqual(row["destinations"], [])
+        for slot in ("bag_1", "bag_2"):
+            self.move("dagger", slot, 409)
+        blocked = self.client.post(MOVE, {"id": large.pk, "slot": "pocket_1"}, content_type=JSON)
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(self.student.inventory.items.get(pk=large.pk).slot, "bag_1")
+
+    def test_only_the_old_standard_potion_gets_the_new_label(self) -> None:
+        self.contents()
+        old = {**POTION, "name": "Зелье здоровья", "action_type": "FULL"}
+        items = self.student.inventory.items
+        items.filter(slot="pocket_1").update(snapshot=old)
+        items.create(slot="bag_1", snapshot={**old, "id": 42})
+        items.create(slot="bag_2", snapshot={**old, "name": "Зелье травника"})
+        names = {row["slot"]: row["item"]["name"] for row in self.contents()}
+        self.assertEqual(names["pocket_1"], POTION["name"])
+        self.assertEqual(names["bag_1"], "Зелье здоровья")
+        self.assertEqual(names["bag_2"], "Зелье травника")
+        self.assertEqual(items.get(slot="pocket_1").snapshot, old)
 
     def test_permissions_and_ownership(self) -> None:
         session = Client()

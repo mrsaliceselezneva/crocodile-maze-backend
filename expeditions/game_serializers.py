@@ -33,6 +33,10 @@ class GameActionSerializer(StrictSerializer):
         min_value=min(BASIC_GOODS), max_value=2**63 - 1, required=False,
         help_text="Для BUY передайте ID из shop.buy. Отрицательные номера допустимы только при покупке.",
     )
+    offer_index = JsonInteger(
+        min_value=0, max_value=3, required=False,
+        help_text="Для BUY номер конкретной позиции из shop.buy, в том числе при одинаковых предметах.",
+    )
     hand_id = JsonInteger(min_value=1, max_value=2**63 - 1, required=False)
     discard_ids = serializers.ListField(
         child=JsonInteger(min_value=1, max_value=2**63 - 1), max_length=2, required=False,
@@ -40,6 +44,8 @@ class GameActionSerializer(StrictSerializer):
     )
 
     def validate(self, attrs):
+        if "offer_index" in attrs and attrs["action"] != "BUY":
+            raise serializers.ValidationError({"offer_index": ["Позицию торговца указывают только при покупке."]})
         if ("hand_id" in attrs) != (attrs["action"] == "SWAP"):
             raise serializers.ValidationError({"hand_id": ["Предмет в руке указывается только для обмена."]})
         if attrs["action"] in ("OPEN", "DODGE", "FLEE", "END_TURN", "RESPAWN", *CAMP_ACTIONS):
@@ -190,6 +196,7 @@ class HeroSerializer(serializers.Serializer):
 
 
 class ShopOfferSerializer(OfferSerializer):
+    offer_index = serializers.IntegerField(min_value=0, max_value=3)
     remaining = serializers.IntegerField(min_value=0, max_value=2, help_text="Общий остаток до полуночи.")
 
 

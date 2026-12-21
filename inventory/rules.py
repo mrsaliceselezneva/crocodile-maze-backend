@@ -5,6 +5,7 @@ from catalog.stats import weapon_stats
 from core.management_api import StateConflict
 
 from .models import ARMOR, BAG, HANDS, POCKETS, SLOTS, InventoryItem
+from .starter import POTION
 
 
 def playable_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -12,6 +13,13 @@ def playable_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     data = {**snapshot, "allowed_stats": weapon_stats(snapshot)}
     if data.get("category") == ItemCategory.CONSUMABLE:
         data["action_type"] = ActionType.QUICK
+        # Уточняем название прежнего базового зелья, сохраняя снимок и названия из каталога.
+        if (
+            data.get("id") is None and data.get("illustration") == POTION["illustration"]
+            and data.get("name") == "Зелье здоровья" and data.get("size") == ItemSize.SMALL
+            and data.get("effects") == POTION["effects"]
+        ):
+            data["name"] = POTION["name"]
     return data
 
 

@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.db import connections, transaction
@@ -39,12 +40,13 @@ class TradeTests(TestCase):
     def setUp(self) -> None:
         self.owner = self.player.pk
         self.time = now()
+        self.enterContext(patch("inventory.trade.choice", return_value=0))
 
-    def test_empty_catalog_offers_basic_gear_without_creating_templates(self) -> None:
+    def test_empty_catalog_offers_only_potions_without_creating_templates(self) -> None:
         self.assertEqual(wallet(self.owner), {"coins": 0})
         shop = merchant(self.progress, self.time)
         self.assertEqual(set(shop), {"buy", "resets_at"})
-        self.assertCountEqual([row["id"] for row in shop["buy"]], [0, -1, -2, -3])
+        self.assertCountEqual([row["id"] for row in shop["buy"]], [0])
         self.assertEqual(shop["buy"][0]["id"], 0)
         self.assertEqual(shop["buy"][0]["effects"], POTION["effects"])
         self.assertEqual(shop["buy"][0]["action_type"], "QUICK")
@@ -84,12 +86,14 @@ class TradeTests(TestCase):
         )
         item.effects.create(code="luck", value=1.5)
         goods = merchant(self.progress, self.time)["buy"]
-        self.assertEqual([offer for offer in goods if offer["id"] > 0], [{
+        self.assertEqual([offer["id"] for offer in goods], [0, item.pk, item.pk, item.pk])
+        self.assertEqual(goods[1], {
+            "offer_index": 1,
             "id": item.pk, "name": "Панцирь", "category": "ARMOR", "description": "Чешуя",
-            "price": 16, "rarity": "RARE", "effects": [{"code": "luck", "value": 1.5}],
+            "price": 15, "rarity": "RARE", "effects": [{"code": "luck", "value": 1.5}],
             "size": "SMALL", "damage": None, "defense": 2, "action_type": "FULL", "slot": "",
             "illustration": None, "has_image": False, "remaining": 1, "allowed_stats": [],
-        }])
+        })
         for unavailable in (hidden.pk, archived.pk, potion.pk, item.pk + 100):
             with self.assertRaises(StateConflict):
                 trade(self.progress, "BUY", unavailable, self.time)
@@ -98,7 +102,7 @@ class TradeTests(TestCase):
         owned = self.player.inventory.items.get(slot="bag_1")
         self.assertEqual(owned.snapshot["action_type"], "FULL")
         self.assertEqual(owned.snapshot["effects"], [{"code": "luck", "value": 1.5}])
-        self.assertEqual(wallet(self.owner)["coins"], 14)
+        self.assertEqual(wallet(self.owner)["coins"], 15)
 
     def test_old_potion_snapshots_are_quick_in_loot(self) -> None:
         get_items(self.owner)
@@ -158,7 +162,7 @@ class TradeTests(TestCase):
         pending = self.player.inventory.pending.create(snapshot=snapshot)
         self.assertEqual(wallet(self.owner), {"coins": 10})
         self.assertCountEqual(
-            [offer["id"] for offer in merchant(self.progress, self.time)["buy"]], [0, -1, -2, -3],
+            [offer["id"] for offer in merchant(self.progress, self.time)["buy"]], [0],
         )
         for action, pk in (("BUY", ring.pk), ("CLAIM", pending.pk)):
             with self.assertRaises(StateConflict):
@@ -202,7 +206,8 @@ class ConcurrentTradeTests(RoleTransactionTestCase):
     def test_parallel_purchases_spend_the_same_coins_only_once(self) -> None:
         user = student("alice")
         progress, moment = visit(user), now()
-        merchant(progress, moment)
+        with patch("inventory.trade.choice", return_value=0):
+            merchant(progress, moment)
         get_items(user.pk)
         InventoryItem.objects.filter(inventory_id=user.pk, slot="pocket_2").delete()
         Inventory.objects.filter(pk=user.pk).update(coins=4)
