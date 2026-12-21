@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib import admin
 from django.urls import include, path
 from drf_spectacular.views import (
@@ -21,13 +22,6 @@ admin_api.register("items", ItemViewSet, basename="admin-item")
 admin_api.register("monsters", MonsterViewSet, basename="admin-monster")
 
 urlpatterns = [
-    path("admin/", admin.site.urls),
-    path(
-        "api/docs/",
-        SpectacularSwaggerView.as_view(url_name="schema"),
-        name="swagger-ui",
-    ),
-    path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
     path("", include("core.urls")),
     path("api/auth/", include("users.urls")),
     path("api/posts/", PostsView.as_view(), name="posts"),
@@ -39,3 +33,10 @@ urlpatterns = [
     path("api/game/", include("expeditions.game_urls")),
     path("api/admin/", include(admin_api.urls)),
 ]
+
+if settings.ENABLE_INTERNAL_TOOLS:
+    urlpatterns += [
+        path("admin/", admin.site.urls),
+        path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
+        path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
+    ]

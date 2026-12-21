@@ -16,6 +16,7 @@ from inventory.trade import receive_reward, wallet
 from . import dice, magic, tactics
 from .equipment import current_health, current_mana, effect, health_limit, mana_limit
 from .models import MonsterExperience, Progress
+from .pilot import PilotCounters
 from .stats import credit_points, stats_for
 
 DODGE_CHANCE = 60
@@ -363,7 +364,7 @@ def _hit(progress: Progress, monster: MonsterTemplate, player: dict, weapon: dic
 
 def fight(
     progress: Progress, monster: MonsterTemplate | None, action: str,
-    item_id: int | None, hand_id: int | None,
+    item_id: int | None, hand_id: int | None, *, metrics: PilotCounters | None = None,
 ) -> str:
     if action != "USE" and not monster:
         raise StateConflict("На этой клетке нет противника.")
@@ -371,6 +372,11 @@ def fight(
         raise StateConflict("Это действие доступно только в бою.")
     items = get_items(progress.student_id)
     player = equipment(items, progress)
+    if metrics is not None and action in ("ATTACK", "GUARD", "CAST", "USE"):
+        # Снимок уже прочитан, после USE экземпляр будет удалён.
+        used = next((entry for entry in items if entry.pk == item_id), None)
+        if used:
+            metrics.item(action, used.snapshot)
     if monster:
         progress.battle = _current_battle(monster, progress)
         player["defense"] += progress.battle["guard"]

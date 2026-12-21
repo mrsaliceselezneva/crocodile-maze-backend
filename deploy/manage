@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Ручные команды под тем же пользователем и с теми же настройками, что у службы.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+exec .venv/bin/python -c '
+import os, sys
+from dotenv import load_dotenv
+from django.core.management import execute_from_command_line
+
+if not load_dotenv("/etc/maze/maze.env", override=True, interpolate=False):
+    sys.exit("Не удалось прочитать /etc/maze/maze.env.")
+os.environ["DJANGO_SETTINGS_MODULE"] = "config.production"
+execute_from_command_line(["manage.py", *sys.argv[1:]])
+' "$@"

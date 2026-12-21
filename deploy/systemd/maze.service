@@ -1,0 +1,25 @@
+[Unit]
+Description=Crocodile Maze API
+After=network.target postgresql.service
+Wants=postgresql.service maze-rewards.service maze-backup.timer
+
+[Service]
+Type=simple
+User=maze
+WorkingDirectory=/srv/maze/backend
+EnvironmentFile=/etc/maze/maze.env
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=/srv/maze/backend/.venv/bin/python manage.py check --deploy --database default
+ExecStartPre=/srv/maze/backend/.venv/bin/python manage.py migrate --check
+ExecStart=/srv/maze/backend/.venv/bin/gunicorn config.wsgi:application --bind 127.0.0.1:8000 --workers 2 --threads 4 --timeout 45 --error-logfile -
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/maze/media
+
+[Install]
+WantedBy=multi-user.target

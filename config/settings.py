@@ -1,4 +1,5 @@
 import os
+import secrets
 from datetime import timedelta
 from pathlib import Path
 
@@ -9,15 +10,14 @@ from .game_time import GAME_ZONE
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-load_dotenv(BASE_DIR / ".env")
+# Боевой процесс получает переменные от systemd. Локальный .env в него не подмешиваем.
+if os.environ.get("DJANGO_SETTINGS_MODULE") != "config.production":
+    load_dotenv(BASE_DIR / ".env")
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = "django-insecure-03o#9&c#$h%h5-d=re_o*2e1s4wvqn=!wj_uy#^ds2e*qxfg2u"
-
-# SECURITY WARNING: don't run with debug turned on in production!
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY") or secrets.token_urlsafe(64)
 DEBUG = True
-
 ALLOWED_HOSTS: list[str] = []
+ENABLE_INTERNAL_TOOLS = True
 
 # Application definition
 
@@ -70,6 +70,8 @@ SPECTACULAR_SETTINGS = {
         "MazeStatusEnum": "maze.models.MazeStatus",
         "MazeWriteStatusEnum": "maze.serializers.WRITABLE_STATUSES",
         "RoleEnum": "users.models.Role.Code",
+        "GrantResourceEnum": "expeditions.models.StepGrant.Resource",
+        "PotionResourceEnum": ["health", "mana"],
         "UserCreationRoleEnum": "users.management_serializers.ADMISSION_ROLE_CHOICES",
     },
     "TITLE": "API Crocodile Maze",
@@ -139,9 +141,7 @@ AUTH_PASSWORD_VALIDATORS = [
     {
         "NAME": "django.contrib.auth.password_validation.NumericPasswordValidator",
     },
-    {
-        "NAME": "users.validators.PasswordCharactersValidator"}
-    ,
+    {"NAME": "users.validators.PasswordCharactersValidator"},
 ]
 
 # Internationalization

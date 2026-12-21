@@ -4,5 +4,10 @@ __pycache__/
 db.sqlite3
 .idea/
 .env
+.env.*
+*.env
+*.dump
+*.tar.gz
+staticfiles/
 schema.yml
 media/

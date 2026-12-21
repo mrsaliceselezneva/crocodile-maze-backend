@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Crocodile Maze backup at 02:15 UTC+4
+
+[Timer]
+OnCalendar=*-*-* 22:15:00 UTC
+Persistent=true
+Unit=maze-backup.service
+
+[Install]
+WantedBy=timers.target

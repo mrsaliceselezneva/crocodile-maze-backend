@@ -23,6 +23,7 @@ from .game_rules import CAMP_ACTIONS, DIRECTIONS, destination, earlier_open, exi
 from .group_services import credit_steps
 from .models import Assignment, Membership, Progress, StepBalance
 from .patrol import advance, mark_victory, object_at_player, prepare_day
+from .pilot import PilotCounters
 
 
 def _assignments(student_id: int) -> QuerySet[Assignment]:
@@ -227,7 +228,7 @@ def _retreat(maze: Maze, progress: Progress) -> None:
 
 def _act(
     maze: Maze, progress: Progress, action: str, item_id: int | None, hand_id: int | None, now: datetime,
-    offer_index: int | None,
+    offer_index: int | None, metrics: PilotCounters,
 ) -> str:
     cell = _cell(maze, progress, lock=True, opening=action == "OPEN")
     if action == "CAST" or not cell.enemy or progress.battle.get("remaining") != 1:
@@ -243,7 +244,12 @@ def _act(
     if action in ("ATTACK", "CAST", "USE", "SWAP", "GUARD", "DODGE", "FLEE", "END_TURN"):
         if cell.enemy and progress.battle and cell.home is not None:
             progress.battle["home"] = cell.home
-        event = fight(progress, cell.enemy, action, item_id, hand_id)
+        event = fight(progress, cell.enemy, action, item_id, hand_id, metrics=metrics)
+        if cell.enemy and event == "DEATH":
+            metrics.result("DEATH", cell.enemy.pk)
+        if cell.enemy and action == "FLEE":
+            escaped = event == "FLEE" and not progress.battle
+            metrics.result("ESCAPE" if escaped else "FAILED_ESCAPE", cell.enemy.pk)
         if event == "VICTORY":
             mark_victory(progress.assignment, cell.home, now)
         if event == "FLEE" and not progress.battle:
@@ -261,6 +267,7 @@ def _act(
                      and entry.snapshot["category"] == "TENT"), None)
         if not tent:
             raise StateConflict("В рюкзаке нет такой палатки.")
+        metrics.item("PITCH", tent.snapshot)
         tent.delete()
         progress.tent_day = midnight(now).date()
         progress.log.append("Палатка установлена.")
@@ -378,10 +385,13 @@ def play(
     if not progress.battle and in_combat(student.pk, exclude_assignment=assignment.pk):
         raise StateConflict("Сначала заверши бой на другой карте.")
     if action is not None:
-        event = _act(maze, progress, action, item_id, hand_id, now, offer_index)
+        metrics = PilotCounters()
+        event = _act(maze, progress, action, item_id, hand_id, now, offer_index, metrics)
         progress.actions += 1
         progress.save()
-        return _state(assignment, progress, steps, now, event)
+        result = _state(assignment, progress, steps, now, event)
+        metrics.save(now)
+        return result
 
     if _cell(maze, progress, lock=True).enemy:
         raise StateConflict("Сначала заверши бой.")
@@ -432,4 +442,9 @@ def play(
     balance.steps -= 1
     balance.save(update_fields=["steps"])
     progress.save()
-    return _state(assignment, progress, balance.steps, now, event, camp=camp)
+    result = _state(assignment, progress, balance.steps, now, event, camp=camp)
+    if event == "DEATH" and cell.enemy:
+        metrics = PilotCounters()
+        metrics.result("DEATH", cell.enemy.pk)
+        metrics.save(now)
+    return result

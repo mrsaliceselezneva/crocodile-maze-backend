@@ -1,9 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django.db import connections
-from django.test import TestCase, skipUnlessDBFeature
+from django.test import Client, TestCase, skipUnlessDBFeature
 from django.utils import timezone
 
 from inventory.models import Inventory
@@ -38,6 +38,7 @@ class GroupGrantTests(TestCase):
     def setUp(self):
         self.client = bearer_client(self.admin)
         self.payload = {"student_id": self.student.pk, "amount": 5, "request_id": str(uuid4())}
+        self.history = f"{self.url}students/{self.student.pk}/grants/"
 
     def grant(self, status=200, **changes):
         result = self.client.post(self.url + "steps/", {**self.payload, **changes}, content_type=JSON)
@@ -91,6 +92,67 @@ class GroupGrantTests(TestCase):
         self.assertEqual(self.grant(resource="STEPS")["steps"], 5)
         self.grant(409, resource="COINS")
         self.assertEqual(StepGrant.objects.get().resource, "STEPS")
+
+    def test_journal_shows_only_manual_grants_to_one_student_across_groups(self):
+        self.grant(resource="POINTS")
+        self.grant(resource="POINTS")
+        self.grant(409, resource="COINS")
+        self.grant(resource="COINS", request_id=str(uuid4()))
+        grant = StepGrant.objects.create(
+            request_id=uuid4(), group=self.other, student=self.student, administrator=self.admin, amount=9,
+        )
+        self.other.delete()
+        StepGrant.objects.create(
+            request_id=uuid4(), group=self.group, student=account("other", "STUDENT"),
+            administrator=self.admin, amount=999,
+        )
+        StepGrant.objects.filter(pk=grant.pk).update(created_at=timezone.now())
+        response = self.client.get(self.history)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertEqual(response.json()["count"], 3)
+        steps, coins, points = response.json()["results"]
+        self.assertEqual([row["resource"] for row in (steps, coins, points)], ["STEPS", "COINS", "POINTS"])
+        self.assertEqual((steps["group_id"], steps["group_name"], steps["amount"]), (None, None, 9))
+        self.assertEqual((coins["group_id"], coins["group_name"]), (self.group.pk, self.group.name))
+        self.assertEqual(points["request_id"], self.payload["request_id"])
+        self.assertEqual(points["student_id"], self.student.pk)
+        self.assertEqual(points["administrator"], self.admin.username)
+        filtered = self.client.get(self.history, {"resource": "POINTS"}).json()
+        self.assertEqual(filtered, {"count": 1, "results": [points]})
+        self.assertEqual(StepGrant.objects.count(), 4)
+        self.assertEqual(StudentStats.objects.get().points, 5)
+        self.assertEqual(Inventory.objects.get().coins, 5)
+        self.assertFalse(StepBalance.objects.exists())
+
+    def test_grant_journal_paginated_with_stable_ties_and_no_writes(self):
+        self.assertEqual(self.client.get(self.history).json(), {"count": 0, "results": []})
+        self.assertFalse(StudentStats.objects.exists())
+        self.assertFalse(Inventory.objects.exists())
+        self.assertFalse(StepGrant.objects.exists())
+        for n in (1, 3, 2):
+            StepGrant.objects.create(
+                request_id=UUID(int=n), group=self.group, student=self.student, administrator=self.admin, amount=n,
+            )
+        StepGrant.objects.all().update(created_at=timezone.now())
+        for page, amounts in [(1, [3, 2]), (2, [1]), (3, [])]:
+            data = self.client.get(self.history, {"page": page, "page_size": 2}).json()
+            self.assertEqual(data["count"], 3)
+            self.assertEqual([row["amount"] for row in data["results"]], amounts)
+        for query in ("page=0", "page_size=101", "resource=GOLD", "resource=COINS&resource=POINTS", "student_id=1"):
+            self.assertEqual(self.client.get(self.history + "?" + query).status_code, 400)
+
+    def test_grant_journal_is_admin_only_read_only_and_requires_membership(self):
+        self.grant()
+        self.assertEqual(Client().get(self.history).status_code, 401)
+        for user in (self.teacher, self.student, account("visitor", "GUEST")):
+            self.assertEqual(bearer_client(user).get(self.history).status_code, 403)
+        self.assertEqual(self.client.post(self.history, {}, content_type=JSON).status_code, 405)
+        self.assertEqual(self.client.delete(self.history).status_code, 405)
+        self.group.memberships.all().delete()
+        self.assertEqual(self.client.get(self.history).status_code, 404)
+        other = f"{GROUPS}{self.other.pk}/students/{self.student.pk}/grants/"
+        self.assertEqual(self.client.get(other).json()["count"], 1)
 
     def test_invalid_or_overflowing_grants_leave_no_journal_or_partial_changes(self):
         for value in ("GOLD", None, True, 1, [], {}):

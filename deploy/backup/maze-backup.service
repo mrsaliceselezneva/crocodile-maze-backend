@@ -1,0 +1,16 @@
+[Unit]
+Description=Crocodile Maze PostgreSQL and media backup
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=maze
+WorkingDirectory=/srv/maze/backend
+EnvironmentFile=/etc/maze/maze.env
+ExecStart=/srv/maze/backend/deploy/backup/backup.sh
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/backups/maze

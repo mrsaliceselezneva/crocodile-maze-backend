@@ -193,3 +193,24 @@ class GroupGrantSerializer(StrictSerializer):
     resource = serializers.ChoiceField(choices=StepGrant.Resource.choices, default=StepGrant.Resource.STEPS)
     amount = JsonInteger(min_value=1, max_value=MAX_STEPS)
     request_id = RequestIdField(help_text="Повтор запроса требует того же UUID.")
+
+
+class GrantHistoryQuerySerializer(StrictSerializer):
+    page = PositivePageField(min_value=1, max_value=2**31 - 1, default=1)
+    page_size = PositivePageField(min_value=1, max_value=100, default=10)
+    resource = serializers.ChoiceField(choices=StepGrant.Resource.choices, required=False)
+
+
+class GrantEntrySerializer(serializers.Serializer):
+    request_id = serializers.UUIDField()
+    created_at = serializers.DateTimeField()
+    student_id = serializers.IntegerField()
+    administrator = serializers.CharField(source="administrator.username")
+    group_id = serializers.IntegerField(allow_null=True)
+    group_name = serializers.CharField(source="group.name", allow_null=True)
+    resource = serializers.ChoiceField(choices=StepGrant.Resource.choices)
+    amount = serializers.IntegerField(min_value=1, max_value=MAX_STEPS)
+
+
+class GrantHistoryPageSerializer(AdminPageSerializer):
+    results = GrantEntrySerializer(many=True)

@@ -1,0 +1,20 @@
+[Unit]
+Description=Crocodile Maze daily Codeforces rewards
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+PartOf=maze.service
+
+[Service]
+Type=simple
+User=maze
+WorkingDirectory=/srv/maze/backend
+EnvironmentFile=/etc/maze/maze.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/srv/maze/backend/.venv/bin/python -u manage.py sync_solutions --watch
+Restart=always
+RestartSec=30
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

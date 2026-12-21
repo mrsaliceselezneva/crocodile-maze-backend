@@ -209,4 +209,21 @@ class CodeforcesSolve(models.Model):
         ]
 
 
+class PilotMetric(models.Model):
+    """Суточный итог. template_id указывает на каталог, никогда на экземпляр игрока."""
+
+    day = models.DateField()
+    event = models.CharField(max_length=16)
+    template_id = models.PositiveBigIntegerField(default=0)
+    variant = models.CharField(max_length=16, default="", blank=True)
+    total = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["day", "event", "template_id", "variant"], name="pilot_daily_metric",
+            ),
+        ]
+
+
 from .progress import MonsterExperience, Progress  # noqa: E402, F401

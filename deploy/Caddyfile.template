@@ -1,0 +1,38 @@
+__DOMAIN__ {
+	encode gzip zstd
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		Strict-Transport-Security "max-age=3600"
+		-Server
+	}
+
+	@hidden path /media /media/* /admin /admin/* /api/docs* /api/schema* /.env /.git*
+	handle @hidden {
+		respond 404
+	}
+
+	handle /api/* {
+		request_body {
+			max_size 8MB
+		}
+		reverse_proxy 127.0.0.1:8000 {
+			header_up Host {host}
+			header_up X-Forwarded-Proto https
+		}
+	}
+
+	handle /assets/* {
+		root * /srv/maze/frontend
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	handle {
+		root * /srv/maze/frontend
+		try_files {path} /index.html
+		header Cache-Control "no-cache"
+		file_server
+	}
+}

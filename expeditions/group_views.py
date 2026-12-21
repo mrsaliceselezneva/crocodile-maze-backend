@@ -17,6 +17,7 @@ from users.models import Role
 from users.permissions import IsMazeAdmin
 
 from .group_serializers import (
+    GrantHistoryPageSerializer, GrantHistoryQuerySerializer,
     GroupDetailSerializer, GroupGrantSerializer, GroupListQuerySerializer,
     GroupMazesSerializer, GroupPageSerializer, GroupPositionsSerializer, GroupRowSerializer,
     GroupStudentsSerializer, GroupWriteSerializer, InviteStudentSerializer, PositionsQuerySerializer,
@@ -25,7 +26,7 @@ from .group_services import (
     add_students, assign_mazes, describe_positions, grant_steps, remove_student, save_group, unassign_maze,
 )
 from .invitations import invite_student, lock_teacher, pending_invitations
-from .models import Assignment, StudyGroup
+from .models import Assignment, StepGrant, StudyGroup
 
 CHANGED = {200: GroupDetailSerializer, 400: INVALID, **DETAIL_ERRORS}
 
@@ -235,3 +236,30 @@ class GroupViewSet(AdminViewSet):
         group = self.get_object()
         grant_steps(group, request.user, **form.validated_data)
         return Response(self.get_serializer(group).data)
+
+    @extend_schema(
+        summary="Журнал ручных начислений ученику во всех группах",
+        description="Только для администратора. Ученик должен состоять в группе из адреса запроса.",
+        parameters=[GrantHistoryQuerySerializer],
+        responses={200: GrantHistoryPageSerializer, 400: INVALID, **DETAIL_ERRORS},
+    )
+    @action(detail=True, methods=["get"], url_path="students/<int:student_id>/grants", permission_classes=[IsMazeAdmin])
+    def grants(self, request: Request, pk: int, student_id: int) -> Response:
+        if any(len(values) > 1 for _, values in request.query_params.lists()):
+            raise ValidationError({"detail": "Укажите каждый параметр только один раз."})
+        query = GrantHistoryQuerySerializer(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        params = query.validated_data
+        group = self.get_object()
+        get_object_or_404(group.memberships.only("pk", "group_id"), student_id=student_id)
+        # Ресурсы общие для всех карт. Записи удалённых групп сохраняются с group_id = null.
+        rows = StepGrant.objects.filter(student_id=student_id)
+        if resource := params.get("resource"):
+            rows = rows.filter(resource=resource)
+        count = rows.count()
+        size = params["page_size"]
+        start = (params["page"] - 1) * size
+        entries = rows.select_related("group", "administrator").only(
+            "student_id", "amount", "resource", "created_at", "group__name", "administrator__username",
+        ).order_by("-created_at", "-request_id")[start:min(start + size, count)]
+        return Response(GrantHistoryPageSerializer({"count": count, "results": entries}).data)
