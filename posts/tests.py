@@ -33,6 +33,7 @@ class PostTests(TestCase):
             import_module("posts.migrations.0010_adventure_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0011_group_loot_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0012_dragon_hoard").update_rules(apps, connection.schema_editor())
+            import_module("posts.migrations.0013_dragon_logo").update_rules(apps, connection.schema_editor())
         cls.users = {
             code: User.objects.create_user(username=code.lower(), role=Role.objects.get(code=code))
             for code in ("STUDENT", "TEACHER", "ADMIN", "GUEST")
@@ -50,7 +51,7 @@ class PostTests(TestCase):
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
             self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
-            self.assertEqual(rules["revision"], 10)
+            self.assertEqual(rules["revision"], 11)
             self.assertGreater(rules["id"], 0)
             self.assertTrue(rules["is_rules"])
             self.assertEqual(rules["title"], "Правила лабиринта")
@@ -77,9 +78,12 @@ class PostTests(TestCase):
             self.assertIn("Каждый выбор независим, поэтому вещи могут повторяться", rules["body"])
             self.assertIn("один меч, на витрине будут три одинаковых меча", rules["body"])
             for phrase in ("остаются зелья и палатка", "одна палатка за 10 золотых", "В рюкзаке три ячейки",
-                           "дракон растёт по рекорду", "один раз на всю группу", "10 × 20 даёт 3 шага",
+                           "На любой странице нажми на крокодила, чтобы увидеть дракона.",
+                           "Он растёт по рекорду и меняет облик на каждом рубеже.",
+                           "один раз на всю группу", "10 × 20 даёт 3 шага",
                            "включая победителя, откроется следующая"):
                 self.assertIn(phrase, rules["body"])
+            self.assertNotIn("На главной дракон", rules["body"])
             self.assertIn("Каждую копию предмета и каждое зелье покупают отдельно", rules["body"])
             self.assertIn("Чем выше редкость, урон или защита предмета, тем он дороже", rules["body"])
             self.assertIn("Дополнительные эффекты тоже повышают цену", rules["body"])
@@ -136,6 +140,7 @@ class PostTests(TestCase):
             (7, "0009_progression_rules", "0010_adventure_rules"),
             (8, "0010_adventure_rules", "0011_group_loot_rules"),
             (9, "0011_group_loot_rules", "0012_dragon_hoard"),
+            (10, "0012_dragon_hoard", "0013_dragon_logo"),
         ):
             migration = import_module(f"posts.migrations.{current}")
             seed = import_module(f"posts.migrations.{previous}").RULES.strip()
@@ -163,7 +168,7 @@ class PostTests(TestCase):
         for name in (
             "0004_update_rules", "0005_combat_rules", "0006_game_rules",
             "0007_shared_encounters", "0008_merchant_rules", "0009_progression_rules", "0010_adventure_rules", "0011_group_loot_rules",
-            "0012_dragon_hoard",
+            "0012_dragon_hoard", "0013_dragon_logo",
         ):
             import_module(f"posts.migrations.{name}").update_rules(apps, connection.schema_editor())
             self.assertFalse(Post.objects.exists())
