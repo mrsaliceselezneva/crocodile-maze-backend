@@ -1,9 +1,12 @@
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from heapq import heappop, heappush
 
 from django.core.management.base import BaseCommand
-from django.db import OperationalError, close_old_connections
+from django.db import InterfaceError, OperationalError, close_old_connections, connection
+from django.db.backends.base.base import BaseDatabaseWrapper
 from django.utils import timezone
 
 from config.game_time import GAME_ZONE
@@ -13,6 +16,30 @@ from ...rewards import DAY, INTERVAL, sync
 
 # Оставляем конец часа для продолжения длинных историй и повторов после ошибок.
 SPREAD = timedelta(minutes=55)
+WORKER_LOCK = 0x435243444C4346  # CRCDLCF, один обработчик на базу PostgreSQL
+
+
+@contextmanager
+def watch_lock() -> Iterator[BaseDatabaseWrapper | None]:
+    # Обычное соединение Django закрывается на паузах. Сеансовая блокировка
+    # живёт на отдельном соединении и освобождается даже при остановке процесса.
+    session = connection.copy()
+    try:
+        if session.vendor == "postgresql":
+            session.settings_dict["OPTIONS"]["application_name"] = "crocodile-maze-rewards"
+            with session.cursor() as cursor:
+                cursor.execute("SELECT pg_try_advisory_lock(%s)", [WORKER_LOCK])
+                acquired = cursor.fetchone()[0]
+            if not acquired:
+                yield None
+                return
+        yield session
+    finally:
+        session.close()
+
+
+def day_start() -> datetime:
+    return timezone.now().astimezone(GAME_ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def schedule(start: datetime) -> list[tuple[datetime, int]]:
@@ -44,27 +71,33 @@ class Command(BaseCommand):
         parser.add_argument("--watch", action="store_true", help="Вести очередь автоматически и ждать следующей ночи.")
 
     def handle(self, *args, **options):
-        watch = options["watch"]
+        if not options["watch"]:
+            self.run_queue(day_start(), watch=False)
+            return
         while True:
-            now = timezone.now().astimezone(GAME_ZONE)
-            start = now.replace(hour=0, minute=0, second=0, microsecond=0)
             try:
-                self.run_queue(start, watch)
-            except OperationalError:
-                if not watch:
-                    raise
+                with watch_lock() as session:
+                    if session is not None:
+                        self.stdout.write("Автоматическая проверка Codeforces запущена.")
+                        self.watch(session)
+            except (OperationalError, InterfaceError):
                 self.stderr.write("Нет связи с БД. Повтор через 30 секунд.")
-                pause(30)
-                continue
-            if not watch:
-                return
+            # В том числе после остановки другого веб-процесса, который вёл очередь.
+            pause(30)
+
+    def watch(self, session: BaseDatabaseWrapper) -> None:
+        while True:
+            start = day_start()
+            self.run_queue(start, watch=True, session=session)
             # После сна время может перескочить сразу через несколько полуночей.
             # Перестраиваем очередь на фактическую дату, не ждём ещё одну ночь.
             tomorrow = start + DAY
             while (wait := (tomorrow - timezone.now()).total_seconds()) > 0:
                 pause(wait)
+                if not session.is_usable():
+                    raise OperationalError("Соединение с блокировкой закрыто.")
 
-    def run_queue(self, start: datetime, watch: bool) -> None:
+    def run_queue(self, start: datetime, watch: bool, *, session: BaseDatabaseWrapper | None = None) -> None:
         jobs = schedule(start)
         end = start + DAY
         available = start
@@ -80,6 +113,8 @@ class Command(BaseCommand):
                     return
                 pause((due - now).total_seconds())
                 continue
+            if session is not None and not session.is_usable():
+                raise OperationalError("Соединение с блокировкой закрыто.")
             _, student_id = heappop(jobs)
             result = sync(student_id)
             if result.error:

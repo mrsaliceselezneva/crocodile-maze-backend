@@ -104,6 +104,9 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "config.wsgi.application"
 
+# Отдельную службу начислений и локальные демо можно запускать без встроенной очереди.
+CODEFORCES_AUTOSTART = os.getenv("CODEFORCES_AUTOSTART", "1").strip().lower() not in {"0", "false", "no", "off"}
+
 # Database
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
 
