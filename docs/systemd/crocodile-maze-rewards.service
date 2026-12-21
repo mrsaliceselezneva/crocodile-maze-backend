@@ -1,0 +1,17 @@
+[Unit]
+Description=Crocodile Maze Codeforces rewards
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=maze
+WorkingDirectory=/srv/crocodile-maze/backend
+ExecStart=/srv/crocodile-maze/backend/.venv/bin/python -u manage.py sync_solutions --watch
+Restart=always
+RestartSec=30s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
