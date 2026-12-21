@@ -103,12 +103,14 @@ class CampTests(TestCase):
         enemy = move(self.client, self.game, "RIGHT", 5).json()
         bow = enemy["hero"]["weapons"][0]["id"]
         end = camp_answer(self.client, self.game, 6, "ATTACK", item_id=bow).json()
-        self.assertEqual((end["event"], end["position"], end["checkpoint"]), ("DEATH", 3, 3))
+        self.assertEqual((end["event"], end["position"], end["checkpoint"]), ("DEATH", 2, 3))
         self.assertFalse(end["camp_pending"])
         self.assertNotIn("camp_assignment_id", self.client.get(GAMES).json())
         self.assertEqual(camp_answer(self.client, self.game, 7).status_code, 409)
-        self.assertEqual(move(self.client, self.game, "DOWN", 7).status_code, 200)
-        self.assertTrue(move(self.client, self.game, "UP", 8).json()["camp_pending"])
+        returned = camp_answer(self.client, self.game, 7, "RESPAWN").json()
+        self.assertEqual((returned["position"], returned["camp_pending"]), (3, False))
+        self.assertEqual(move(self.client, self.game, "DOWN", 8).status_code, 200)
+        self.assertTrue(move(self.client, self.game, "UP", 9).json()["camp_pending"])
 
     def test_closed_removed_or_reassigned_map_cannot_leave_a_pending_choice(self):
         move(self.client, self.game)

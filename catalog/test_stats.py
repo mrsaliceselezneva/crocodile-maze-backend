@@ -65,10 +65,10 @@ class CombatStatsTests(TestCase):
         url = f"{MONSTERS}{result['id']}/"
         self.assertEqual([result[stat] for stat in STAT_CODES], [1, 1, 1])
         for code in STAT_CODES:
-            for value in (0, 7, True, 2.0, "4", None):
+            for value in (0, 2**31, True, 2.0, "4", None):
                 self.assertEqual(self.client.patch(url, {code: value}, content_type=JSON).status_code, 400)
             with self.assertRaises(IntegrityError), transaction.atomic():
-                MonsterTemplate.objects.update(**{code: 7})
+                MonsterTemplate.objects.update(**{code: 0})
         for stats in ([], ["strength", "strength"], ["STR"], ["Dexterity"], [None], [1], "strength", None):
             with self.subTest(stats=stats):
                 item = {**SWORD, "allowed_stats": stats}
@@ -85,6 +85,40 @@ class CombatStatsTests(TestCase):
         self.assertEqual(self.client.get(url).json(), result)
         self.assertFalse(ItemTemplate.objects.exists())
 
+    def test_large_monster_values_survive_read_and_partial_update(self):
+        maximum = 2**31 - 1
+        fields = {code: maximum for code in (*STAT_CODES, "health", "defense", "coins", "radius")}
+        actions = [{**action, "value": maximum} for action in MONSTER["attacks"]]
+        payload = {**MONSTER, **fields, "attacks": actions}
+        response = self.client.post(MONSTERS, payload, content_type=JSON)
+        self.assertEqual(response.status_code, 201, response.content)
+        url = f"{MONSTERS}{response.json()['id']}/"
+        changed = self.client.patch(url, {"intelligence": "SMART", "intellect": 7}, content_type=JSON)
+        self.assertEqual(changed.status_code, 200, changed.content)
+        saved = self.client.get(url).json()
+        self.assertEqual({key: saved[key] for key in fields}, {**fields, "intellect": 7})
+        self.assertEqual(saved["attacks"], actions)
+        for field in fields:
+            with self.subTest(field=field):
+                self.assertEqual(self.client.patch(url, {field: maximum + 1}, content_type=JSON).status_code, 400)
+        self.assertEqual(self.client.get(url).json(), saved)
+
+    def test_large_item_values_and_fractional_effects_are_preserved(self):
+        maximum = 2**31 - 1
+        for category, field in (("WEAPON", "damage"), ("ARMOR", "defense"), ("SHIELD", "defense")):
+            with self.subTest(category=category):
+                payload = {
+                    "name": "Артефакт", "category": category, field: maximum,
+                    "effects": [{"code": "health", "value": 2_500_000.25}],
+                }
+                response = self.client.post(ITEMS, payload, content_type=JSON)
+                self.assertEqual(response.status_code, 201, response.content)
+                url = f"{ITEMS}{response.json()['id']}/"
+                self.assertEqual(self.client.patch(url, {field: maximum + 1}, content_type=JSON).status_code, 400)
+                saved = self.client.get(url).json()
+                self.assertEqual(saved[field], maximum)
+                self.assertEqual(saved["effects"], payload["effects"])
+
     def test_legacy_snapshot_prefers_illustration_unless_explicitly_configured(self):
         staff = {"category": "WEAPON", "illustration": "staff", "name": "Лук"}
         self.assertEqual(weapon_stats(staff), ["intellect"])
@@ -95,6 +129,23 @@ class CombatStatsTests(TestCase):
 
 
 class CombatStatsMigrationTests(RoleTransactionTestCase):
+    def test_wider_fields_preserve_existing_stats_and_attack_ids(self):
+        latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
+        before = MigrationExecutor(connection).migrate([("catalog", "0011_combat_stats")]).apps
+        monster = before.get_model("catalog", "MonsterTemplate").objects.create(
+            name="Волк", health=5, coins=1, radius=20, strength=6, dexterity=4, intellect=2,
+        )
+        hit = before.get_model("catalog", "MonsterAttack").objects.create(
+            monster=monster, value=2, effect="DAMAGE", speed=1, allowed_stats=["dexterity"],
+        )
+        MigrationExecutor(connection).migrate([("catalog", "0012_monster_numeric_fields")])
+        row = MonsterTemplate.objects.filter(pk=monster.pk)
+        self.assertEqual(row.values_list("radius", *STAT_CODES).get(), (20, 6, 4, 2))
+        self.assertEqual(row.get().attacks.get(pk=hit.pk).allowed_stats, ["dexterity"])
+        row.update(radius=40_000, strength=100_000, dexterity=99_999, intellect=200_000)
+        self.assertEqual(row.values_list("radius", *STAT_CODES).get(), (40_000, 100_000, 99_999, 200_000))
+
     def test_migration_preserves_existing_ids_and_fills_only_damaging_items_and_attacks(self):
         latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
         self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))

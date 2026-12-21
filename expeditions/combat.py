@@ -25,7 +25,7 @@ DAMAGE_EFFECTS = ("attack", "fire", "cold_damage", "poison")
 def effect(item: dict[str, Any], *codes: str) -> int:
     # Каталог допускает дробные эффекты. В бою очки целые.
     return sum(
-        min(1_000_000, max(-1_000_000, int(row["value"])))
+        int(row["value"])
         for row in item["effects"] if row["code"] in codes
     )
 
@@ -91,10 +91,12 @@ def _swaps(items: list[InventoryItem], *, weapons_only: bool = False):
 def hero(student_id: int, progress: Progress) -> dict[str, Any]:
     items = get_items(student_id)
     player = equipment(items, progress)
+    if progress.respawn_pending:
+        player["health"] = 0
     player["defense"] += progress.battle.get("guard", 0)
     return {
         **player, **wallet(student_id),
-        "swaps": [swap for swap, _ in _swaps(items)] if progress.battle else [],
+        "swaps": [swap for swap, _ in _swaps(items)] if progress.battle and not progress.respawn_pending else [],
     }
 
 
@@ -138,7 +140,7 @@ def engage(
     dead = _enemy_turn(progress, monster, player, memory)
     _remember(monster, progress, memory)
     if dead:
-        _respawn(progress)
+        _defeat(progress)
     return dead
 
 
@@ -256,13 +258,19 @@ def _victory(progress: Progress, monster: MonsterTemplate) -> str:
     return "VICTORY"
 
 
-def _respawn(progress: Progress) -> None:
+def _defeat(progress: Progress) -> None:
+    # Оставляем прохождение заблокированным до подтверждения, даже при перезагрузке.
+    progress.battle = {"defeated": True}
+    progress.log.append("Поражение.")
+
+
+def respawn(progress: Progress) -> None:
     progress.battle = {}
     progress.wounds = 0
     progress.position = progress.checkpoint if progress.checkpoint is not None else progress.visited[0]
     progress.facing = "UP"
     place = "к сохранённому костру" if progress.checkpoint is not None else "на старт"
-    progress.log.append(f"Поражение. Возвращение {place} с полным здоровьем.")
+    progress.log = [f"Ты вернулся {place} с полным здоровьем."]
 
 
 def fight(
@@ -368,6 +376,6 @@ def fight(
         dead = _enemy_turn(progress, monster, player, memory)
     _remember(monster, progress, memory)
     if dead:
-        _respawn(progress)
+        _defeat(progress)
         return "DEATH"
     return action

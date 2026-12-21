@@ -10,7 +10,7 @@ from users.testing import bearer_client
 
 from .models import MonsterExperience, Progress, StudyGroup
 from .patrol import Passages, advance, location
-from .test_game import assign, move, path, student
+from .test_game import assign, camp_answer, move, path, student
 
 
 def board(width, placements, walls=None):
@@ -63,7 +63,10 @@ class PatrolTests(TestCase):
         self.enemy.attacks.update(value=10)
         game = assign(self.group, board(4, [instance(2, self.enemy)]))
         result = move(self.client, game, "RIGHT", 0).json()
-        self.assertEqual((result["event"], result["position"], result["steps"]), ("DEATH", 0, 19))
+        self.assertEqual((result["event"], result["position"], result["steps"]), ("DEATH", 1, 19))
+        self.assertTrue(result["respawn_pending"])
+        result = camp_answer(self.client, game, 1, "RESPAWN").json()
+        self.assertEqual((result["position"], result["steps"]), (0, 19))
         self.assertEqual(result["facing"], "UP")
         self.assertEqual(self.client.get(path(game)).json()["facing"], "UP")
         self.assertIsNone(result["battle"])
@@ -196,7 +199,8 @@ class PatrolTests(TestCase):
             self.assertFalse({"lessons", "patrols"} & restored.keys())
         self.assertEqual(choose.call_count, 2)
         self.assertEqual(self.hit(game, 2)["event"], "DEATH")
-        retry = move(self.client, game, "RIGHT", 3).json()
+        self.assertEqual(camp_answer(self.client, game, 3, "RESPAWN").status_code, 200)
+        retry = move(self.client, game, "RIGHT", 4).json()
         self.assertTrue(retry["battle"]["learned"])
         self.assertEqual(retry["battle"]["health"], 9)
         other = bearer_client(self.bob).post(path(game) + "move/", {
@@ -218,7 +222,8 @@ class PatrolTests(TestCase):
         self.assertFalse(after["learned"])
         self.assertEqual(self.client.get(path(game)).json()["battle"], after)
         self.assertEqual(self.hit(game, 2)["event"], "DEATH")
-        retry = move(self.client, game, "RIGHT", 3).json()
+        self.assertEqual(camp_answer(self.client, game, 3, "RESPAWN").status_code, 200)
+        retry = move(self.client, game, "RIGHT", 4).json()
         self.assertEqual(retry["battle"]["chances"], [50, 50])
         self.assertFalse(MonsterExperience.objects.exists())
 

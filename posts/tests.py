@@ -26,6 +26,7 @@ class PostTests(TestCase):
             import_module("posts.migrations.0002_rules").publish_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0004_update_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0005_combat_rules").update_rules(apps, connection.schema_editor())
+            import_module("posts.migrations.0006_game_rules").update_rules(apps, connection.schema_editor())
         cls.users = {
             code: User.objects.create_user(username=code.lower(), role=Role.objects.get(code=code))
             for code in ("STUDENT", "TEACHER", "ADMIN", "GUEST")
@@ -43,7 +44,7 @@ class PostTests(TestCase):
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
             self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
-            self.assertEqual(rules["revision"], 3)
+            self.assertEqual(rules["revision"], 4)
             self.assertGreater(rules["id"], 0)
             self.assertTrue(rules["is_rules"])
             self.assertEqual(rules["title"], "Правила лабиринта")
@@ -64,6 +65,18 @@ class PostTests(TestCase):
             self.assertIn("критический удар с двойным уроном", rules["body"])
             self.assertIn("Побег стоит два действия.", rules["body"])
             self.assertIn("шанс уклониться — 60%, сбежать — 35%", rules["body"])
+            self.assertIn("больше 72 часов", rules["body"])
+            self.assertIn("5 шагов и 5 баллов", rules["body"])
+            self.assertIn("365 дней ещё +0,4", rules["body"])
+            self.assertIn("Шаги от администратора не дают баллов", rules["body"])
+            self.assertIn("Выбери карту нажатием, свайпом или стрелками", rules["body"])
+            self.assertIn("нажми кнопку под веером", rules["body"])
+            self.assertIn("Два удара кинжалом — два броска", rules["body"])
+            self.assertIn("Твоё здоровье показано числами, а здоровье монстра — сердцами", rules["body"])
+            self.assertIn("Больше двух третей — три сердца", rules["body"])
+            self.assertIn("«Вернуться к костру»", rules["body"])
+            self.assertIn("«Вернуться на старт»", rules["body"])
+            self.assertIn("Умный монстр учится на боях с тобой", rules["body"])
             self.assertNotIn("и наносит два урона", rules["body"])
             self.assertNotIn("прода", rules["body"])
             self.assertLessEqual(len(rules["body"]), 10_000)
@@ -75,6 +88,7 @@ class PostTests(TestCase):
         for revision, previous, current in (
             (1, "0002_rules", "0004_update_rules"),
             (2, "0004_update_rules", "0005_combat_rules"),
+            (3, "0005_combat_rules", "0006_game_rules"),
         ):
             migration = import_module(f"posts.migrations.{current}")
             seed = import_module(f"posts.migrations.{previous}").RULES.strip()
@@ -99,7 +113,7 @@ class PostTests(TestCase):
                 **before, "body": migration.RULES, "revision": revision + 1,
             })
         Post.objects.all().delete()
-        for name in ("0004_update_rules", "0005_combat_rules"):
+        for name in ("0004_update_rules", "0005_combat_rules", "0006_game_rules"):
             import_module(f"posts.migrations.{name}").update_rules(apps, connection.schema_editor())
             self.assertFalse(Post.objects.exists())
 

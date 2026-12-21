@@ -16,7 +16,7 @@ from maze.models import Maze, MazeStatus, ObjectType
 from users.models import User
 
 from .busy import is_busy, warn_if_busy
-from .combat import battle_state, engage, fight, hero
+from .combat import battle_state, engage, fight, hero, respawn
 from .game_rules import CAMP_ACTIONS, DIRECTIONS, destination, exit_mask, midnight
 from .models import Assignment, Membership, Progress, StepBalance
 from .patrol import advance, object_at_player
@@ -169,7 +169,8 @@ def _state(
     maze = assignment.maze
     cell = _cell(maze, progress)
     decision = active_loot(progress.student_id, now).first()
-    paused = decision is not None or camp is not None
+    paused = decision is not None or camp is not None or progress.respawn_pending
+    enemy = None if progress.respawn_pending else cell.enemy
     shop = merchant(progress, now) if not paused and cell.kind == ObjectType.MERCHANT else None
     player = hero(progress.student_id, progress)
     player["loot"] = loot_offer(decision) if decision and decision.progress_id == progress.pk else None
@@ -182,13 +183,14 @@ def _state(
         "facing": progress.facing,
         "checkpoint": progress.checkpoint,
         "camp_pending": camp == assignment.pk,
+        "respawn_pending": progress.respawn_pending,
         "directions": [name for name, flag in DIRECTIONS.items() if mask & flag],
         "cell": cell.kind,
         "visited": progress.visited,
         "visited_exits": [exit_mask(maze, index) for index in progress.visited],
-        "encounter": cell.enemy,
+        "encounter": enemy,
         "can_open": cell.can_open and not paused,
-        "battle": battle_state(cell.enemy, progress, player) if cell.enemy else None,
+        "battle": battle_state(enemy, progress, player) if enemy else None,
         "hero": player,
         "shop": shop,
         "event": event,
@@ -301,6 +303,15 @@ def play(
         raise StateConflict("Ты уже на финише.")
     if assignment.won_at and now >= midnight(assignment.won_at, 1):
         raise StateConflict("Игра завершена.")
+    if progress.respawn_pending:
+        if action != "RESPAWN":
+            raise StateConflict("Сначала подтверди возврат после поражения.")
+        respawn(progress)
+        progress.actions += 1
+        progress.save()
+        return _state(assignment, progress, steps, now, action)
+    if action == "RESPAWN":
+        raise StateConflict("Вернуться можно только после поражения.")
     if camp is not None and (camp != assignment.pk or action not in CAMP_ACTIONS):
         raise StateConflict("Сначала реши, сохраниться ли у костра.")
     if action in CAMP_ACTIONS:

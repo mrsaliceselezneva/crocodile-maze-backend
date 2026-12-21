@@ -22,7 +22,7 @@ class GameMoveSerializer(StrictSerializer):
 
 
 ACTIONS = [
-    "OPEN", "ATTACK", "GUARD", "DODGE", "FLEE", "SWAP", "END_TURN", "USE", "BUY", "TAKE", "LEAVE", *CAMP_ACTIONS,
+    "OPEN", "ATTACK", "GUARD", "DODGE", "FLEE", "SWAP", "END_TURN", "USE", "BUY", "TAKE", "LEAVE", "RESPAWN", *CAMP_ACTIONS,
 ]
 
 
@@ -42,7 +42,7 @@ class GameActionSerializer(StrictSerializer):
     def validate(self, attrs):
         if ("hand_id" in attrs) != (attrs["action"] == "SWAP"):
             raise serializers.ValidationError({"hand_id": ["Предмет в руке указывается только для обмена."]})
-        if attrs["action"] in ("OPEN", "DODGE", "FLEE", "END_TURN", *CAMP_ACTIONS):
+        if attrs["action"] in ("OPEN", "DODGE", "FLEE", "END_TURN", "RESPAWN", *CAMP_ACTIONS):
             if "item_id" in attrs:
                 raise serializers.ValidationError({"item_id": ["Для этого действия предмет не нужен."]})
         elif "item_id" not in attrs:
@@ -203,9 +203,10 @@ class GameStateSerializer(GameSummarySerializer):
     revision = serializers.IntegerField()
     position = serializers.IntegerField()
     facing = serializers.ChoiceField(
-        choices=DIRECTION_CHOICES, help_text="Направление последнего шага. На старте и после поражения UP.",
+        choices=DIRECTION_CHOICES, help_text="Направление последнего шага. На старте и после возврата UP.",
     )
     checkpoint = serializers.IntegerField(allow_null=True)
+    respawn_pending = serializers.BooleanField(help_text="Подтверди возврат действием RESPAWN.")
     camp_pending = serializers.BooleanField(help_text="Выбери SAVE_CAMP или SKIP_CAMP перед следующим ходом.")
     directions = serializers.ListField(child=serializers.ChoiceField(choices=DIRECTION_CHOICES))
     cell = serializers.ChoiceField(choices=[*ObjectType.values, "EMPTY"])

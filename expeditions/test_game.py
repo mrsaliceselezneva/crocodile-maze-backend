@@ -116,6 +116,7 @@ class GameTests(TestCase):
         self.assertEqual(state, {
             **row, "steps": 10, "revision": 0, "position": 0, "facing": "UP", "checkpoint": None,
             "camp_pending": False,
+            "respawn_pending": False,
             "directions": ["UP"], "cell": "START", "visited": [0], "visited_exits": [1],
             "event": None, "encounter": None,
             "log": [], "rolls": [], "shop": None, "battle": None, "can_open": False,

@@ -152,7 +152,7 @@ class MonsterCatalogTests(TestCase):
     def test_invalid_radius_and_manual_chances_keep_template_unchanged(self) -> None:
         url = self.create(radius=7)
         before = self.client.get(url).json()
-        changes = [{"radius": value} for value in (0, -1, 21, 1.5, "1", True, None)]
+        changes = [{"radius": value} for value in (0, -1, 2**31, 1.5, "1", True, None)]
         for field in ("weight", "chance"):
             changes.append({"attacks": [BITE, {**BLOCK, field: 1}]})
         for change in changes:
@@ -402,9 +402,8 @@ class MonsterCatalogTests(TestCase):
             with self.subTest(bad=bad), self.assertRaises(IntegrityError), transaction.atomic():
                 MonsterAttack.objects.update(**bad)
         moving = MonsterTemplate.objects.create(name="Лиса", health=2, coins=1)
-        for radius in (0, 21):
-            with self.subTest(radius=radius), self.assertRaises(IntegrityError), transaction.atomic():
-                MonsterTemplate.objects.filter(pk=moving.pk).update(radius=radius)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            MonsterTemplate.objects.filter(pk=moving.pk).update(radius=0)
 
 
 class MonsterActionMigrationTests(TestCase):

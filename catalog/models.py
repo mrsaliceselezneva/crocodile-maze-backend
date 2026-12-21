@@ -2,7 +2,7 @@ from sys import float_info
 from typing import Any
 
 from django.conf import settings
-from django.core.validators import MaxValueValidator, MinValueValidator
+from django.core.validators import MinValueValidator
 from django.db import models
 
 from .stats import attack_stats, weapon_stats
@@ -182,7 +182,6 @@ class MonsterIntelligence(models.TextChoices):
 class MonsterTemplate(models.Model):
     Kind = MonsterKind
     DEFAULT_RADIUS = 3
-    MAX_RADIUS = 20
 
     name = models.CharField("Название", max_length=150)
     description = models.TextField("Описание", blank=True, default="")
@@ -192,18 +191,10 @@ class MonsterTemplate(models.Model):
         "Интеллект", max_length=6, choices=MonsterIntelligence.choices,
         default=MonsterIntelligence.MOBILE,
     )
-    radius = models.PositiveSmallIntegerField(
-        "Радиус движения", default=DEFAULT_RADIUS, validators=[MaxValueValidator(MAX_RADIUS)],
-    )
-    strength = models.PositiveSmallIntegerField(
-        "Сила", default=1, validators=[MinValueValidator(1), MaxValueValidator(6)],
-    )
-    dexterity = models.PositiveSmallIntegerField(
-        "Ловкость", default=1, validators=[MinValueValidator(1), MaxValueValidator(6)],
-    )
-    intellect = models.PositiveSmallIntegerField(
-        "Интеллект для броска", default=1, validators=[MinValueValidator(1), MaxValueValidator(6)],
-    )
+    radius = models.PositiveIntegerField("Радиус движения", default=DEFAULT_RADIUS)
+    strength = models.PositiveIntegerField("Сила", default=1, validators=[MinValueValidator(1)])
+    dexterity = models.PositiveIntegerField("Ловкость", default=1, validators=[MinValueValidator(1)])
+    intellect = models.PositiveIntegerField("Интеллект для броска", default=1, validators=[MinValueValidator(1)])
     health = models.PositiveIntegerField("Здоровье", validators=[MinValueValidator(1)])
     defense = models.PositiveIntegerField("Защита", default=0)
     coins = models.PositiveIntegerField("Монеты за победу", validators=[MinValueValidator(1)])
@@ -222,8 +213,8 @@ class MonsterTemplate(models.Model):
         verbose_name_plural = "Шаблоны монстров"
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(strength__range=(1, 6), dexterity__range=(1, 6), intellect__range=(1, 6)),
-                name="catalog_monster_stat_range",
+                condition=models.Q(strength__gte=1, dexterity__gte=1, intellect__gte=1),
+                name="catalog_monster_positive_stats",
             ),
             models.CheckConstraint(
                 condition=models.Q(name__regex=r"\S"), name="catalog_monster_name_not_blank"
@@ -241,7 +232,7 @@ class MonsterTemplate(models.Model):
                 condition=models.Q(intelligence=MonsterIntelligence.STATIC, radius=0)
                 | models.Q(
                     intelligence__in=[MonsterIntelligence.MOBILE, MonsterIntelligence.SMART],
-                    radius__range=(1, 20),
+                    radius__gte=1,
                 ),
                 name="catalog_monster_radius",
             ),

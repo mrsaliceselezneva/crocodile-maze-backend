@@ -23,7 +23,7 @@ class Progress(models.Model):
     )
     moves = models.PositiveBigIntegerField("Сделано ходов", default=0)
     actions = models.PositiveBigIntegerField("Действия без перемещения", default=0)
-    wounds = models.PositiveIntegerField("Потерянное здоровье", default=0)
+    wounds = models.PositiveBigIntegerField("Потерянное здоровье", default=0)
     cleared = models.JSONField("Побеждённые противники по клеткам", default=list)
     # Ключом служит исходная клетка, даже если на карте несколько одинаковых монстров.
     patrols = models.JSONField("Позиции и история обхода монстров", default=dict)
@@ -31,6 +31,10 @@ class Progress(models.Model):
     log = models.JSONField("Последние события", default=list)
     visited = models.JSONField("Посещённые клетки", default=list)
     finished_at = models.DateTimeField("Время финиша", null=True)
+
+    @property
+    def respawn_pending(self) -> bool:
+        return self.battle.get("defeated", False)
 
     @property
     def revision(self) -> int:

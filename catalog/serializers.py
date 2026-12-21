@@ -26,6 +26,9 @@ from .models import (
 from .services import AttackData, EffectData, save_item, save_monster
 from .stats import ATTACK_DEFAULTS, STAT_CODES
 
+# Граница хранения PositiveIntegerField в PostgreSQL.
+MAX_CATALOG_INTEGER = 2**31 - 1
+
 
 def check_json_types(data: object, **types: tuple[type, ...]) -> None:
     # До преобразований DRF различаем JSON-числа, строки и логические значения.
@@ -134,11 +137,11 @@ class ItemWriteSerializer(StrictModelSerializer):
     category = serializers.ChoiceField(choices=PLAYABLE_CATEGORIES)
     allowed_stats = AllowedStatsField(required=False, max_length=len(STAT_CODES))
     damage = serializers.IntegerField(
-        min_value=1, max_value=2_147_483_647, allow_null=True, required=False,
+        min_value=1, max_value=MAX_CATALOG_INTEGER, allow_null=True, required=False,
         help_text="Урон. Обязателен только у оружия.",
     )
     defense = serializers.IntegerField(
-        min_value=1, max_value=2_147_483_647, allow_null=True, required=False,
+        min_value=1, max_value=MAX_CATALOG_INTEGER, allow_null=True, required=False,
         help_text="Защита. Обязательна у брони и щита.",
     )
     effects = ItemEffectSerializer(many=True, required=False)
@@ -236,6 +239,7 @@ class MonsterAttackSerializer(StrictModelSerializer):
     class Meta:
         model = MonsterAttack
         fields = ("effect", "description", "value", "speed", "allowed_stats")
+        extra_kwargs = {"value": {"max_value": MAX_CATALOG_INTEGER}}
 
     def to_internal_value(self, data: Any) -> dict[str, Any]:
         check_json_types(
@@ -291,8 +295,8 @@ class MonsterSerializer(TemplateSerializer):
 class MonsterWriteSerializer(StrictModelSerializer):
     attacks = MonsterAttackSerializer(many=True, allow_empty=False)
     radius = serializers.IntegerField(
-        min_value=0, max_value=MonsterTemplate.MAX_RADIUS, required=False,
-        help_text="Для MOBILE и SMART от 1 до 20 клеток, по умолчанию 3. Для STATIC и мимика 0.",
+        min_value=0, max_value=MAX_CATALOG_INTEGER, required=False,
+        help_text="Для MOBILE и SMART от 1 клетки, по умолчанию 3. Для STATIC и мимика 0.",
     )
     drop_item_id = serializers.IntegerField(
         min_value=1, max_value=9_223_372_036_854_775_807, allow_null=True, required=False,
@@ -306,6 +310,9 @@ class MonsterWriteSerializer(StrictModelSerializer):
     class Meta:
         model = MonsterTemplate
         fields = MONSTER_FIELDS
+        extra_kwargs = {
+            field: {"max_value": MAX_CATALOG_INTEGER} for field in (*STAT_CODES, "health", "defense", "coins")
+        }
 
     def to_internal_value(self, data: Any) -> dict[str, Any]:
         check_json_types(
@@ -341,7 +348,7 @@ class MonsterWriteSerializer(StrictModelSerializer):
             )
             if intelligence != MonsterIntelligence.STATIC and attrs.get("radius") == 0:
                 raise serializers.ValidationError(
-                    {"radius": ["Укажите радиус движения от 1 до 20 клеток."]}
+                    {"radius": ["Укажите радиус движения не меньше одной клетки."]}
                 )
             if attrs.get("drop_item_id") is not None or attrs.get("drop_chance"):
                 raise serializers.ValidationError(
