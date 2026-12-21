@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
-from django.test import TestCase, skipUnlessDBFeature
+from django.test import Client, TestCase, skipUnlessDBFeature
 
 from catalog.models import ItemTemplate, MonsterReward, MonsterTemplate
 from users.testing import RoleTransactionTestCase, bearer_client
@@ -56,6 +56,65 @@ class SharedMonsterTests(TestCase):
         self.assertEqual(reply.status_code, 200, reply.content)
         self.assertEqual(reply.json()["event"], "VICTORY")
         return reply.json()["hero"]["coins"]
+
+    def test_mobile_monster_remains_busy_after_logout_and_midnight_until_fighter_returns(self):
+        fighter = student("traveller", self.group, steps=4)
+        credentials = {"username": fighter.username, "password": "TestMaze42!"}
+        fighter.set_password(credentials["password"])
+        fighter.save(update_fields=["password"])
+        wolf = MonsterTemplate.objects.create(name="Волк", intelligence="MOBILE", health=4, coins=5)
+        wolf.attacks.create(effect="DAMAGE", value=1, speed=2)
+        # У волка из 2 единственный выход в 1. На свободном ходу оттуда можно уйти в 5.
+        game = assign(self.group, board(4, [instance(2, wolf)], walls=[0, 0, 3, 0, 0, 0, 0, 0]))
+
+        def login():
+            client = Client(enforce_csrf_checks=True)
+            self.assertEqual(client.get("/api/auth/csrf/").status_code, 204)
+            client.defaults["HTTP_X_CSRFTOKEN"] = client.cookies["csrftoken"].value
+            response = client.post("/api/auth/login/", credentials, content_type="application/json")
+            self.assertEqual(response.status_code, 200)
+            client.defaults["HTTP_AUTHORIZATION"] = f"Bearer {response.json()['access']}"
+            return client
+
+        def assert_busy(revision):
+            denied = move(self.bob, game, "RIGHT", revision)
+            self.assertEqual((denied.status_code, denied.json()["code"]), (409, "busy_cell"))
+            state = self.bob.get(path(game)).json()
+            self.assertEqual((state["position"], state["revision"], state["steps"]), (0, revision, 10 - revision))
+            self.assertIsNone(state["battle"])
+
+        first = login()
+        start = move(first, game, "RIGHT").json()
+        self.assertTrue(start["battle"]["monster_first"])
+        bow = start["hero"]["weapons"][0]["id"]
+        self.assertEqual(act(first, game, action="ATTACK", revision=1, item_id=bow).status_code, 200)
+        saved = first.get(path(game)).json()
+        self.assertEqual((saved["battle"]["health"], saved["hero"]["health"], saved["revision"]), (2, 8, 2))
+
+        refresh = first.cookies["refresh"].value
+        self.assertEqual(first.post("/api/auth/logout/").status_code, 204)
+        self.assertFalse(first.cookies["refresh"].value)
+        first.defaults.pop("HTTP_AUTHORIZATION")
+        self.assertEqual(first.get(path(game)).status_code, 401)
+        first.cookies["refresh"] = refresh
+        self.assertEqual(first.post("/api/auth/refresh/").status_code, 401)
+
+        assert_busy(0)
+        self.assertEqual(move(self.bob, game, "UP").json()["position"], 4)
+        self.clock.return_value += timedelta(seconds=1)
+        self.assertEqual(move(self.bob, game, "DOWN", 1).json()["position"], 0)
+        assert_busy(2)
+        game.refresh_from_db()
+        self.assertEqual(location(game, 2), 1)
+        self.assertFalse(MonsterReward.objects.exists())
+
+        returning = login()
+        restored = returning.get(path(game)).json()
+        self.assertEqual(restored, saved)
+        self.assertEqual(self.win(returning, game, restored), 5)
+        self.assertEqual(MonsterReward.objects.get().player_id, fighter.pk)
+        free = move(self.bob, game, "RIGHT", 2).json()
+        self.assertEqual((free["position"], free["battle"], free["hero"]["coins"]), (1, None, 0))
 
     def test_chaser_stays_in_battle_then_returns_for_everyone_at_midnight_utc_plus_four(self):
         hunter = MonsterTemplate.objects.create(name="Сова", intelligence="SMART", health=1, coins=5)
