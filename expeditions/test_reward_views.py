@@ -14,7 +14,7 @@ from users.testing import bearer_client
 from .codeforces import CodeforcesError, fetch_page
 from .management.commands.sync_solutions import Command, SPREAD, schedule
 from .models import CodeforcesSync, StepBalance
-from .test_rewards import NOW, YESTERDAY, entry, student
+from .test_rewards import DAY, NOW, YESTERDAY, entry, student
 
 URL = "/api/game/rewards/"
 
@@ -54,14 +54,13 @@ class RewardViewTests(TestCase):
         self.fetch.assert_not_called()
 
     @patch("expeditions.rewards.timezone.now", return_value=NOW)
-    def test_command_does_not_repeat_success_or_run_outside_window(self, clock):
+    def test_command_only_processes_completed_days_and_never_repeats_success(self, clock):
         clock.return_value = NOW - timedelta(seconds=1)
-        call_command("sync_solutions")
-        clock.return_value = NOW + timedelta(hours=1)
         call_command("sync_solutions")
         self.fetch.assert_not_called()
         clock.return_value = datetime(2026, 12, 9, 20, tzinfo=UTC)
         call_command("sync_solutions")
+        clock.return_value = NOW + timedelta(hours=1)
         call_command("sync_solutions")
         self.fetch.assert_called_once_with("pilot", 1)
         state = self.client.get(URL).json()
@@ -90,6 +89,49 @@ class RewardViewTests(TestCase):
         self.assertEqual((state["yesterday"], state["earned"], state["steps"], stats["points"]), (2, 2, 2, 2))
 
     @patch("expeditions.rewards.timezone.now", return_value=NOW)
+    def test_start_in_the_afternoon_and_second_restart(self, clock):
+        clock.return_value = NOW + timedelta(days=6, hours=16)
+        self.fetch.return_value = [entry("today", NOW + 6 * DAY), entry("B", NOW + 5 * DAY), entry("A")]
+        call_command("sync_solutions")
+        call_command("sync_solutions")
+        self.fetch.assert_called_once_with("pilot", 1)
+        state = self.client.get(URL).json()
+        self.assertEqual(state["settled_day"], (NOW + 5 * DAY).date().isoformat())
+        self.assertEqual((state["steps"], state["earned"], state["yesterday"]), (2, 1, 1))
+
+    @patch("expeditions.rewards.timezone.now", return_value=NOW)
+    def test_watch_wakes_after_several_midnights_and_rebuilds_queue(self, clock):
+        class StopWorker(Exception):
+            pass
+
+        def wake(seconds):
+            if clock.return_value == NOW:
+                clock.return_value += timedelta(days=5, hours=11)
+            else:
+                raise StopWorker
+
+        self.fetch.side_effect = [[entry("A")], [entry("B", NOW + DAY), entry("C", NOW + 4 * DAY)]]
+        with patch("expeditions.management.commands.sync_solutions.pause", side_effect=wake):
+            with self.assertRaises(StopWorker):
+                call_command("sync_solutions", watch=True)
+        self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(StepBalance.objects.get().steps, 3)
+        self.assertEqual(schedule(NOW + 5 * DAY), [])
+
+    @patch("expeditions.rewards.timezone.now", return_value=NOW)
+    def test_a_night_failure_is_retried_after_one_am(self, clock):
+        clock.return_value += timedelta(minutes=59)
+        self.fetch.side_effect = [CodeforcesError("Сеть."), [entry("A")]]
+
+        def advance(seconds):
+            clock.return_value += timedelta(seconds=seconds)
+
+        with patch("expeditions.management.commands.sync_solutions.pause", side_effect=advance):
+            Command(stderr=StringIO()).run_queue(NOW, watch=True)
+        self.assertEqual(timezone.now(), NOW + timedelta(minutes=61))
+        self.assertEqual(StepBalance.objects.get().steps, 1)
+
+    @patch("expeditions.rewards.timezone.now", return_value=NOW)
     def test_watch_spreads_students_and_retries_with_stable_slots_after_restart(self, clock):
         other = student("second")
         User.objects.create_user(username="admin", role=Role.objects.get(code="ADMIN"))
@@ -104,7 +146,7 @@ class RewardViewTests(TestCase):
             clock.return_value += timedelta(seconds=seconds)
 
         with patch("expeditions.management.commands.sync_solutions.pause", side_effect=advance):
-            Command(stderr=StringIO()).run_night(NOW, watch=True)
+            Command(stderr=StringIO()).run_queue(NOW, watch=True)
         self.assertEqual([args[0][0] for args in self.fetch.call_args_list], ["pilot", "pilot", "second"])
         self.assertEqual(times[0], 120)
         self.assertEqual(timezone.now(), NOW + SPREAD / 2)

@@ -16,7 +16,7 @@ from .codeforces import CodeforcesError, Submission, UnknownHandle
 from .formula import rewards_for
 from .group_services import MAX_STEPS
 from .models import CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership, StepBalance, StudentStats, StudyGroup
-from .rewards import DAY, RETRY, cleanup, status, sync
+from .rewards import DAY, DAYTIME_RETRY, RETRY, status, sync
 from .stats import upgrade
 
 NOW = datetime(2026, 12, 10, tzinfo=GAME_ZONE)
@@ -28,9 +28,9 @@ def entry(problem: str, when: datetime = NOON, verdict: str = "OK") -> Submissio
     return Submission(123, problem, when, verdict, 1500)
 
 
-def student(name: str) -> User:
+def student(name: str, *, joined: datetime = YESTERDAY) -> User:
     role, _ = Role.objects.get_or_create(code=Role.Code.STUDENT)
-    return User.objects.create_user(username=name, role=role, date_joined=NOW - 10 * DAY)
+    return User.objects.create_user(username=name, role=role, date_joined=joined)
 
 
 class RewardTests(TestCase):
@@ -42,10 +42,9 @@ class RewardTests(TestCase):
     def advance(self, **kwargs: int) -> None:
         self.now.return_value += timedelta(**(kwargs or {"seconds": 2}))
 
-    def test_only_active_students_and_only_during_nightly_window(self):
-        for moment in (NOW - timedelta(seconds=1), NOW + timedelta(hours=1)):
-            self.now.return_value = moment
-            sync(self.student.pk)
+    def test_only_active_students_with_a_completed_day(self):
+        self.now.return_value = NOW - timedelta(seconds=1)
+        sync(self.student.pk)
         self.now.return_value = NOW
         User.objects.filter(pk=self.student.pk).update(is_active=False)
         sync(self.student.pk)
@@ -224,8 +223,11 @@ class RewardTests(TestCase):
         self.assertEqual((state["steps"], state["solved"], state["yesterday"]), (2, 2, 2))
         self.assertEqual(StudentStats.objects.get().points, 2)
         self.assertEqual(CodeforcesSolve.objects.get(problem="repeat").accepted_at, NOON)
-        self.advance(days=6)
-        self.assertEqual(cleanup(), 3)
+        self.advance(days=9, hours=12)
+        # Первое решение после отключения повторяет уже оплаченную задачу.
+        self.fetch.return_value = [entry("paid", NOW)]
+        sync(self.student.pk)
+        self.assertFalse(CodeforcesSolve.objects.exists())
         self.assertEqual(status(self.student)["steps"], 2)
 
     def test_earliest_membership_and_registration_for_students_without_groups(self):
@@ -300,16 +302,132 @@ class RewardTests(TestCase):
         self.assertEqual(self.fetch.call_args_list, [call("one", i) for i in [1, 3, 3, 5]])
         self.assertEqual(state["steps"], 4)
 
-    def test_next_night_restarts_incomplete_day_before_yesterday(self):
-        self.fetch.side_effect = [CodeforcesError("Сбой."), [entry("A", NOW), entry("B")], [entry("A", NOW)]]
+    def test_next_night_collects_incomplete_day_and_yesterday_in_one_pass(self):
+        self.fetch.side_effect = [CodeforcesError("Сбой."), [entry("A", NOW), entry("B")]]
         sync(self.student.pk)
         self.advance(days=1)
-        self.assertIsNotNone(sync(self.student.pk).retry_at)
-        self.assertEqual(status(self.student)["settled_day"], YESTERDAY.date())
-        self.advance()
         self.assertIsNone(sync(self.student.pk).retry_at)
+        self.assertEqual(self.fetch.call_count, 2)
         state = status(self.student)
         self.assertEqual((state["settled_day"], state["steps"], state["streak"]), (NOW.date(), 2, 2))
+
+    def test_many_missed_days_match_daily_processing_with_empty_days_and_repeats(self):
+        returning = student("returning")
+        for user in (self.student, returning):
+            StepBalance.objects.create(student=user, steps=9)
+        history = [entry("repeat")]
+        self.fetch.return_value = history
+        sync(self.student.pk)
+        self.advance()
+        sync(returning.pk)
+        # 35 дней подряд дают постоянный бонус. Затем пропуск и повтор через
+        # ровно 72 часа должны одинаково повлиять на оба способа расчёта.
+        for day in range(1, 41):
+            self.advance(days=1)
+            if day != 36:
+                history.append(entry(str(day), NOON + day * DAY))
+            if day in (3, 4, 8, 39):
+                history.append(entry("repeat", NOON + day * DAY))
+            sync(self.student.pk)
+        self.advance(hours=13)
+        history.append(entry("today", NOW + 40 * DAY))
+        with patch("expeditions.rewards.fetch_page", return_value=history) as catchup:
+            sync(returning.pk)
+            self.advance(minutes=5)
+            sync(returning.pk)
+            catchup.assert_called_once_with("returning", 1)
+        daily, restored = status(self.student), status(returning)
+        self.assertEqual(restored["record_days"], 36)
+        self.assertEqual(restored["streak"], 4)
+        self.assertEqual(restored["solved"], 42)
+        self.assertEqual(restored["yesterday"], 1)
+        for key in ["settled_day", "solved", "steps", "multiplier_tenths", "remainder_tenths",
+                    "streak", "record_days", "earned", "yesterday"]:
+            self.assertEqual(restored[key], daily[key], key)
+        self.assertEqual(StudentStats.objects.get(student=returning).points, daily["steps"] - 9)
+
+    def test_old_cleanup_does_not_make_previous_day_payable_or_repeat_eligible(self):
+        self.fetch.return_value = [entry("repeat")]
+        sync(self.student.pk)
+        CodeforcesSolve.objects.all().delete()
+        self.advance(days=8, hours=9)
+        self.fetch.return_value = [
+            entry("new", NOW + DAY), entry("repeat", NOW), entry("repeat"), entry("also_old"),
+        ]
+        sync(self.student.pk)
+        state = status(self.student)
+        self.assertEqual((state["steps"], state["solved"], state["earned"]), (2, 2, 0))
+
+    def test_first_start_after_outage_uses_exact_membership_and_registration_times(self):
+        joined = NOON - 8 * DAY
+        newcomer = student("newcomer", joined=joined)
+        User.objects.filter(pk=self.student.pk).update(date_joined=joined - DAY)
+        member = Membership.objects.create(student=self.student, group=StudyGroup.objects.create(name="1"))
+        Membership.objects.filter(pk=member.pk).update(created_at=joined)
+        self.now.return_value = NOW + timedelta(hours=8)
+        self.fetch.return_value = [
+            entry("today", NOW), entry("recent"), entry("from", joined), entry("before", joined - timedelta(seconds=1)),
+        ]
+        for user in (self.student, newcomer):
+            sync(user.pk)
+            state = status(user)
+            self.assertEqual((state["steps"], state["solved"], state["earned"]), (2, 2, 1))
+            self.advance()
+
+    def test_daytime_recovery_resumes_pages_and_rolls_back_on_credit_error(self):
+        self.enterContext(patch("expeditions.rewards.PAGE_SIZE", 2))
+        self.advance(days=8, hours=14)
+        self.fetch.side_effect = [
+            [entry("A", NOW + 7 * DAY), entry("B", NOW + 5 * DAY)],
+            CodeforcesError("Сеть."), [entry("C")], [entry("C")],
+        ]
+        sync(self.student.pk)
+        self.advance()
+        self.assertEqual(sync(self.student.pk).retry_at, timezone.now() + DAYTIME_RETRY)
+        self.assertIsNone(status(self.student)["settled_day"])
+        self.assertFalse(StepBalance.objects.exists())
+        self.advance(minutes=15)
+        with patch("expeditions.rewards.credit_points", side_effect=StateConflict("Сбой.")):
+            self.assertTrue(sync(self.student.pk).error)
+        self.assertFalse(StepBalance.objects.exists())
+        self.assertFalse(CodeforcesSolve.objects.exists())
+        self.assertIsNone(status(self.student)["settled_day"])
+        self.advance(minutes=15)
+        sync(self.student.pk)
+        self.assertEqual(self.fetch.call_args_list, [call("one", i) for i in [1, 3, 3, 3]])
+        self.assertEqual((status(self.student)["steps"], StudentStats.objects.get().points), (3, 3))
+
+    def test_midnight_during_http_does_not_close_an_unchecked_day(self):
+        def slow_page(*args):
+            self.advance(seconds=3)
+            return [entry("A")]
+
+        self.now.return_value = NOW + DAY - timedelta(seconds=1)
+        self.fetch.side_effect = slow_page
+        self.assertIsNotNone(sync(self.student.pk).retry_at)
+        self.assertEqual(status(self.student)["settled_day"], YESTERDAY.date())
+        self.fetch.side_effect = None
+        self.fetch.return_value = [entry("B", NOW), entry("A")]
+        sync(self.student.pk)
+        state = status(self.student)
+        self.assertEqual((state["settled_day"], state["steps"]), (NOW.date(), 2))
+
+    def test_midnight_after_partial_page_restarts_pagination_for_the_new_range(self):
+        self.enterContext(patch("expeditions.rewards.PAGE_SIZE", 2))
+        self.now.return_value = NOW + timedelta(hours=12)
+        self.fetch.side_effect = [
+            [entry("A"), entry("B")],
+            [entry("C", NOW), entry("A")],
+            [entry("B")],
+        ]
+        sync(self.student.pk)
+        self.assertTrue(status(self.student)["pending"])
+        self.advance(days=4)
+        sync(self.student.pk)
+        self.advance()
+        sync(self.student.pk)
+        self.assertEqual(self.fetch.call_args_list, [call("one", i) for i in [1, 1, 3]])
+        self.assertEqual(status(self.student)["steps"], 3)
 
     def test_balance_overflow_rolls_back_bonus_and_solution_for_retry(self):
         StepBalance.objects.create(student=self.student, steps=MAX_STEPS)

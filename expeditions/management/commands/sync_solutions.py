@@ -9,7 +9,7 @@ from django.utils import timezone
 from config.game_time import GAME_ZONE
 from users.models import Role, User
 
-from ...rewards import DAY, INTERVAL, cleanup, sync
+from ...rewards import DAY, INTERVAL, sync
 
 # Оставляем конец часа для продолжения длинных историй и повторов после ошибок.
 SPREAD = timedelta(minutes=55)
@@ -17,7 +17,7 @@ SPREAD = timedelta(minutes=55)
 
 def schedule(start: datetime) -> list[tuple[datetime, int]]:
     students = list(
-        User.objects.filter(is_active=True, role__code=Role.Code.STUDENT)
+        User.objects.filter(is_active=True, role__code=Role.Code.STUDENT, date_joined__lt=start)
         .exclude(username="").order_by("pk")
         .values_list("pk", "codeforces_sync__settled_day")
     )
@@ -38,42 +38,42 @@ def pause(seconds: float) -> None:
 
 
 class Command(BaseCommand):
-    help = "Ночной расчёт шагов за предыдущие сутки."
+    help = "Ночные начисления Codeforces и восстановление пропущенных дней."
 
     def add_arguments(self, parser):
-        parser.add_argument("--watch", action="store_true", help="Ждать ночного окна и вести очередь автоматически.")
+        parser.add_argument("--watch", action="store_true", help="Вести очередь автоматически и ждать следующей ночи.")
 
     def handle(self, *args, **options):
         watch = options["watch"]
         while True:
             now = timezone.now().astimezone(GAME_ZONE)
             start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            if now.hour == 0:
-                try:
-                    self.run_night(start, watch)
-                except OperationalError:
-                    if not watch:
-                        raise
-                    self.stderr.write("Нет связи с БД. Повтор через 30 секунд.")
-                    pause(30)
-                    continue
+            try:
+                self.run_queue(start, watch)
+            except OperationalError:
+                if not watch:
+                    raise
+                self.stderr.write("Нет связи с БД. Повтор через 30 секунд.")
+                pause(30)
+                continue
             if not watch:
                 return
-            # Днём не читаем пользователей и не обращаемся к Codeforces.
+            # После сна время может перескочить сразу через несколько полуночей.
+            # Перестраиваем очередь на фактическую дату, не ждём ещё одну ночь.
             tomorrow = start + DAY
             while (wait := (tomorrow - timezone.now()).total_seconds()) > 0:
                 pause(wait)
 
-    def run_night(self, start: datetime, watch: bool) -> None:
-        cleanup()
+    def run_queue(self, start: datetime, watch: bool) -> None:
         jobs = schedule(start)
-        end = start + timedelta(hours=1)
+        end = start + DAY
         available = start
+        if jobs:
+            self.stdout.write(f"Codeforces по {(start - DAY).date()} включительно. В очереди {len(jobs)}.")
         while jobs:
             now = timezone.now()
             due = max(available, jobs[0][0])
             if now >= end or due >= end:
-                self.stderr.write(f"Ночное окно закончилось, в очереди осталось {len(jobs)}.")
                 return
             if due > now:
                 if not watch:

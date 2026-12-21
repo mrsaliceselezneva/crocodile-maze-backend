@@ -1,6 +1,6 @@
-"""Ночной расчёт Codeforces. Страницы собираются отдельно, расчёт суток атомарный."""
+"""Один обход Codeforces за все пропущенные дни и атомарное начисление по порядку."""
 
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import NamedTuple
 from uuid import uuid4
 
@@ -22,6 +22,7 @@ WINDOW = timedelta(hours=72)
 INTERVAL = timedelta(seconds=2)
 LEASE = timedelta(seconds=15)
 RETRY = timedelta(minutes=2)
+DAYTIME_RETRY = timedelta(minutes=15)
 
 
 class Result(NamedTuple):
@@ -29,13 +30,9 @@ class Result(NamedTuple):
     error: str = ""
 
 
-def cleanup() -> int:
-    # Незавершённый расчёт можно повторить за трое суток. Для самого раннего
-    # из этих дней всё ещё нужна защита от повторов за предшествующие 72 часа.
-    earliest = timezone.now().astimezone(GAME_ZONE).date() - 3 * DAY
-    cutoff = datetime.combine(earliest, time.min, GAME_ZONE) - WINDOW
-    deleted, _ = CodeforcesSolve.objects.filter(accepted_at__lt=cutoff).delete()
-    return deleted
+def _retry_at(attempt: datetime) -> datetime:
+    local = attempt.astimezone(GAME_ZONE)
+    return local + (RETRY if local.hour == 0 else DAYTIME_RETRY)
 
 
 def _context(student_id: int) -> tuple[User | None, datetime | None]:
@@ -85,7 +82,7 @@ def status(student: User) -> dict:
 def _claim(student_id: int) -> CodeforcesSync | Result:
     student, since = _context(student_id)
     now = timezone.now().astimezone(GAME_ZONE)
-    if not student or now.hour != 0:
+    if not student or not since or since.astimezone(GAME_ZONE).date() >= now.date():
         return Result()
     yesterday = now.date() - DAY
     handle = codeforces_handle(student.username)
@@ -94,27 +91,37 @@ def _claim(student_id: int) -> CodeforcesSync | Result:
         return Result()
     if record.token and record.last_attempt + LEASE > now:
         return Result(record.last_attempt + LEASE)
-    if record.handle == handle and record.error and record.last_attempt and record.last_attempt + RETRY > now:
-        return Result(record.last_attempt + RETRY)
+    if record.handle == handle and record.error and record.last_attempt:
+        retry = _retry_at(record.last_attempt)
+        if retry > now:
+            return Result(retry)
+
+    if record.settled_day:
+        day = record.settled_day + DAY
+    elif "start" in record.bonus:
+        # До перехода на ночной расчёт последний день мог быть оплачен частично.
+        day = date.fromordinal(record.bonus["start"] + 3)
+    else:
+        day = since.astimezone(GAME_ZONE).date()
+    if day > yesterday:
+        return Result()
 
     # Один лимит на все процессы. Запрос к Codeforces пойдёт после commit.
     gate, _ = CodeforcesGate.objects.select_for_update().get_or_create(pk=1)
     now = timezone.now().astimezone(GAME_ZONE)
-    if now.hour != 0:
-        return Result()
+    if now.date() - DAY != yesterday:
+        return Result(now)
     if gate.next_at and gate.next_at > now:
         return Result(gate.next_at)
     gate.next_at = now + INTERVAL
     gate.save(update_fields=["next_at"])
 
-    # Новый ученик начинает со вчера. После сбоя сначала завершаем пропущенные дни.
-    start = record.settled_day + DAY if record.settled_day else record.scan_day or yesterday
-    day = max(start, now.date() - 3 * DAY)
     if (
         record.scan_day != day or record.handle != handle or record.member_since != since
         or not record.last_attempt or record.last_attempt.astimezone(GAME_ZONE).date() != now.date()
+        or (record.offset > 1 and "days" not in record.staged)
     ):
-        # Позиция прошлой ночи больше не указывает на ту же страницу.
+        # На новую дату и после смены однодневного формата заново читаем страницы.
         record.scan_day = day
         if record.handle != handle:
             record.last_sync = None
@@ -144,39 +151,75 @@ def _cutoff(record: CodeforcesSync, start: datetime, since: datetime) -> datetim
     return max(start, since, previous_end)
 
 
-def _stage(record: CodeforcesSync, page: list[Submission], start: datetime, end: datetime) -> None:
+def _stage(record: CodeforcesSync, page: list[Submission], lower: datetime, cutoff: datetime, end: datetime) -> None:
+    days = record.staged.setdefault("days", {})
     for entry in page:
-        if entry.verdict != "OK" or not start <= entry.created_at < end:
+        if entry.verdict != "OK" or not lower <= entry.created_at < end:
             continue
         if len(entry.problem) > 255:
             raise CodeforcesError("Codeforces вернул слишком длинный идентификатор задачи.")
         stamp = int(entry.created_at.timestamp())
-        earliest, latest = record.staged.get(entry.problem, [stamp, stamp])
-        record.staged[entry.problem] = [min(earliest, stamp), max(latest, stamp)]
+        if entry.created_at < cutoff:
+            previous = record.staged.setdefault("previous", {})
+            previous[entry.problem] = max(stamp, previous.get(entry.problem, 0))
+            continue
+        problems = days.setdefault(entry.created_at.astimezone(GAME_ZONE).date().isoformat(), {})
+        earliest, latest = problems.get(entry.problem, [stamp, stamp])
+        problems[entry.problem] = [min(earliest, stamp), max(latest, stamp)]
 
 
-def _accepted(student: User, record: CodeforcesSync) -> list[datetime]:
-    known = {
-        row.problem: row for row in CodeforcesSolve.objects.select_for_update().filter(
-            student=student, problem__in=record.staged
-        )
-    }
-    accepted, created, updated = [], [], []
-    for problem, (earliest, latest) in record.staged.items():
+def _accepted(problems: dict, known: dict[str, datetime]) -> list[datetime]:
+    accepted = []
+    for problem, (earliest, latest) in problems.items():
         first = datetime.fromtimestamp(earliest, UTC)
         last = datetime.fromtimestamp(latest, UTC)
-        row = known.get(problem)
+        previous = known.get(problem)
         # Сравниваем времена отправок, независимо от минуты ночного обхода.
-        if not row or first - row.accepted_at > WINDOW:
+        if not previous or first - previous > WINDOW:
             accepted.append(first)
-        if not row:
-            created.append(CodeforcesSolve(student=student, problem=problem, accepted_at=last))
-        elif last > row.accepted_at:
-            row.accepted_at = last
-            updated.append(row)
-    CodeforcesSolve.objects.bulk_create(created)
-    CodeforcesSolve.objects.bulk_update(updated, ["accepted_at"])
+        if not previous or last > previous:
+            known[problem] = last
     return accepted
+
+
+def _settle(student: User, record: CodeforcesSync, start: datetime, end: datetime) -> None:
+    # Ключи до начала простоя нужны даже после долгого отключения. Удаляем их
+    # только после учёта повторов, относительно последней рассчитанной полуночи.
+    solves = CodeforcesSolve.objects.filter(student=student)
+    saved = dict(solves.select_for_update().values_list("problem", "accepted_at"))
+    known = saved.copy()
+    for problem, stamp in record.staged.get("previous", {}).items():
+        last = datetime.fromtimestamp(stamp, UTC)
+        if problem not in known or last > known[problem]:
+            known[problem] = last
+    days = record.staged["days"]
+    steps = 0
+    while start < end:
+        accepted = _accepted(days.get(start.date().isoformat(), {}), known)
+        # Пустые дни тоже влияют на серию и множитель. В профиле показываем
+        # только награду за последние сутки, в баланс зачисляем весь итог.
+        start += DAY
+        earned = rewards_for(record.bonus, accepted, start)
+        record.bonus["earned"] = earned
+        steps += earned
+        record.solved += len(accepted)
+
+    if steps:
+        credit_steps(student, steps)
+        credit_points(student.pk, steps, record.bonus["points"] // 10)
+    solves.filter(accepted_at__lt=end - WINDOW).delete()
+    CodeforcesSolve.objects.bulk_create(
+        [
+            CodeforcesSolve(student=student, problem=problem, accepted_at=last)
+            for problem, last in known.items() if last >= end - WINDOW and last != saved.get(problem)
+        ],
+        update_conflicts=True, unique_fields=["student", "problem"], update_fields=["accepted_at"],
+    )
+    record.settled_day = end.date() - DAY
+    record.bonus["settled_until"] = int(end.timestamp())
+    record.offset = 1
+    record.scan_day = None
+    record.staged = {}
 
 
 @transaction.atomic
@@ -201,40 +244,32 @@ def _finish(
         if student:
             result = Result(now + INTERVAL)
     elif error:
-        result = Result(now + RETRY if retry else None, error)
+        result = Result(_retry_at(now) if retry else None, error)
     else:
         start = datetime.combine(record.scan_day, time.min, GAME_ZONE)
-        end = start + DAY
+        # Граница задаётся до HTTP-запроса, даже если ответ пришёл после полуночи.
+        end = datetime.combine(ticket.last_attempt.astimezone(GAME_ZONE).date(), time.min, GAME_ZONE)
         cutoff = _cutoff(record, start, since)
         # У отправки перед полуночью может ещё не быть вердикта. В конце часа
         # выдаём всё подтверждённое, даже если проверка отдельной задачи зависла.
-        if now.hour == 0 and now.minute < 55 and any(
-            row.verdict == "TESTING" and cutoff <= row.created_at < end for row in page
+        if now < end + timedelta(minutes=55) and any(
+            row.verdict == "TESTING" and max(cutoff, end - DAY) <= row.created_at < end for row in page
         ):
             # Повторный ответ целиком заменяет эту страницу, в том числе отменённые OK.
             record.pending = True
             record.save()
             return Result(now + RETRY)
-        _stage(record, page, cutoff, end)
-        if len(page) == PAGE_SIZE and page[-1].created_at >= cutoff:
+        # Прежняя очистка могла удалить ключи во время простоя. При восстановлении
+        # нескольких суток читаем также предыдущие 72 часа только для проверки повторов.
+        lower = max(since, cutoff - WINDOW) if record.settled_day and start + DAY < end else cutoff
+        _stage(record, page, lower, cutoff, end)
+        if len(page) == PAGE_SIZE and page[-1].created_at >= lower:
             record.pending = True
             record.offset += PAGE_SIZE
             result = Result(now)
         else:
-            accepted = _accepted(student, record)
-            steps = rewards_for(record.bonus, accepted, end)
-            if steps:
-                credit_steps(student, steps)
-                credit_points(student.pk, steps, record.bonus["points"] // 10)
-            CodeforcesSolve.objects.filter(student=student, accepted_at__lt=end - WINDOW).delete()
-            record.solved += len(accepted)
-            record.offset = 1
+            _settle(student, record, start, end)
             record.last_sync = now
-            record.settled_day = record.scan_day
-            record.bonus["settled_until"] = int(end.timestamp())
-            record.bonus["earned"] = steps
-            record.scan_day = None
-            record.staged = {}
             if record.settled_day < now.date() - DAY:
                 result = Result(now)
     record.save()
