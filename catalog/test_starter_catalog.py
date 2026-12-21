@@ -31,6 +31,12 @@ class StarterCatalogTests(TestCase):
                 self.assertEqual(art.mode, "RGBA")
                 self.assertEqual(art.getchannel("A").getextrema(), (0, 255))
                 self.assertGreater(min(art.size), 300)
+                # Одна почти квадратная ячейка, а не лист со всеми рисунками.
+                self.assertLess(max(art.size) / min(art.size), 1.25, row.name)
+                # Если срез прошёл по соседнему рисунку, у края останутся непрозрачные пиксели.
+                solid = art.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0)
+                left, top, right, bottom = solid.getbbox()
+                self.assertGreater(min(left, top, art.width - right, art.height - bottom), 0, row.name)
             if isinstance(row, ItemTemplate):
                 for key in ["rarity", "size", "category", "damage", "defense", "action_type",
                             "allowed_stats", "armor_part", "equipment_slot", "is_equippable"]:
