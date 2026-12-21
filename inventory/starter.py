@@ -7,7 +7,7 @@ from .models import Inventory, InventoryItem
 
 
 def item(
-    illustration: str | None, name: str, description: str, category: ItemCategory, action: ActionType,
+    illustration: str | None, name: str, description: str, category: ItemCategory | str, action: ActionType,
     *, size: ItemSize = ItemSize.SMALL, rarity: ItemRarity = ItemRarity.COMMON,
     damage: int | None = None, defense: int | None = None, effect: tuple[str, int] | None = None,
 ) -> dict[str, Any]:
@@ -37,6 +37,10 @@ POTION = item(
 LARGE_POTION = item(
     POTION["illustration"], "Большое зелье здоровья", "Большой флакон настоя рябины и целебных трав.",
     ItemCategory.CONSUMABLE, ActionType.QUICK, size=ItemSize.LARGE, effect=("health", 5),
+)
+TENT = item(
+    "tent", "Походная палатка", "Скрывает от монстров и в полночь восстанавливает всё здоровье. Исчезает при первом шаге.",
+    "TENT", ActionType.QUICK, size=ItemSize.LARGE,
 )
 BOW = item(
     "bow", "Лук", "Двуручный лук из гибкого ясеня.",

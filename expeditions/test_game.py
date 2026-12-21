@@ -14,12 +14,12 @@ from users.models import Role, User
 from users.testing import RoleTransactionTestCase, bearer_client
 
 from .game_rules import destination, exit_mask
-from .models import Assignment, Membership, Progress, StepBalance, StudyGroup
+from .models import Assignment, Membership, Progress, StepBalance, StudentStats, StudyGroup
 
 GAMES = "/api/game/"
 SUMMARY = {
     "id", "group_id", "group_name", "code", "width", "height", "path_length",
-    "moves", "finished_at", "winner", "won_at", "closes_at", "closed", "locked",
+    "moves", "started", "finished_at", "winner", "won_at", "closes_at", "closed", "locked",
 }
 
 
@@ -51,6 +51,10 @@ def assign(group: StudyGroup, maze: Maze | None = None) -> Assignment:
 
 def path(assignment: Assignment) -> str:
     return f"{GAMES}{assignment.pk}/"
+
+
+def start(client: Client, assignment: Assignment, **data):
+    return client.post(path(assignment) + "start/", data, content_type="application/json")
 
 
 def move(client: Client, assignment: Assignment, direction: str = "UP", revision: int = 0):
@@ -92,10 +96,12 @@ class GameTests(TestCase):
         for client, expected in clients:
             self.assertEqual(client.get(GAMES).status_code, expected)
             self.assertEqual(client.get(path(self.first)).status_code, expected)
+            self.assertEqual(start(client, self.first).status_code, expected)
             self.assertEqual(move(client, self.first).status_code, expected)
         unauthorized = bearer_client(student("outsider"))
         self.assertEqual(unauthorized.get(GAMES).json(), {"steps": 0, "results": []})
         self.assertEqual(unauthorized.get(path(self.first)).status_code, 404)
+        self.assertEqual(start(unauthorized, self.first).status_code, 404)
         self.assertEqual(move(unauthorized, self.first).status_code, 404)
         self.assertFalse(Progress.objects.exists())
 
@@ -108,6 +114,7 @@ class GameTests(TestCase):
         self.assertEqual(row["id"], self.first.pk)
         self.assertEqual(row["group_name"], self.group.name)
         self.assertFalse(row["locked"])
+        self.assertFalse(row["started"])
         response = self.client.get(path(self.first))
         self.assertIn("no-store", response.headers["Cache-Control"])
         state = response.json()
@@ -115,13 +122,54 @@ class GameTests(TestCase):
         self.assertEqual((hero["health"], hero["max_health"], hero["coins"]), (5, 5, 0))
         self.assertEqual(state, {
             **row, "steps": 10, "revision": 0, "position": 0, "facing": "UP", "checkpoint": None,
-            "camp_pending": False,
+            "camp_pending": False, "camping": False, "rest_at": None,
             "respawn_pending": False,
             "directions": ["UP"], "cell": "START", "visited": [0], "visited_exits": [1],
             "event": None, "encounter": None,
             "log": [], "rolls": [], "shop": None, "battle": None, "can_open": False,
         })
         self.assertFalse(Progress.objects.exists())
+
+    def test_start_credits_once_even_without_balance_or_moves_and_survives_rejoining(self):
+        maze = self.first.maze
+        maze.width, maze.height = 24, 11
+        maze.walls = [0] * (maze.width * maze.height)
+        maze.save()
+        self.assertEqual(self.bob_client.get(path(self.first)).json()["steps"], 0)
+        entered = start(self.bob_client, self.first).json()
+        self.assertTrue(entered["started"])
+        self.assertEqual((entered["position"], entered["moves"], entered["revision"], entered["steps"]), (0, 0, 0, 3))
+        self.assertEqual(self.bob_client.get(path(self.first)).json(), entered)
+        self.assertEqual(start(self.bob_client, self.first).json(), entered)
+        self.assertEqual(self.bob_client.get(GAMES).json()["steps"], 3)
+        self.assertEqual(self.bob_client.get(GAMES + "rewards/").json()["steps"], 3)
+        self.assertTrue(self.bob_client.get(GAMES).json()["results"][0]["started"])
+        self.group.memberships.filter(student=self.bob).delete()
+        self.assertEqual(start(self.bob_client, self.first).status_code, 404)
+        Membership.objects.create(student=self.bob, group=self.group)
+        self.assertEqual(start(self.bob_client, self.first).json(), entered)
+        self.assertEqual(start(self.client, self.first).json()["steps"], 13)
+        self.assertFalse(StudentStats.objects.exists())
+
+    def test_start_rejects_spoofing_locked_maps_and_overflow_without_marking_progress(self):
+        for data in ({"steps": 500}, {"student_id": self.bob.pk}):
+            self.assertEqual(start(self.client, self.first, **data).status_code, 400)
+        self.assertEqual(start(self.client, assign(self.group)).status_code, 409)
+        StepBalance.objects.filter(student=self.alice).update(steps=2_147_483_647)
+        self.assertEqual(start(self.client, self.first).status_code, 409)
+        self.assertFalse(Progress.objects.exists())
+        self.assertEqual(StepBalance.objects.get().steps, 2_147_483_647)
+
+    def test_pending_camp_cannot_start_another_game_or_receive_another_bonus(self):
+        group = StudyGroup.objects.create(name="Вторая группа")
+        Membership.objects.create(group=group, student=self.bob)
+        other = assign(group)
+        self.assertEqual(start(self.bob_client, self.first).json()["steps"], 1)
+        self.assertEqual(move(self.bob_client, self.first).json()["steps"], 0)
+        self.assertEqual(start(self.bob_client, other).status_code, 409)
+        self.assertEqual(start(self.bob_client, self.first).json()["steps"], 0)
+        self.assertEqual(camp_answer(self.bob_client, self.first, 1).status_code, 200)
+        self.assertEqual(start(self.bob_client, other).json()["steps"], 1)
 
     def test_forbidden_moves_repeat_and_invalid_requests_never_cost_steps(self) -> None:
         for data in (
@@ -207,6 +255,7 @@ class GameTests(TestCase):
         self.assertEqual(self.client.get(path(self.first)).status_code, 404)
         Membership.objects.create(group=self.group, student=self.alice)
         self.assertEqual(self.client.get(path(self.first)).json()["position"], 3)
+        self.assertEqual(start(self.client, self.first).json()["steps"], 9)
         self.first.ended_at = timezone.now()
         self.first.save(update_fields=["ended_at"])
         self.assertEqual(move(self.client, self.first, "RIGHT", 1).status_code, 404)
@@ -214,9 +263,10 @@ class GameTests(TestCase):
         new = assign(self.group, self.first.maze)
         state = self.client.get(path(new)).json()
         self.assertEqual((state["steps"], state["position"], state["revision"]), (9, 0, 0))
+        self.assertEqual(start(self.client, new).json()["steps"], 10)
 
     @patch("expeditions.game.current_time", return_value=datetime(2026, 12, 31, 19, 58, tzinfo=UTC))
-    def test_sequences_belong_to_students_and_groups(self, clock) -> None:
+    def test_queue_is_shared_until_midnight_even_after_everyone_finishes(self, clock) -> None:
         second = assign(self.group)
         third = assign(self.group)
         group = StudyGroup.objects.create(name="Другая")
@@ -238,7 +288,10 @@ class GameTests(TestCase):
         self.assertEqual(done["event"], "FINISH")
         self.assertEqual(move(self.client, self.first, "LEFT", 4).status_code, 409)
         self.assertEqual(self.client.get(path(self.first)).json(), {**done, "event": None})
-        self.assertEqual(self.client.get(path(second)).status_code, 200)
+        self.assertEqual(start(self.client, self.first).json()["steps"], done["steps"])
+        self.assertEqual(self.client.get(path(second)).status_code, 409)
+        self.assertEqual(start(self.client, second).status_code, 409)
+        self.assertEqual(move(self.client, second).status_code, 409)
         self.assertEqual(self.client.get(path(third)).status_code, 409)
         self.assertEqual(self.bob_client.get(path(second)).status_code, 409)
         StepBalance.objects.create(student=self.bob, steps=3)
@@ -251,49 +304,59 @@ class GameTests(TestCase):
         self.assertEqual((other["closed"], other["closes_at"]), (False, "2027-01-01T00:00:00+04:00"))
         self.assertEqual(other["winner"], self.alice.username)
         self.assertEqual(other["won_at"], done["won_at"])
-        self.assertEqual(self.bob_client.get(path(second)).status_code, 200)
+        self.assertEqual(self.bob_client.get(path(second)).status_code, 409)
         second.ended_at = timezone.now()
         second.save(update_fields=["ended_at"])
+        self.assertEqual(self.client.get(path(third)).status_code, 409)
+        clock.return_value += timedelta(minutes=1)
         self.assertEqual(self.client.get(path(third)).status_code, 200)
+        self.assertEqual(self.bob_client.get(path(third)).status_code, 200)
 
     @patch("expeditions.game.current_time", return_value=datetime(2026, 12, 31, 19, 59, tzinfo=UTC))
-    def test_multiple_victories_close_at_midnight_and_unlock_next_game(self, clock) -> None:
+    def test_one_map_closes_per_midnight_for_winner_and_unfinished_students(self, clock) -> None:
         second = assign(self.group)
         third = assign(self.group)
-        for game in [self.first, second]:
-            self.assertEqual(move(self.client, game).status_code, 200)
-            self.assertEqual(camp_answer(self.client, game, 1).status_code, 200)
-            for revision in (2, 3):
-                result = move(self.client, game, "RIGHT", revision)
-                self.assertEqual(result.status_code, 200, result.content)
-            self.assertEqual(result.json()["closes_at"], "2027-01-01T00:00:00+04:00")
-        self.assertEqual(self.client.get(path(third)).status_code, 200)
+        self.step("UP", 0)
+        self.assertEqual(camp_answer(self.client, self.first, 1).status_code, 200)
+        self.step("RIGHT", 2)
+        result = self.step("RIGHT", 3)
+        self.assertEqual(result["closes_at"], "2027-01-01T00:00:00+04:00")
         StepBalance.objects.create(student=self.bob, steps=4)
         clock.return_value = datetime(2026, 12, 31, 19, 59, 59, 999999, tzinfo=UTC)
         self.step("UP", 0, self.bob_client)
         self.assertEqual(self.bob_client.get(path(second)).status_code, 409)
+        self.assertEqual(self.client.get(path(second)).status_code, 409)
         self.assertEqual(move(self.bob_client, third).status_code, 409)
         clock.return_value += timedelta(microseconds=1)
         self.assertEqual(move(self.bob_client, self.first, "RIGHT", 1).status_code, 409)
-        self.assertEqual(move(self.bob_client, second).status_code, 409)
-        self.assertEqual(self.bob_client.get(path(second)).json()["winner"], "alice")
+        self.assertEqual(start(self.bob_client, self.first).status_code, 409)
+        self.assertEqual(start(bearer_client(student("late", self.group)), self.first).status_code, 409)
         listing = self.bob_client.get(GAMES).json()
         self.assertEqual(listing["steps"], 3)
-        self.assertEqual([row["closed"] for row in listing["results"]], [True, True, False])
-        self.assertFalse(any(row["locked"] for row in listing["results"]))
-        self.assertEqual(move(self.bob_client, third).status_code, 200)
+        self.assertEqual([row["closed"] for row in listing["results"]], [True, False, False])
+        self.assertEqual([row["locked"] for row in listing["results"]], [False, False, True])
+        self.assertEqual(start(self.bob_client, second).json()["steps"], 4)
+        self.assertEqual(start(self.client, second).json()["steps"], 8)
+        self.assertEqual(move(self.client, second).status_code, 200)
+        self.assertEqual(camp_answer(self.client, second, 1).status_code, 200)
+        for revision in (2, 3):
+            result = move(self.client, second, "RIGHT", revision)
+        self.assertEqual(result.json()["closes_at"], "2027-01-02T00:00:00+04:00")
+        self.assertEqual(start(self.client, third).status_code, 409)
         clock.return_value += timedelta(days=10)
-        self.assertEqual(self.bob_client.get(path(third)).json()["moves"], 1)
+        self.assertEqual(start(self.bob_client, third).json()["steps"], 5)
         self.assertEqual(self.bob_client.get(path(self.first)).json()["position"], 3)
-        self.assertFalse(Progress.objects.filter(student=self.bob, assignment=second).exists())
+        self.assertFalse(Progress.objects.filter(student__username="late").exists())
 
     def test_encounters_only_reveal_the_current_monster_or_opened_mimic(self) -> None:
         self.enterContext(patch("expeditions.dice.randint", return_value=15))
         wolf = MonsterTemplate.objects.create(name="Волк", health=1, coins=1)
         wolf.attacks.create(effect="DAMAGE", value=2, speed=1)
-        potion = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
+        weapon = ItemTemplate.objects.create(
+            name="Меч", category="WEAPON", damage=13, is_equippable=True, equipment_slot="hands",
+        )
         mimic = MonsterTemplate.objects.create(
-            name="Мимик", kind="MIMIC", health=1, coins=2, drop_item=potion, drop_chance=25
+            name="Мимик", kind="MIMIC", health=1, coins=2, drop_item=weapon
         )
         maze = self.first.maze
         maze.placements = maze.placements[:2] + [
@@ -326,7 +389,7 @@ class GameTests(TestCase):
         chest = action(3, "OPEN")
         self.assertEqual(chest["cell"], "CHEST")
         self.assertEqual(chest["encounter"]["kind"], "MIMIC")
-        self.assertEqual(chest["encounter"]["drop_item_name"], "Зелье")
+        self.assertEqual(chest["encounter"]["drop_item_name"], "Меч")
         self.assertEqual(chest["encounter"]["drop_chance"], 25)
         self.assertEqual(action(4, "ATTACK", item_id=first["hero"]["weapons"][0]["id"])["event"], "VICTORY")
         old = self.step("DOWN", 5)
@@ -341,20 +404,34 @@ class ConcurrentGameTests(RoleTransactionTestCase):
         self.game = assign(self.group)
 
     @staticmethod
-    def race(*moves: tuple[User, Assignment, str, int]) -> list:
+    def race(*moves: tuple[User, Assignment, str | None, int]) -> list:
         barrier = Barrier(len(moves), timeout=10)
 
-        def simultaneous(args: tuple[User, Assignment, str, int]):
+        def simultaneous(args: tuple[User, Assignment, str | None, int]):
             try:
                 user, game, direction, revision = args
                 client = bearer_client(user)
                 barrier.wait()
+                if direction is None:
+                    return start(client, game)
                 return move(client, game, direction, revision)
             finally:
                 connections.close_all()
 
         with ThreadPoolExecutor(max_workers=len(moves)) as pool:
             return list(pool.map(simultaneous, moves))
+
+    def test_parallel_starts_and_first_move_only_credit_once(self) -> None:
+        player = student("student", self.group)
+        opening = (player, self.game, None, 0)
+        replies = self.race(opening, opening)
+        self.assertEqual([reply.json()["steps"] for reply in replies], [1, 1])
+        self.assertEqual(Progress.objects.get(student=player).moves, 0)
+        move_up = (player, self.game, "UP", 0)
+        replies = self.race(opening, move_up, move_up)
+        self.assertCountEqual([reply.status_code for reply in replies], [200, 200, 409])
+        self.assertEqual(Progress.objects.get(student=player).moves, 1)
+        self.assertEqual(StepBalance.objects.get(student=player).steps, 0)
 
     def test_parallel_first_move_is_charged_once(self) -> None:
         player = student("student", self.group, steps=2)

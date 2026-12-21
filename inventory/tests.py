@@ -16,9 +16,9 @@ from users.models import Role, User
 from users.testing import RoleTransactionTestCase, bearer_client
 
 from .models import Inventory, InventoryItem
-from .rules import destinations
+from .rules import destinations, free_slot
 from .services import get_items, in_combat, move_item
-from .starter import LARGE_POTION, POTION, item
+from .starter import LARGE_POTION, POTION, TENT, item
 
 INVENTORY = "/api/inventory/"
 MOVE = f"{INVENTORY}move/"
@@ -97,7 +97,7 @@ class InventoryTests(TestCase):
         self.assertEqual(self.contents(), [])
         self.assertEqual(self.admin.inventory.items.count(), 3)
 
-    def test_large_potion_occupies_both_bag_slots_and_cannot_move_to_a_pocket(self) -> None:
+    def test_large_potion_occupies_two_neighboring_bag_slots_and_cannot_move_to_a_pocket(self) -> None:
         self.contents()
         large = self.student.inventory.items.create(slot="bag_1", snapshot=LARGE_POTION)
         row = next(entry for entry in self.contents() if entry["id"] == large.pk)
@@ -106,7 +106,7 @@ class InventoryTests(TestCase):
         self.assertEqual((potion["size"], potion["action_type"]), ("LARGE", "QUICK"))
         self.assertEqual(potion["effects"], [{"code": "health", "value": 5}])
         self.assertFalse(potion["fits_in_pocket"])
-        self.assertEqual(row["destinations"], [])
+        self.assertEqual(row["destinations"], ["bag_2"])
         for slot in ("bag_1", "bag_2"):
             self.move("dagger", slot, 409)
         blocked = self.client.post(MOVE, {"id": large.pk, "slot": "pocket_1"}, content_type=JSON)
@@ -149,7 +149,7 @@ class InventoryTests(TestCase):
         base = {"id": original[0]["id"], "slot": "bag_2"}
         for changes in (
             {"id": True}, {"id": 0}, {"id": "1"}, {"id": 2**64},
-            {"slot": "bag_0"}, {"slot": "bag_3"}, {"slot": "armor"}, {"slot": "accessory"}, {"slot": "pocket_3"},
+            {"slot": "bag_0"}, {"slot": "bag_4"}, {"slot": "armor"}, {"slot": "accessory"}, {"slot": "pocket_3"},
             {"slot": ["armor"]}, {"item": {}}, {"owner": self.admin.pk},
         ):
             with self.subTest(changes=changes):
@@ -173,9 +173,9 @@ class InventoryTests(TestCase):
         items = get_items(self.student.pk)
         with self.assertNumQueries(0):
             bow, potion, dagger = [destinations(items, entry) for entry in items]
-        self.assertEqual(bow, ["bag_1"])
-        self.assertEqual(set(potion), {"pocket_2", "bag_1", "bag_2"})
-        self.assertEqual(set(dagger), {"left_hand", "right_hand", "bag_1", "bag_2", "pocket_1"})
+        self.assertEqual(bow, ["bag_1", "bag_2"])
+        self.assertEqual(set(potion), {"pocket_2", "bag_1", "bag_2", "bag_3"})
+        self.assertEqual(set(dagger), {"left_hand", "right_hand", "bag_1", "bag_2", "bag_3", "pocket_1"})
 
     def test_dagger_from_either_storage_slot_or_pocket_can_replace_bow(self) -> None:
         self.move("dagger", "bag_2")
@@ -187,7 +187,7 @@ class InventoryTests(TestCase):
         self.assertEqual(slots["bow"], "bag_1")
         self.move("dagger", "pocket_2")
         self.move("dagger", "left_hand")
-        self.move("bow", "bag_2", 409)
+        self.move("bow", "bag_2")
 
     def test_pockets_never_share_a_cell_even_with_identical_potions(self) -> None:
         self.move("dagger", "bag_1")
@@ -211,9 +211,9 @@ class InventoryTests(TestCase):
             entries.create(slot=slot, snapshot=item(
                 key, key, "", ItemCategory.ARMOR, ActionType.FULL, size=size, defense=2,
             ))
-        self.move("gloves", "armor_1", 409)
+        self.move("helm", "armor_1", 409)
         self.move("plate", "pocket_2", 409)
-        self.move("plate", "bag_2", 409)
+        self.move("plate", "bag_3", 409)
         self.move("plate", "right_hand", 409)
         slots = self.move("plate", "bag_1")
         self.assertEqual((slots["helm"], slots["gloves"]), ("armor_1", "armor_2"))
@@ -224,10 +224,48 @@ class InventoryTests(TestCase):
         self.assertEqual(slots["plate"], "bag_1")
         self.move("helm", "armor_1")
 
+    def test_helmet_stays_on_when_switching_between_heavy_and_light_armor(self) -> None:
+        self.contents()
+        entries = self.student.inventory.items
+        for key, slot, part, size in (
+            ("plate", "armor_1", "BODY", ItemSize.LARGE),
+            ("helm", "armor_3", "HELMET", ItemSize.SMALL),
+            ("boots", "bag_1", "BOOTS", ItemSize.SMALL),
+            ("jacket", "bag_2", "BODY", ItemSize.SMALL),
+        ):
+            snapshot = item(key, key, "", ItemCategory.ARMOR, ActionType.FULL, size=size, defense=2)
+            entries.create(slot=slot, snapshot={**snapshot, "armor_part": part})
+        self.move("boots", "armor_1", 409)
+        self.move("helm", "armor_2", 409)
+        self.move("plate", "armor_3", 409)
+        slots = self.move("plate", "bag_1")
+        self.assertEqual((slots["helm"], slots["jacket"], slots["boots"]), ("armor_3", "armor_1", "armor_2"))
+        self.move("plate", "bag_2")
+        slots = self.move("plate", "armor_1")
+        self.assertEqual((slots["helm"], slots["jacket"], slots["boots"]), ("armor_3", "bag_2", "bag_3"))
+        helm = entries.get(slot="armor_3")
+        response = self.client.post(f"{INVENTORY}discard/", {"id": helm.pk}, content_type=JSON)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(entries.filter(pk=helm.pk).exists())
+        self.assertEqual(entries.get(slot="armor_1").snapshot["armor_part"], "BODY")
+
+    def test_tent_requires_adjacent_bag_space(self) -> None:
+        items = get_items(self.student.pk)
+        tent = InventoryItem(snapshot=TENT)
+        blocker = self.student.inventory.items.create(slot="bag_2", snapshot=POTION)
+        self.assertIsNone(free_slot([*items, blocker], tent))
+        blocker.slot = "bag_1"
+        self.assertEqual(free_slot([*items, blocker], tent), "bag_2")
+        blocker.delete()
+        self.student.inventory.items.create(slot="bag_2", snapshot=TENT)
+        self.assertEqual(next(row for row in self.contents() if row["slot"] == "bag_2")["destinations"], ["bag_1"])
+        self.move("tent", "bag_1")
+        self.move("tent", "pocket_1", 409)
+
     def test_invalid_category_and_large_item_destinations(self) -> None:
         for illustration, slot in (
             ("potion", "left_hand"), ("potion", "armor_1"), ("dagger", "armor_2"),
-            ("bow", "armor_1"), ("bow", "pocket_1"), ("bow", "bag_2"),
+            ("bow", "armor_1"), ("bow", "pocket_1"), ("bow", "bag_3"),
         ):
             self.move(illustration, slot, 409)
 
@@ -255,6 +293,11 @@ class InventoryTests(TestCase):
         Progress.objects.create(
             assignment=previous, student=self.student, position=5, finished_at=timezone.now(),
         )
+        previous.winner, previous.won_at = self.student, timezone.now()
+        previous.save()
+        self.assertFalse(in_combat(self.student.pk))
+        previous.won_at -= timedelta(days=1)
+        previous.save()
         self.assertTrue(in_combat(self.student.pk))
         self.assertFalse(in_combat(self.student.pk, exclude_assignment=game.pk))
         self.assertFalse(in_combat(self.admin.pk))

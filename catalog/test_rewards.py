@@ -17,9 +17,11 @@ class MonsterRewardTests(TestCase):
         cls.player = User.objects.create_user(username="hunter", role=role)
         cls.other = User.objects.create_user(username="scout", role=role)
         cls.monster = MonsterTemplate.objects.create(name="Страж", health=8, coins=15)
-        cls.item = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
+        cls.item = ItemTemplate.objects.create(
+            name="Меч", category="WEAPON", damage=13, is_equippable=True, equipment_slot="hands",
+        )
         cls.mimic = MonsterTemplate.objects.create(
-            name="Мимик", health=4, coins=7, kind="MIMIC", drop_item=cls.item, drop_chance=25
+            name="Мимик", health=4, coins=7, kind="MIMIC", drop_item=cls.item
         )
 
     def setUp(self):
@@ -39,7 +41,7 @@ class MonsterRewardTests(TestCase):
         miss = award_victory(**{**self.victory, "victory_id": uuid4()})
         self.assertEqual((miss.coins, miss.item_id), (7, None))
         self.assertEqual(award_victory(**{**self.victory, "victory_id": miss.pk}), miss)
-        MonsterTemplate.objects.filter(pk=self.mimic.pk).update(drop_chance=100)
+        ItemTemplate.objects.filter(pk=self.item.pk).update(damage=1)
         guaranteed = award_victory(**{**self.victory, "victory_id": uuid4()})
         self.assertEqual(guaranteed.item_id, self.item.pk)
         self.assertEqual(roll.call_count, 3)
@@ -55,7 +57,7 @@ class MonsterRewardTests(TestCase):
         self.item.delete()
         same = award_victory(**self.victory)
         self.assertEqual(same.pk, reward.pk)
-        self.assertEqual((same.monster_name, same.item_id, same.item_name), ("Мимик", item_id, "Зелье"))
+        self.assertEqual((same.monster_name, same.item_id, same.item_name), ("Мимик", item_id, "Меч"))
         self.assertEqual(monster_loot(player_id=self.player.pk), MonsterLoot(7, {item_id: 1}))
         roll.assert_called_once_with(100)
         for change in ({"player_id": self.other.pk}, {"monster_id": self.monster.pk}):
@@ -64,8 +66,23 @@ class MonsterRewardTests(TestCase):
         self.assertEqual(MonsterReward.objects.count(), 1)
 
     @patch("catalog.rewards.randbelow")
+    def test_looted_mimic_still_awards_coins_and_retry_will_not_roll(self, roll):
+        reward = award_victory(**self.victory, allow_weapon=False)
+        self.assertEqual((reward.coins, reward.item_id), (7, None))
+        self.assertEqual(award_victory(**self.victory), reward)
+        roll.assert_not_called()
+
+    @patch("catalog.rewards.randbelow")
     def test_unavailable_item_does_not_cancel_coins(self, roll):
         ItemTemplate.objects.filter(pk=self.item.pk).update(is_active=False, is_archived=True)
+        reward = award_victory(**self.victory)
+        self.assertEqual((reward.coins, reward.item_id), (7, None))
+        roll.assert_not_called()
+
+    @patch("catalog.rewards.randbelow")
+    def test_legacy_non_weapon_does_not_drop_even_with_high_legacy_chance(self, roll):
+        item = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
+        MonsterTemplate.objects.filter(pk=self.mimic.pk).update(drop_item=item, legacy_drop_chance=100)
         reward = award_victory(**self.victory)
         self.assertEqual((reward.coins, reward.item_id), (7, None))
         roll.assert_not_called()

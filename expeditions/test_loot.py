@@ -24,7 +24,7 @@ JSON = "application/json"
 def chest(group, prize):
     game = assign(group)
     mimic = MonsterTemplate.objects.create(
-        name="Сундук", kind="MIMIC", health=1, drop_item=prize, drop_chance=100, coins=7,
+        name="Сундук", kind="MIMIC", health=1, drop_item=prize, coins=7,
     )
     maze = game.maze
     maze.placements = maze.placements[:2] + [
@@ -44,7 +44,7 @@ def act(client, game, action, revision, **data):
 def win(client, game, bow):
     move(client, game, "UP", 0)
     act(client, game, "OPEN", 1)
-    with patch("expeditions.dice.randint", return_value=15):
+    with patch("expeditions.dice.randint", return_value=15), patch("catalog.rewards.randbelow", return_value=0):
         return act(client, game, "ATTACK", 2, item_id=bow)
 
 
@@ -54,7 +54,8 @@ class LootTests(TestCase):
         cls.group = StudyGroup.objects.create(name="Лес")
         cls.other_group = StudyGroup.objects.create(name="Горы")
         cls.prize = ItemTemplate.objects.create(
-            name="Настой", category="CONSUMABLE", size="LARGE", description="Из горных трав",
+            name="Посох", category="WEAPON", size="LARGE", damage=1,
+            is_equippable=True, equipment_slot="hands", description="Из ясеня",
         )
         cls.prize.effects.create(code="health", value=5)
         cls.game = chest(cls.group, cls.prize)
@@ -67,6 +68,7 @@ class LootTests(TestCase):
         self.bow, _, self.dagger = get_items(self.player.pk)
         self.left = self.player.inventory.items.create(slot="bag_1", snapshot=POTION)
         self.right = self.player.inventory.items.create(slot="bag_2", snapshot=POTION)
+        self.third = self.player.inventory.items.create(slot="bag_3", snapshot=POTION)
 
     def victory(self):
         response = win(self.client, self.game, self.bow.pk)
@@ -75,7 +77,7 @@ class LootTests(TestCase):
         self.assertEqual((state["event"], state["revision"], state["steps"]), ("VICTORY", 3, 5))
         self.assertEqual((state["hero"]["coins"], state["directions"]), (7, []))
         self.assertNotIn("pending", state["hero"])
-        self.assertEqual(state["hero"]["loot"]["name"], "Настой")
+        self.assertEqual(state["hero"]["loot"]["name"], "Посох")
         return state["hero"]["loot"]
 
     def test_choice_survives_reload_and_blocks_actions_on_all_maps_until_leave(self):
@@ -107,6 +109,29 @@ class LootTests(TestCase):
         self.assertNotIn("loot_assignment_id", self.client.get(GAMES).json())
         self.assertEqual(act(self.client, self.game, "TAKE", 4, item_id=loot["id"]).status_code, 409)
         self.assertEqual(move(self.client, self.another, "UP", 0).status_code, 200)
+
+    def test_declining_loot_consumes_the_mimic_drop_for_everyone_even_after_midnight(self):
+        loot = self.victory()
+        self.game.refresh_from_db()
+        self.assertEqual(self.game.looted_mimics, [3])
+        left = act(self.client, self.game, "LEAVE", 3, item_id=loot["id"])
+        self.assertEqual(left.status_code, 200)
+        other = bearer_client(self.other)
+        bow = get_items(self.other.pk)[0]
+        with (
+            patch("expeditions.game.current_time", return_value=timezone.now() + timedelta(days=1)),
+            patch("expeditions.dice.randint", return_value=15),
+            patch("catalog.rewards.randbelow") as roll,
+        ):
+            self.assertTrue(move(other, self.game, "UP").json()["can_open"])
+            opened = act(other, self.game, "OPEN", 1)
+            self.assertEqual(opened.status_code, 200, opened.content)
+            self.assertEqual(opened.json()["encounter"]["drop_chance"], 0)
+            again = act(other, self.game, "ATTACK", 2, item_id=bow.pk).json()
+            self.assertEqual((again["event"], again["hero"]["coins"]), ("VICTORY", 7))
+            self.assertIsNone(again["hero"]["loot"])
+            roll.assert_not_called()
+        self.assertEqual(MonsterReward.objects.filter(item_id=self.prize.pk).count(), 1)
 
     def test_invalid_or_foreign_discard_is_atomic_and_snapshot_survives_catalog_changes(self):
         self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
@@ -147,7 +172,7 @@ class LootTests(TestCase):
         self.assertFalse(InventoryItem.objects.filter(pk__in=ids).exists())
         self.assertTrue(InventoryItem.objects.filter(pk=foreign).exists())
         prize = self.player.inventory.items.get(slot="bag_1")
-        self.assertEqual(prize.snapshot["name"], "Настой")
+        self.assertEqual(prize.snapshot["name"], "Посох")
         self.assertEqual(prize.snapshot["effects"], [{"code": "health", "value": 5}])
         with prize.image.open("rb") as stream:
             self.assertEqual(stream.read(), b"prize")
@@ -155,6 +180,14 @@ class LootTests(TestCase):
         self.assertEqual(act(self.client, self.game, "TAKE", 3, item_id=loot["id"]).status_code, 409)
         self.assertEqual(MonsterReward.objects.filter(player=self.player).count(), 1)
         self.assertFalse(self.player.inventory.pending.exists())
+
+    def test_take_large_loot_into_last_two_slots(self):
+        loot = self.victory()
+        result = act(self.client, self.game, "TAKE", 3, item_id=loot["id"],
+                     discard_ids=[self.right.pk, self.third.pk])
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(self.player.inventory.items.get(slot="bag_1"), self.left)
+        self.assertEqual(self.player.inventory.items.get(slot="bag_2").snapshot["size"], "LARGE")
 
     def test_move_before_take_never_requires_discarding_an_item(self):
         self.left.snapshot = item("armor", "Куртка", "", "ARMOR", "FULL", defense=1)
@@ -166,20 +199,20 @@ class LootTests(TestCase):
         ).status_code, 200)
         result = act(self.client, self.game, "TAKE", 3, item_id=loot["id"], discard_ids=[])
         self.assertEqual(result.status_code, 200, result.content)
-        self.assertEqual(self.player.inventory.items.count(), 5)
+        self.assertEqual(self.player.inventory.items.count(), 6)
         self.assertEqual(self.player.inventory.items.get(slot="bag_1").snapshot["size"], "LARGE")
 
     def test_last_weapon_is_protected_and_one_discard_can_be_enough(self):
-        self.prize.size = "SMALL"
-        self.prize.save()
         loot = self.victory()
+        # Незаконченная выдача зелья из старой версии тоже должна поддерживать TAKE.
+        PendingLoot.objects.filter(pk=loot["id"]).update(snapshot=POTION)
         result = act(self.client, self.game, "TAKE", 3, item_id=loot["id"],
                      discard_ids=[self.bow.pk, self.dagger.pk])
         self.assertEqual(result.status_code, 409)
-        self.assertEqual(self.player.inventory.items.count(), 5)
+        self.assertEqual(self.player.inventory.items.count(), 6)
         result = act(self.client, self.game, "TAKE", 3, item_id=loot["id"], discard_ids=[self.left.pk])
         self.assertEqual(result.status_code, 200)
-        self.assertEqual(self.player.inventory.items.count(), 5)
+        self.assertEqual(self.player.inventory.items.count(), 6)
 
     def test_closed_map_cannot_keep_another_map_locked(self):
         loot = self.victory()
@@ -213,10 +246,12 @@ class LootTests(TestCase):
 class ConcurrentLootTests(RoleTransactionTestCase):
     def test_parallel_take_or_leave_only_resolves_once(self):
         group = StudyGroup.objects.create(name="Группа")
-        game = chest(group, ItemTemplate.objects.create(name="Настой", category="CONSUMABLE"))
+        game = chest(group, ItemTemplate.objects.create(
+            name="Меч", category="WEAPON", damage=1, is_equippable=True, equipment_slot="hands",
+        ))
         player = student("player", group, steps=1)
         bow = get_items(player.pk)[0]
-        for slot in ("bag_1", "bag_2"):
+        for slot in ("bag_1", "bag_2", "bag_3"):
             extra = player.inventory.items.create(slot=slot, snapshot=POTION)
         loot = win(bearer_client(player), game, bow.pk).json()["hero"]["loot"]
         ready = Barrier(2, timeout=10)
@@ -234,6 +269,6 @@ class ConcurrentLootTests(RoleTransactionTestCase):
             take, leave = pool.map(submit, ("TAKE", "LEAVE"))
         self.assertCountEqual([take, leave], [200, 409])
         self.assertEqual(InventoryItem.objects.filter(pk=extra.pk).exists(), leave == 200)
-        self.assertEqual(player.inventory.items.count(), 5)
+        self.assertEqual(player.inventory.items.count(), 6)
         self.assertEqual(Progress.objects.get(student=player).revision, 4)
         self.assertFalse(PendingLoot.objects.filter(inventory_id=player.pk).exists())

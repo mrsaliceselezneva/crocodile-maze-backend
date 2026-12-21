@@ -42,11 +42,11 @@ class TradeTests(TestCase):
         self.time = now()
         self.enterContext(patch("inventory.trade.choice", return_value=0))
 
-    def test_empty_catalog_offers_only_potions_without_creating_templates(self) -> None:
+    def test_empty_catalog_offers_potions_and_tents_without_creating_templates(self) -> None:
         self.assertEqual(wallet(self.owner), {"coins": 0})
         shop = merchant(self.progress, self.time)
         self.assertEqual(set(shop), {"buy", "resets_at"})
-        self.assertCountEqual([row["id"] for row in shop["buy"]], [0])
+        self.assertCountEqual([row["id"] for row in shop["buy"]], [0, -5])
         self.assertEqual(shop["buy"][0]["id"], 0)
         self.assertEqual(shop["buy"][0]["effects"], POTION["effects"])
         self.assertEqual(shop["buy"][0]["action_type"], "QUICK")
@@ -81,15 +81,16 @@ class TradeTests(TestCase):
         )
         potion = ItemTemplate.objects.create(name="Настой", category="CONSUMABLE")
         item = ItemTemplate.objects.create(
-            name="Панцирь", category="ARMOR", description="Чешуя", rarity="RARE",
+            name="Панцирь", category="ARMOR", armor_part="BODY", description="Чешуя", rarity="RARE",
             defense=2, action_type="FULL",
         )
         item.effects.create(code="luck", value=1.5)
         goods = merchant(self.progress, self.time)["buy"]
-        self.assertEqual([offer["id"] for offer in goods], [0, item.pk, item.pk, item.pk])
+        self.assertEqual([offer["id"] for offer in goods], [0, item.pk, item.pk, item.pk, -5])
         self.assertEqual(goods[1], {
             "offer_index": 1,
             "id": item.pk, "name": "Панцирь", "category": "ARMOR", "description": "Чешуя",
+            "armor_part": "BODY",
             "price": 15, "rarity": "RARE", "effects": [{"code": "luck", "value": 1.5}],
             "size": "SMALL", "damage": None, "defense": 2, "action_type": "FULL", "slot": "",
             "illustration": None, "has_image": False, "remaining": 1, "allowed_stats": [],
@@ -101,6 +102,7 @@ class TradeTests(TestCase):
         item.delete()
         owned = self.player.inventory.items.get(slot="bag_1")
         self.assertEqual(owned.snapshot["action_type"], "FULL")
+        self.assertEqual(owned.snapshot["armor_part"], "BODY")
         self.assertEqual(owned.snapshot["effects"], [{"code": "luck", "value": 1.5}])
         self.assertEqual(wallet(self.owner)["coins"], 15)
 
@@ -116,13 +118,13 @@ class TradeTests(TestCase):
         selected = ["intellect", "dexterity"]
         weapon = ItemTemplate.objects.create(
             name="Меч", category="WEAPON", is_equippable=True, equipment_slot="hands",
-            damage=2, allowed_stats=selected,
+            damage=1, allowed_stats=selected,
         )
         offers = merchant(self.progress, self.time)["buy"]
         self.assertEqual(next(row for row in offers if row["id"] == weapon.pk)["allowed_stats"], selected)
         trade(self.progress, "BUY", weapon.pk, self.time)
         mimic = MonsterTemplate.objects.create(
-            name="Мимик", health=2, coins=4, kind="MIMIC", drop_item=weapon, drop_chance=100,
+            name="Мимик", health=2, coins=4, kind="MIMIC", drop_item=weapon,
         )
         receive_reward(self.owner, award_victory(victory_id=uuid4(), player_id=self.owner, monster_id=mimic.pk))
         weapon.allowed_stats = ["strength"]
@@ -140,6 +142,7 @@ class TradeTests(TestCase):
         move_item(self.owner, dagger.pk, "bag_1")
         Inventory.objects.filter(pk=self.owner).update(coins=20)
         self.player.inventory.items.create(slot="pocket_2", snapshot=POTION)
+        self.player.inventory.items.create(slot="bag_3", snapshot=POTION)
         trade(self.progress, "BUY", 0, self.time)
         self.assertEqual(self.player.inventory.items.get(slot="bag_2").snapshot, POTION)
         with self.assertRaises(StateConflict):
@@ -162,7 +165,7 @@ class TradeTests(TestCase):
         pending = self.player.inventory.pending.create(snapshot=snapshot)
         self.assertEqual(wallet(self.owner), {"coins": 10})
         self.assertCountEqual(
-            [offer["id"] for offer in merchant(self.progress, self.time)["buy"]], [0],
+            [offer["id"] for offer in merchant(self.progress, self.time)["buy"]], [0, -5],
         )
         for action, pk in (("BUY", ring.pk), ("CLAIM", pending.pk)):
             with self.assertRaises(StateConflict):
@@ -178,9 +181,11 @@ class TradeTests(TestCase):
         receive_reward(self.owner, reward)
         self.assertEqual(wallet(self.owner), {"coins": 3})
         self.assertEqual(len(get_items(self.owner)), 3)
-        item = ItemTemplate.objects.create(name="Эликсир", category="CONSUMABLE")
+        item = ItemTemplate.objects.create(
+            name="Меч", category="WEAPON", damage=1, is_equippable=True, equipment_slot="hands",
+        )
         mimic = MonsterTemplate.objects.create(
-            kind="MIMIC", name="Мимик", health=5, coins=7, drop_item=item, drop_chance=100
+            kind="MIMIC", name="Мимик", health=5, coins=7, drop_item=item
         )
         receive_reward(
             self.owner, award_victory(victory_id=uuid4(), player_id=self.owner, monster_id=mimic.pk)

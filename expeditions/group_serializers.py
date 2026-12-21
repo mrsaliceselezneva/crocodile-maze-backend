@@ -66,7 +66,7 @@ class StudentPositionSerializer(StudentIdentitySerializer):
     finished_at = serializers.DateTimeField(allow_null=True)
     in_battle = serializers.BooleanField()
     respawn_pending = serializers.BooleanField(help_text="После поражения ученик ещё не подтвердил возвращение.")
-    locked = serializers.BooleanField(help_text="Сначала нужно пройти предыдущую карту группы.")
+    locked = serializers.BooleanField(help_text="Ждём полночь после первого финиша на предыдущей карте.")
 
 
 class EncounterPositionSerializer(serializers.Serializer):

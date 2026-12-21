@@ -1,6 +1,6 @@
 """Единая стоимость экипировки для каталога, витрины и покупки."""
 
-from .models import ItemCategory, ItemRarity
+from .models import ItemCategory, ItemRarity, ItemTemplate
 
 EQUIPMENT = (ItemCategory.WEAPON, ItemCategory.SHIELD, ItemCategory.ARMOR)
 BASE_PRICE = {
@@ -16,3 +16,18 @@ def equipment_price(rarity: str, damage: int | None, defense: int | None, effect
     # У оружия задан урон, у щита и брони защита. Первая единица входит в цену.
     strength = damage or defense or 1
     return BASE_PRICE[rarity] + strength - 1 + 2 * effects
+
+
+def equipment_weight(price: int) -> float:
+    return 1 / price
+
+
+def mimic_chance(item: ItemTemplate | None, *, effect_count: int | None = None) -> int:
+    """Цена простейшего оружия даёт 100 %. Набор других товаров на шанс не влияет."""
+    if not item or item.category != ItemCategory.WEAPON or not item.is_active or item.is_archived:
+        return 0
+    if effect_count is None:
+        effect_count = item.effects.count()
+    price = equipment_price(item.rarity, item.damage, item.defense, effect_count)
+    percent = 100 * BASE_PRICE[ItemRarity.COMMON] * equipment_weight(price)
+    return min(100, max(1, int(percent + 0.5)))

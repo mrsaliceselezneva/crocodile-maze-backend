@@ -280,7 +280,7 @@ class PatrolTests(TestCase):
         self.enemy.save()
         ring = ItemTemplate.objects.create(name="Кольцо", category="ACCESSORY")
         mimic = MonsterTemplate.objects.create(
-            name="Мимик", health=1, kind="MIMIC", coins=1, drop_item=ring, drop_chance=50,
+            name="Мимик", health=1, kind="MIMIC", coins=1, drop_item=ring,
         )
         scout = MonsterTemplate.objects.create(name="Патруль", health=4, coins=3)
         maze = board(5, [

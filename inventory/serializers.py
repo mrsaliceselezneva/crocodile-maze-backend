@@ -4,14 +4,18 @@ from django.urls import reverse
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from catalog.serializers import ItemSerializer, check_json_types
+from catalog.serializers import PLAYABLE_CATEGORIES, ItemSerializer, check_json_types
 from core.management_api import StrictSerializer
 
 from .models import SLOTS, InventoryItem
 from .rules import destinations, playable_snapshot
 
 
+SNAPSHOT_CATEGORIES = [*PLAYABLE_CATEGORIES, "TENT"]
+
+
 class SnapshotSerializer(ItemSerializer):
+    category = serializers.ChoiceField(choices=SNAPSHOT_CATEGORIES, read_only=True)
     id = serializers.IntegerField(allow_null=True, read_only=True)
     illustration = serializers.CharField(allow_null=True, read_only=True)
 
@@ -19,7 +23,7 @@ class SnapshotSerializer(ItemSerializer):
         fields = (
             "id", "name", "description", "image", "illustration", "category", "size",
             "rarity", "action_type", "damage", "defense", "effects", "hands_required",
-            "fits_in_pocket", "allowed_stats",
+            "fits_in_pocket", "allowed_stats", "armor_part",
         )
         read_only_fields = fields
 

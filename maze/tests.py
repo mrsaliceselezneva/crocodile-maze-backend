@@ -30,7 +30,7 @@ class MazeApiTests(TestCase):
         cls.monster = {"type": "MONSTER", "monster_id": cls.wolf.pk}
         cls.potion = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
         cls.mimic = MonsterTemplate.objects.create(
-            name="Мимик", health=7, coins=1, kind="MIMIC", drop_item=cls.potion, drop_chance=30
+            name="Мимик", health=7, coins=1, kind="MIMIC", drop_item=cls.potion
         )
         cls.chest = {"type": "CHEST", "monster_id": cls.mimic.pk}
 
@@ -341,7 +341,7 @@ class MazeApiTests(TestCase):
     def test_generate_and_save_multiple_mimic_types_without_counting_them_as_monsters(self) -> None:
         second = MonsterTemplate.objects.create(
             name="Золотой мимик", health=8, coins=2, kind="MIMIC",
-            drop_item=self.potion, drop_chance=90,
+            drop_item=self.potion,
         )
         params = {
             **PARAMS, "chests": 0, "monsters": [{"monster_id": self.wolf.pk, "count": 1}],
@@ -419,7 +419,7 @@ class MazeApiTests(TestCase):
         for obj, raw, expected_count in ((chest, old_monster, 1), (old_monster, chest, 0)):
             if not expected_count:
                 MonsterTemplate.objects.filter(pk=self.mimic.pk).update(
-                    kind="MONSTER", drop_item=None, drop_chance=0
+                    kind="MONSTER", drop_item=None
                 )
                 Maze.objects.filter(pk=pk).update(placements=[chest])
             detail = self.client.get(url).json()

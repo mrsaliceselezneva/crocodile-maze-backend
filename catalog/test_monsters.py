@@ -26,8 +26,10 @@ class MonsterCatalogTests(TestCase):
     @classmethod
     def setUpTestData(cls) -> None:
         cls.admin = User.objects.create_user(username="admin", role=Role.objects.get(code="ADMIN"))
-        cls.item = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
-        cls.mimic = {"kind": "MIMIC", "drop_item_id": cls.item.pk, "drop_chance": 37}
+        cls.item = ItemTemplate.objects.create(
+            name="Клинок", category="WEAPON", damage=2, is_equippable=True, equipment_slot="hands",
+        )
+        cls.mimic = {"kind": "MIMIC", "drop_item_id": cls.item.pk}
 
     def setUp(self) -> None:
         self.client = bearer_client(self.admin)
@@ -245,16 +247,24 @@ class MonsterCatalogTests(TestCase):
         self.assertEqual(mimic.json()["intelligence"], "STATIC")
         self.assertEqual(self.client.get(url).json()["intelligence"], "STATIC")
 
-    def test_mimic_requires_one_active_item_and_valid_percent(self) -> None:
-        inactive = ItemTemplate.objects.create(name="Щит", category="ACCESSORY", is_active=False)
+    def test_mimic_requires_active_weapon_and_rejects_manual_percent(self) -> None:
+        inactive = ItemTemplate.objects.create(
+            name="Меч", category="WEAPON", damage=1, is_equippable=True, equipment_slot="hands", is_active=False,
+        )
+        potion = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
+        armor = ItemTemplate.objects.create(name="Броня", category="ARMOR", defense=1)
         url = self.create()
         for invalid in (
             {"drop_item_id": None},
             {"drop_item_id": inactive.pk},
+            {"drop_item_id": armor.pk},
+            {"drop_item_id": potion.pk},
             {"drop_item_id": True},
             {"drop_item_id": 9999999},
             {"drop_item_id": [self.item.pk]},
             {"drop_chance": 0},
+            {"drop_chance": 25},
+            {"legacy_drop_chance": 25},
             {"drop_chance": 101},
             {"drop_chance": -1},
             {"drop_chance": 10.1},
@@ -264,18 +274,40 @@ class MonsterCatalogTests(TestCase):
                 request = {**self.mimic, **invalid}
                 response = self.client.patch(url, request, content_type=JSON)
                 self.assertEqual(response.status_code, 400, response.content)
-        for chance in (1, 100):
-            request = {**self.mimic, "drop_chance": chance}
-            response = self.client.patch(url, request, content_type=JSON)
-            self.assertEqual(response.status_code, 200, response.content)
-            self.assertEqual(response.json()["drop_chance"], chance)
-            self.assertEqual(response.json()["drop_item_name"], self.item.name)
-            self.assertTrue(response.json()["drop_item_available"])
+        response = self.client.patch(url, self.mimic, content_type=JSON)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["drop_chance"], 80)
+        self.assertNotIn("legacy_drop_chance", response.json())
+        self.assertEqual(response.json()["drop_item_name"], self.item.name)
+        self.assertTrue(response.json()["drop_item_available"])
         normal = self.client.patch(url, {"kind": "MONSTER"}, content_type=JSON).json()
         self.assertIsNone(normal["drop_item_id"])
         self.assertIsNone(normal["drop_item_name"])
         self.assertEqual(normal["drop_chance"], 0)
         self.assertEqual(normal["coins"], MONSTER["coins"])
+
+    def test_mimic_and_picker_share_live_price_and_nonzero_chance_for_rare_drops(self):
+        url = self.create(**self.mimic)
+        self.item.effects.create(code="health", value=2)
+        for rarity, damage, price, chance in (
+            ("COMMON", 2, 7, 57), ("EPIC", 3, 20, 20), ("LEGENDARY", 2**31 - 1, 2**31 + 20, 1),
+        ):
+            ItemTemplate.objects.filter(pk=self.item.pk).update(rarity=rarity, damage=damage)
+            picker = self.client.get(f"{ITEMS}{self.item.pk}/").json()
+            self.assertEqual((picker["merchant_price"], picker["mimic_chance"]), (price, chance))
+            self.assertEqual(self.client.get(url).json()["drop_chance"], chance)
+            self.assertEqual(self.client.get(MONSTERS).json()["results"][0]["drop_chance"], chance)
+
+    def test_historical_item_link_is_preserved_but_does_not_give_a_drop(self):
+        potion = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
+        url = self.create(**self.mimic)
+        MonsterTemplate.objects.update(drop_item=potion, legacy_drop_chance=100)
+        previous = self.client.patch(url, {"coins": 5}, content_type=JSON).json()
+        self.assertEqual(previous["drop_item_id"], potion.pk)
+        self.assertFalse(previous["drop_item_available"])
+        self.assertEqual(previous["drop_chance"], 0)
+        updated = self.client.patch(url, {"drop_item_id": self.item.pk}, content_type=JSON).json()
+        self.assertEqual(updated["drop_chance"], 80)
 
     def test_archived_item_keeps_links_but_cannot_be_chosen_for_new_mimics(self) -> None:
         url = self.create(**self.mimic)
@@ -407,7 +439,7 @@ class MonsterCatalogTests(TestCase):
             {"coins": 0},
             {"kind": "MONSTER"},
             {"drop_item": None},
-            {"drop_chance": 101},
+            {"legacy_drop_chance": 101},
             {"radius": 1},
             {"intelligence": "MOBILE"},
             {"intelligence": "SMART"},
@@ -423,6 +455,18 @@ class MonsterCatalogTests(TestCase):
 
 
 class MonsterActionMigrationTests(TestCase):
+    def test_migration_keeps_legacy_percent_and_links_to_non_weapons(self) -> None:
+        before = MigrationExecutor(connection).migrate([("catalog", "0013_itemtemplate_armor_part")]).apps
+        item = before.get_model("catalog", "ItemTemplate").objects.create(name="Настой", category="CONSUMABLE")
+        old = before.get_model("catalog", "MonsterTemplate").objects.create(
+            name="Сундук", health=3, coins=2, kind="MIMIC", intelligence="STATIC", radius=0,
+            drop_item=item, drop_chance=37,
+        )
+        connection.check_constraints()
+        after = MigrationExecutor(connection).migrate([("catalog", "0014_mimic_weapons")]).apps
+        saved = after.get_model("catalog", "MonsterTemplate").objects.get(pk=old.pk)
+        self.assertEqual((saved.drop_item_id, saved.legacy_drop_chance), (item.pk, 37))
+
     def test_known_types_and_action_weights_migrate_without_changing_order(self) -> None:
         before = MigrationExecutor(connection).migrate([("catalog", "0006_monster_actions")]).apps
         monsters = before.get_model("catalog", "MonsterTemplate").objects

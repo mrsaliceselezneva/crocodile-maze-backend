@@ -230,10 +230,10 @@ class StudentProgressionMigrationTests(RoleTransactionTestCase):
     def test_keeps_upgrades_and_balances_and_limits_wounds_per_run_with_armor(self):
         latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
         self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
-        before = MigrationExecutor(connection).migrate([("expeditions", "0014_group_invitations")]).apps
-        old_stats = before.get_model("expeditions", "StudentStats")
         groups = [StudyGroup.objects.create(name=name) for name in ("А", "Б", "В")]
         first, second, third = [assign(group) for group in groups]
+        before = MigrationExecutor(connection).migrate([("expeditions", "0014_group_invitations")]).apps
+        old_stats = before.get_model("expeditions", "StudentStats")
         veteran = student("veteran", *groups)
         novice = student("novice", groups[0])
         old_stats.objects.create(
@@ -246,16 +246,18 @@ class StudentProgressionMigrationTests(RoleTransactionTestCase):
                 snapshot=item("armor", "Наруч", "", "ARMOR", "FULL", effect=("health", bonus)),
             )
         battle = {"round": 3, "remaining": 1}
-        critical = Progress.objects.create(
-            assignment=first, student=veteran, position=4, wounds=17, moves=3, battle=battle,
+        old_runs = before.get_model("expeditions", "Progress").objects
+        critical = old_runs.create(
+            assignment_id=first.pk, student_id=veteran.pk, position=4, wounds=17, moves=3, battle=battle,
         )
-        light = Progress.objects.create(assignment=second, student=veteran, position=4, wounds=3)
-        defeated = Progress.objects.create(
-            assignment=third, student=veteran, position=4, wounds=19, battle={"defeated": True},
+        light = old_runs.create(assignment_id=second.pk, student_id=veteran.pk, position=4, wounds=3)
+        defeated = old_runs.create(
+            assignment_id=third.pk, student_id=veteran.pk, position=4, wounds=19, battle={"defeated": True},
         )
-        no_stats = Progress.objects.create(assignment=first, student=novice, position=3, wounds=9)
+        no_stats = old_runs.create(assignment_id=first.pk, student_id=novice.pk, position=3, wounds=9)
 
-        MigrationExecutor(connection).migrate([("expeditions", "0015_student_progression")])
+        MigrationExecutor(connection).migrate(latest)
+        defeated = Progress.objects.get(pk=defeated.pk)
         stats = StudentStats.objects.get(student=veteran)
         self.assertEqual((stats.strength, stats.dexterity, stats.intellect), (6, 4, 2))
         self.assertEqual((stats.max_health, stats.points, stats.revision), (7, 37, 10))

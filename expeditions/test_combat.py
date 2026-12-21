@@ -23,9 +23,11 @@ class CombatTests(TestCase):
         cls.other = student("river", cls.group, steps=20)
         cls.enemy = MonsterTemplate.objects.create(name="Волк", health=5, coins=6, intelligence="STATIC")
         cls.enemy.attacks.create(effect="DAMAGE", value=3, speed=2)
-        cls.prize = ItemTemplate.objects.create(name="Куртка", category="ARMOR", defense=1)
+        cls.prize = ItemTemplate.objects.create(
+            name="Клинок", category="WEAPON", damage=1, is_equippable=True, equipment_slot="hands",
+        )
         cls.mimic = MonsterTemplate.objects.create(
-            name="Сундук", kind="MIMIC", health=1, drop_item=cls.prize, drop_chance=100, coins=3
+            name="Сундук", kind="MIMIC", health=1, drop_item=cls.prize, coins=3
         )
         maze = cls.game.maze
         maze.placements = maze.placements[:2] + [
@@ -371,12 +373,29 @@ class CombatTests(TestCase):
         self.assertCountEqual(bag.values_list("slot", flat=True), ["bag_1", "right_hand", "pocket_1"])
 
     def test_no_room_for_bow_forbids_swap_without_spending_an_action(self):
-        InventoryItem.objects.create(inventory_id=self.student.pk, snapshot=POTION, slot="bag_1")
+        InventoryItem.objects.create(inventory_id=self.student.pk, snapshot=POTION, slot="bag_2")
         dagger = InventoryItem.objects.get(inventory_id=self.student.pk, slot="pocket_2")
         before = self.fight()
         self.assertEqual(before["hero"]["swaps"], [])
         self.act("SWAP", dagger.pk, 409, hand_id=self.bow)
         self.assertEqual(self.client.get(self.url).json(), {**before, "event": None})
+
+    def test_combat_swap_uses_last_two_bag_slots(self):
+        extra = InventoryItem.objects.create(inventory_id=self.student.pk, snapshot=POTION, slot="bag_1")
+        [swap] = self.fight()["hero"]["swaps"]
+        self.act("SWAP", swap["item_id"], hand_id=self.bow)
+        self.assertEqual(InventoryItem.objects.get(pk=self.bow).slot, "bag_2")
+        self.assertEqual(InventoryItem.objects.get(pk=extra.pk).slot, "bag_1")
+
+    def test_three_armor_pieces_and_last_bag_potion_are_available_in_combat(self):
+        for index, part in enumerate(("BODY", "BOOTS", "HELMET"), start=1):
+            armor = item("armor", part, "", "ARMOR", "FULL", defense=index, effect=("health", 1))
+            InventoryItem.objects.create(inventory_id=self.student.pk, snapshot={**armor, "armor_part": part},
+                                         slot=f"armor_{index}")
+        extra = InventoryItem.objects.create(inventory_id=self.student.pk, snapshot=POTION, slot="bag_3")
+        hero = self.fight()["hero"]
+        self.assertEqual((hero["defense"], hero["max_health"]), (6, 8))
+        self.assertIn((extra.pk, "bag_3"), [(p["id"], p["slot"]) for p in hero["potions"]])
 
     def test_unarmed_entry_does_not_spend_steps_or_lock_the_inventory(self):
         move_item(self.student.pk, self.bow, "bag_1")

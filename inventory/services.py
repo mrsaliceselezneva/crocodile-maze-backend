@@ -7,8 +7,8 @@ from rest_framework.exceptions import NotFound
 
 from catalog.models import ItemCategory
 from core.management_api import StateConflict
-from expeditions.game_rules import midnight
-from expeditions.models import Assignment, Progress
+from expeditions.game_rules import earlier_open, midnight
+from expeditions.models import Progress
 from maze.models import MazeStatus
 from users.models import Role, User
 
@@ -26,12 +26,7 @@ def active_runs(user_id: int, now: datetime) -> QuerySet[Progress]:
         assignment__maze__status=MazeStatus.IN_USE,
         assignment__group__memberships__student_id=user_id,
     ).exclude(assignment__won_at__lt=today)
-    # Как и при входе в игру, пропускаем ещё закрытые для ученика карты очереди.
-    finished = Progress.objects.filter(student_id=user_id, finished_at__isnull=False)
-    earlier = Assignment.objects.filter(
-        group_id=OuterRef("assignment__group_id"), pk__lt=OuterRef("assignment_id"),
-        ended_at__isnull=True, maze__status=MazeStatus.IN_USE,
-    ).exclude(won_at__lt=today).exclude(pk__in=finished.values("assignment_id"))
+    earlier = earlier_open(OuterRef("assignment__group_id"), OuterRef("assignment_id"), now)
     return runs.filter(~Exists(earlier))
 
 

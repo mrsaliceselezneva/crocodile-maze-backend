@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from catalog.images import ImageNegotiation, read_image
-from core.management_api import ACCESS_ERRORS, CONFLICT, DETAIL_ERRORS, INVALID
+from core.management_api import ACCESS_ERRORS, CONFLICT, DETAIL_ERRORS, INVALID, StrictSerializer
 from users.authentication import SessionJWTAuthentication
 from users.models import Role
 from users.serializers import DetailErrorSerializer
@@ -58,6 +58,16 @@ class GameStateView(GameView):
     @extend_schema(summary="Моя позиция и открытые проходы", responses=STATE_RESPONSES)
     def get(self, request: Request, pk: int) -> Response:
         return Response(GameStateSerializer(play(request.user, pk)).data)
+
+
+class GameStartView(GameView):
+    @extend_schema(
+        summary="Начать прохождение и один раз получить стартовые шаги",
+        request=None, responses={400: INVALID, **STATE_RESPONSES},
+    )
+    def post(self, request: Request, pk: int) -> Response:
+        StrictSerializer(data=request.data).is_valid(raise_exception=True)
+        return Response(GameStateSerializer(play(request.user, pk, entering=True)).data)
 
 
 class GameMoveView(GameView):

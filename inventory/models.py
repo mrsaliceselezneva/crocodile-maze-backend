@@ -5,8 +5,9 @@ from django.dispatch import receiver
 
 HANDS = ("right_hand", "left_hand")
 POCKETS = ("pocket_1", "pocket_2")
-BAG = ("bag_1", "bag_2")
-ARMOR = ("armor_1", "armor_2")
+BAG = ("bag_1", "bag_2", "bag_3")
+# Доспех и ботинки занимают прежнюю пару, в том числе у старых больших вещей.
+ARMOR = ("armor_1", "armor_2", "armor_3")
 SLOTS = (*HANDS, *POCKETS, *BAG, *ARMOR)
 
 

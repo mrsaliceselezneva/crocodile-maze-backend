@@ -1,16 +1,21 @@
+from itertools import permutations
 from typing import Any
 
-from catalog.models import ActionType, ItemCategory, ItemSize
+from catalog.models import ActionType, ArmorPart, ItemCategory, ItemSize
 from catalog.stats import weapon_stats
 from core.management_api import StateConflict
 
 from .models import ARMOR, BAG, HANDS, POCKETS, SLOTS, InventoryItem
 from .starter import POTION
 
+ARMOR_SLOTS = {ArmorPart.HELMET: ARMOR[2], ArmorPart.BODY: ARMOR[0], ArmorPart.BOOTS: ARMOR[1]}
+
 
 def playable_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Дополняем старые снимки без обращения к изменяемому каталогу."""
     data = {**snapshot, "allowed_stats": weapon_stats(snapshot)}
+    if data.get("category") == ItemCategory.ARMOR:
+        data.setdefault("armor_part", "")
     if data.get("category") == ItemCategory.CONSUMABLE:
         data["action_type"] = ActionType.QUICK
         # Уточняем название прежнего базового зелья, сохраняя снимок и названия из каталога.
@@ -28,10 +33,15 @@ def footprint(entry: InventoryItem, slot: str) -> tuple[str, ...]:
     large = entry.snapshot["size"] == ItemSize.LARGE
     if category == ItemCategory.ACCESSORY:
         raise StateConflict("Аксессуары недоступны.")
+    if category == "TENT" and (slot not in BAG or not large):
+        raise StateConflict("Палатке нужны две соседние ячейки рюкзака.")
     if slot in BAG:
-        if large and slot != BAG[0]:
-            raise StateConflict("Большой предмет занимает обе ячейки рюкзака.")
-        return BAG if large else (slot,)
+        if not large:
+            return (slot,)
+        index = BAG.index(slot)
+        if index + 1 >= len(BAG):
+            raise StateConflict("Большому предмету нужны две соседние ячейки рюкзака.")
+        return BAG[index:index + 2]
     if slot in HANDS:
         if category not in (ItemCategory.WEAPON, ItemCategory.SHIELD):
             raise StateConflict("В руки можно взять оружие или щит.")
@@ -39,7 +49,15 @@ def footprint(entry: InventoryItem, slot: str) -> tuple[str, ...]:
     if slot in ARMOR:
         if category != ItemCategory.ARMOR:
             raise StateConflict("Здесь можно надеть только броню.")
-        return ARMOR if large else (slot,)
+        part = entry.snapshot.get("armor_part")
+        if part and ARMOR_SLOTS.get(part) != slot:
+            raise StateConflict("Эта броня надевается в другую ячейку.")
+        if large:
+            # У прежнего доспеха основная ячейка могла быть любой из первых двух.
+            if slot not in ARMOR[:2] or (part and part != ArmorPart.BODY):
+                raise StateConflict("Большой доспех занимает ячейки доспеха и ботинок.")
+            return ARMOR[:2]
+        return (slot,)
     if slot in POCKETS:
         if large:
             raise StateConflict("В карман помещается только маленький предмет.")
@@ -76,27 +94,39 @@ def move_plan(
     released = [cell for cell in footprint(moving, moving.slot) if cell not in target]
     if len(displaced) > len(released):
         raise StateConflict("Сначала освободи место для предмета.")
-    if moving.slot in (*BAG, *POCKETS) and displaced[0].snapshot["size"] == ItemSize.LARGE:
-        # Кинжал можно достать из любого кармана или ячейки. Луку нужна вся пара рюкзака.
-        released = [BAG[0]]
-    plan.update(zip(displaced, released))
+    if (
+        len(displaced) == 1 and (moving.slot in BAG or moving.slot in POCKETS and slot not in BAG)
+        and displaced[0].snapshot["size"] == ItemSize.LARGE
+    ):
+        # Например, при обмене кинжала из кармана на лук подойдёт любая свободная пара рюкзака.
+        released = list(BAG[:-1])
 
-    taken: set[str] = set()
-    for entry in items:
-        cells = footprint(entry, plan.get(entry, entry.slot))
-        if not taken.isdisjoint(cells):
-            raise StateConflict("Для обмена предметами не хватает свободного места.")
-        taken.update(cells)
-    return plan
+    # Вытесненных вещей не больше двух. Проверяем оба порядка, чтобы ботинки и
+    # лёгкий доспех из рюкзака при обмене заняли свои ячейки независимо от порядка.
+    fixed = {cell for cell, entry in occupied.items() if entry not in displaced}
+    for positions in permutations(released, len(displaced)):
+        taken = fixed.union(target)
+        for entry, destination in zip(displaced, positions):
+            try:
+                cells = footprint(entry, destination)
+            except StateConflict:
+                break
+            if not taken.isdisjoint(cells):
+                break
+            taken.update(cells)
+        else:
+            plan.update(zip(displaced, positions))
+            return plan
+    raise StateConflict("Для обмена предметами не хватает свободного места.")
 
 
 def destinations(items: list[InventoryItem], moving: InventoryItem) -> list[str]:
     available = []
     current = footprint(moving, moving.slot)
     for slot in SLOTS:
-        if slot in current:
-            continue
         try:
+            if footprint(moving, slot) == current:
+                continue
             move_plan(items, moving, slot)
         except StateConflict:
             continue

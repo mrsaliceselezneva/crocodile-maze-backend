@@ -23,7 +23,7 @@ class GameMoveSerializer(StrictSerializer):
 
 
 ACTIONS = [
-    "OPEN", "ATTACK", "GUARD", "DODGE", "FLEE", "SWAP", "END_TURN", "USE", "BUY", "TAKE", "LEAVE", "RESPAWN", *CAMP_ACTIONS,
+    "OPEN", "ATTACK", "GUARD", "DODGE", "FLEE", "SWAP", "END_TURN", "USE", "PITCH", "BUY", "TAKE", "LEAVE", "RESPAWN", *CAMP_ACTIONS,
 ]
 
 
@@ -35,7 +35,7 @@ class GameActionSerializer(StrictSerializer):
         help_text="Для BUY передайте ID из shop.buy. Отрицательные номера допустимы только при покупке.",
     )
     offer_index = JsonInteger(
-        min_value=0, max_value=3, required=False,
+        min_value=0, max_value=4, required=False,
         help_text="Для BUY номер конкретной позиции из shop.buy, в том числе при одинаковых предметах.",
     )
     hand_id = JsonInteger(min_value=1, max_value=2**63 - 1, required=False)
@@ -83,7 +83,8 @@ class GameSummarySerializer(serializers.Serializer):
         allow_null=True, default_timezone=GAME_ZONE, help_text="Полночь после первой победы."
     )
     closed = serializers.BooleanField()
-    locked = serializers.BooleanField(help_text="Сначала заверши предыдущую карту этой группы.")
+    started = serializers.BooleanField(help_text="Ученик уже начал это назначение.")
+    locked = serializers.BooleanField(help_text="Ждём полночь после первого финиша на предыдущей карте.")
 
 
 class GameListSerializer(serializers.Serializer):
@@ -173,6 +174,7 @@ class OfferSerializer(LootSerializer):
     category = serializers.CharField()
     rarity = serializers.CharField()
     size = serializers.CharField()
+    armor_part = serializers.CharField(allow_blank=True, required=False)
     description = serializers.CharField()
     action_type = serializers.CharField()
     damage = serializers.IntegerField(allow_null=True)
@@ -194,10 +196,11 @@ class HeroSerializer(serializers.Serializer):
     shields = CombatOptionSerializer(many=True)
     swaps = SwapSerializer(many=True)
     potions = PotionOptionSerializer(many=True)
+    tent_id = serializers.IntegerField(allow_null=True, help_text="Доступная палатка в рюкзаке.")
 
 
 class ShopOfferSerializer(OfferSerializer):
-    offer_index = serializers.IntegerField(min_value=0, max_value=3)
+    offer_index = serializers.IntegerField(min_value=0, max_value=4)
     remaining = serializers.IntegerField(min_value=0, max_value=2, help_text="Общий остаток до полуночи.")
 
 
@@ -214,6 +217,8 @@ class GameStateSerializer(GameSummarySerializer):
         choices=DIRECTION_CHOICES, help_text="Направление последнего шага. На старте и после возврата UP.",
     )
     checkpoint = serializers.IntegerField(allow_null=True)
+    camping = serializers.BooleanField(help_text="В палатке до первого шага.")
+    rest_at = serializers.DateTimeField(allow_null=True, default_timezone=GAME_ZONE)
     respawn_pending = serializers.BooleanField(help_text="Подтверди возврат действием RESPAWN.")
     camp_pending = serializers.BooleanField(help_text="Выбери SAVE_CAMP или SKIP_CAMP перед следующим ходом.")
     directions = serializers.ListField(child=serializers.ChoiceField(choices=DIRECTION_CHOICES))

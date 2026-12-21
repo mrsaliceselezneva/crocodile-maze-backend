@@ -5,15 +5,17 @@ from uuid import UUID
 from django.db import transaction
 from django.db.models import Count, Sum
 
-from .models import MonsterKind, MonsterReward, MonsterTemplate
+from .models import ItemTemplate, MonsterKind, MonsterReward, MonsterTemplate
 
 
 @transaction.atomic
-def award_victory(*, victory_id: UUID, player_id: int, monster_id: int) -> MonsterReward:
-    """Начислить награду за подтверждённую сервером победу ровно один раз."""
+def award_victory(
+    *, victory_id: UUID, player_id: int, monster_id: int, allow_weapon: bool = True,
+) -> MonsterReward:
+    """Записать победу один раз. Остаток оружия конкретного мимика проверяет игра под блокировкой карты."""
     reward = MonsterReward.objects.filter(pk=victory_id).first()
     if reward is None:
-        monster = MonsterTemplate.objects.select_related("drop_item").get(
+        monster = MonsterTemplate.objects.select_for_update().get(
             pk=monster_id, is_active=True, is_archived=False
         )
         # При одновременных запросах бросок делает только создатель записи.
@@ -26,15 +28,15 @@ def award_victory(*, victory_id: UUID, player_id: int, monster_id: int) -> Monst
                 "coins": monster.coins,
             },
         )
-        if (
-            created
-            and monster.kind == MonsterKind.MIMIC
-            and monster.drop_item_available
-            and randbelow(100) < monster.drop_chance
-        ):
-            reward.item_id = monster.drop_item_id
-            reward.item_name = monster.drop_item.name
-            reward.save(update_fields=["item_id", "item_name"])
+        if created and allow_weapon and monster.kind == MonsterKind.MIMIC:
+            # При изменении цены или категории выдаём ровно тот шаблон, по которому
+            # бросали. Блокировка сохраняется до конца транзакции победы.
+            monster.drop_item = ItemTemplate.objects.select_for_update().get(pk=monster.drop_item_id)
+            chance = monster.drop_chance
+            if chance and randbelow(100) < chance:
+                reward.item_id = monster.drop_item_id
+                reward.item_name = monster.drop_item.name
+                reward.save(update_fields=["item_id", "item_name"])
 
     if reward.player_id != player_id or reward.monster_id != monster_id:
         raise ValueError("Эта победа уже записана для другого игрока или монстра.")

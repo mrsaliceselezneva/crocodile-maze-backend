@@ -13,7 +13,7 @@ from core.management_api import StateConflict
 from maze.models import Maze, MazeStatus, ObjectType
 from users.models import Role, User
 
-from .game_rules import midnight
+from .game_rules import earlier_open, midnight
 from .invitations import pending_invitations
 from .models import Assignment, Membership, Progress, StepBalance, StepGrant, StudyGroup
 from .patrol import location, prepare_day
@@ -44,14 +44,7 @@ def describe_positions(assignment: Assignment, *, student_id: int | None = None)
     today = midnight(timezone.now())
     prepare_day(assignment, today)
     closed = assignment.won_at is not None and assignment.won_at < today
-    # Внутренний запрос связан с предыдущим назначением и учеником из внешнего запроса.
-    finished = Progress.objects.filter(
-        assignment_id=OuterRef("pk"), student_id=OuterRef(OuterRef("pk")), finished_at__isnull=False,
-    )
-    earlier = Assignment.objects.filter(
-        ~Exists(finished), group_id=assignment.group_id, pk__lt=assignment.pk,
-        ended_at__isnull=True, maze__status=MazeStatus.IN_USE,
-    ).exclude(won_at__lt=today)
+    earlier = earlier_open(assignment.group_id, assignment.pk, today)
     students = (
         User.objects.filter(memberships__group_id=assignment.group_id)
         .select_related("avatar")
@@ -78,7 +71,7 @@ def describe_positions(assignment: Assignment, *, student_id: int | None = None)
         "closed": closed, "students": students, "monsters": _monsters(assignment),
     }
     for student in students:
-        student.locked = student.queued and student.finished_at is None
+        student.locked = student.queued and not closed
         active = student.fighting and not closed and not student.locked and student.finished_at is None
         student.respawn_pending = active and bool(student.defeated)
         student.in_battle = active and not student.respawn_pending

@@ -66,6 +66,7 @@ class Assignment(models.Model):
     patrols = models.JSONField("Позиции и история обхода монстров", default=dict)
     patrol_turn = models.PositiveBigIntegerField("Шагов группы", default=0)
     slain = models.JSONField("Исходные клетки побеждённых монстров", default=list)
+    looted_mimics = models.JSONField("Клетки мимиков, уже отдавших оружие", default=list)
     slain_on = models.DateField("День побед над монстрами", null=True)
     # Карты, уже помеченные IN_USE внешним процессом, не разблокируем автоматически.
     manages_status = models.BooleanField(default=False)

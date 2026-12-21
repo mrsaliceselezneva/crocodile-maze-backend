@@ -1,23 +1,26 @@
 from dataclasses import dataclass
 from datetime import datetime
+from math import isqrt
 from typing import Any
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models import Q, QuerySet
 from django.db.models.fields.files import FieldFile
 from django.utils.timezone import now as current_time
 from rest_framework.exceptions import NotFound, PermissionDenied
 
 from catalog.models import MonsterKind, MonsterTemplate
 from core.management_api import StateConflict
-from inventory.services import active_runs, in_combat
+from inventory.models import BAG
+from inventory.services import active_runs, get_inventory, in_combat
 from inventory.trade import active_loot, loot_offer, merchant, offered_item, resolve_loot, trade
 from maze.models import Maze, MazeStatus, ObjectType
 from users.models import User
 
 from .busy import is_busy, other_players, warn_if_busy
 from .combat import battle_state, engage, fight, hero, respawn
-from .game_rules import CAMP_ACTIONS, DIRECTIONS, destination, exit_mask, midnight
+from .game_rules import CAMP_ACTIONS, DIRECTIONS, destination, earlier_open, exit_mask, midnight
+from .group_services import credit_steps
 from .models import Assignment, Membership, Progress, StepBalance
 from .patrol import advance, mark_victory, object_at_player, prepare_day
 
@@ -43,6 +46,7 @@ def _summary(
         "width": maze.width,
         "height": maze.height,
         "path_length": maze.path_length,
+        "started": progress is not None and progress.pk is not None,
         "moves": progress.moves if progress else 0,
         "finished_at": progress.finished_at if progress else None,
         "winner": winner.username if winner else None,
@@ -71,13 +75,10 @@ def game_list(student_id: int) -> dict[str, Any]:
     camp = None
     for assignment in assignments:
         personal = progress.get(assignment.pk)
-        finished = personal is not None and personal.finished_at is not None
-        summary = _summary(
-            assignment, personal, now, locked=assignment.group_id in pending and not finished
-        )
+        summary = _summary(assignment, personal, now, locked=assignment.group_id in pending)
         results.append(summary)
-        if not finished and not summary["closed"]:
-            if personal and personal.camp_membership_id and not summary["locked"]:
+        if not summary["closed"]:
+            if personal and not personal.finished_at and personal.camp_membership_id and not summary["locked"]:
                 camp = assignment.pk
             pending.add(assignment.group_id)
     steps = StepBalance.objects.filter(student_id=student_id).values_list("steps", flat=True).first()
@@ -90,19 +91,8 @@ def game_list(student_id: int) -> dict[str, Any]:
     return listing
 
 
-def _locked(assignment: Assignment, student_id: int, now: datetime) -> bool:
-    finished = Progress.objects.filter(
-        assignment_id=OuterRef("pk"), student_id=student_id, finished_at__isnull=False
-    )
-    # За день лидер может пройти несколько карт. Учитываем все предыдущие
-    # назначения, исключая и личные финиши, и победы до начала текущего дня.
-    return Assignment.objects.filter(
-        ~Exists(finished),
-        group_id=assignment.group_id,
-        pk__lt=assignment.pk,
-        ended_at__isnull=True,
-        maze__status=MazeStatus.IN_USE,
-    ).exclude(won_at__lt=midnight(now)).exists()
+def _locked(assignment: Assignment, now: datetime) -> bool:
+    return earlier_open(assignment.group_id, assignment.pk, now).exists()
 
 
 @dataclass(frozen=True)
@@ -118,6 +108,8 @@ def _cell(
 ) -> Cell:
     obj = object_at_player(maze, progress)
     if not obj:
+        return Cell("EMPTY")
+    if progress.tent_day and obj.get("monster_id"):
         return Cell("EMPTY")
     if not obj.get("monster_id"):
         return Cell(obj["type"])
@@ -145,7 +137,7 @@ def visible_image(student_id: int, assignment_id: int, item_id: int | None) -> F
     # Не открываем ученику каталог. Изображения доступны только в текущей встрече.
     assignment = _assignments(student_id).defer("maze__walls").filter(pk=assignment_id).first()
     now = current_time()
-    if not assignment or _locked(assignment, student_id, now):
+    if not assignment or (assignment.won_at and assignment.won_at < midnight(now)) or _locked(assignment, now):
         raise NotFound()
     progress = Progress.objects.filter(assignment=assignment, student_id=student_id).first()
     if not progress:
@@ -177,8 +169,12 @@ def _state(
     maze = assignment.maze
     cell = _cell(maze, progress)
     decision = active_loot(progress.student_id, now).first()
-    paused = decision is not None or camp is not None or progress.respawn_pending
+    ended = progress.finished_at is not None or (assignment.won_at is not None and assignment.won_at < midnight(now))
+    paused = ended or decision is not None or camp is not None or progress.respawn_pending
     enemy = None if progress.respawn_pending else cell.enemy
+    if enemy and enemy.kind == MonsterKind.MIMIC and cell.home in assignment.looted_mimics:
+        # Здесь только локальное представление встречи. Шаблон общий для всех игроков.
+        enemy.drop_item = None
     shop = merchant(progress, now) if not paused and cell.kind == ObjectType.MERCHANT else None
     player = hero(progress.student_id, progress)
     player["loot"] = loot_offer(decision) if decision and decision.progress_id == progress.pk else None
@@ -190,6 +186,8 @@ def _state(
         "position": progress.position,
         "facing": progress.facing,
         "checkpoint": progress.checkpoint,
+        "camping": progress.tent_day is not None,
+        "rest_at": midnight(now, 1) if progress.tent_day == midnight(now).date() else None,
         "camp_pending": camp == assignment.pk,
         "respawn_pending": progress.respawn_pending,
         "directions": [name for name, flag in DIRECTIONS.items() if mask & flag],
@@ -243,6 +241,8 @@ def _act(
         progress.log.append("В сундуке спрятался мимик!")
         return action
     if action in ("ATTACK", "USE", "SWAP", "GUARD", "DODGE", "FLEE", "END_TURN"):
+        if cell.enemy and progress.battle and cell.home is not None:
+            progress.battle["home"] = cell.home
         event = fight(progress, cell.enemy, action, item_id, hand_id)
         if event == "VICTORY":
             mark_victory(progress.assignment, cell.home, now)
@@ -253,6 +253,18 @@ def _act(
         raise StateConflict("Выбери предмет для действия.")
     if cell.enemy:
         raise StateConflict("Сначала заверши бой.")
+    if action == "PITCH":
+        if progress.tent_day or progress.battle or not progress.pk:
+            raise StateConflict("Сейчас нельзя поставить палатку.")
+        _, items = get_inventory(progress.student_id)
+        tent = next((entry for entry in items if entry.pk == item_id and entry.slot in BAG
+                     and entry.snapshot["category"] == "TENT"), None)
+        if not tent:
+            raise StateConflict("В рюкзаке нет такой палатки.")
+        tent.delete()
+        progress.tent_day = midnight(now).date()
+        progress.log.append("Палатка установлена.")
+        return action
     if cell.kind != ObjectType.MERCHANT:
         raise StateConflict("На этой клетке нет торговца.")
     progress.log.append(trade(progress, action, item_id, now, offer_index=offer_index))
@@ -264,8 +276,9 @@ def play(
     student: User, assignment_id: int, *, direction: str | None = None, revision: int | None = None,
     action: str | None = None, item_id: int | None = None, hand_id: int | None = None,
     confirmed: bool = False, discard_ids: list[int] | None = None, offer_index: int | None = None,
+    entering: bool = False,
 ) -> dict[str, Any]:
-    changing = direction is not None or action is not None
+    changing = entering or direction is not None or action is not None
     assignments = _assignments(student.pk)
     if changing:
         # Общая строка назначения защищает патрули, захват монстра и первый финиш. Победителя читаем по FK
@@ -303,22 +316,30 @@ def play(
         progress.assignment = assignment
     # Кубики показываются только в ответ на новый ход. Журнал доступен и после перезагрузки.
     progress.turn_rolls = []
+    progress.apply_rest(now)
     finished = progress.finished_at
-    if not finished and _locked(assignment, student.pk, now):
-        raise StateConflict("Сначала пройди предыдущий лабиринт группы.")
+    if _locked(assignment, now):
+        raise StateConflict("Дождись полуночи после первого финиша на предыдущей карте.")
+    if changing and assignment.won_at and assignment.won_at < midnight(now):
+        raise StateConflict("Игра завершена.")
     # Вопрос исчезает при снятии назначения или закрытии карты в полночь.
     camp = active_runs(student.pk, now).filter(
         camp_membership_id__isnull=False,
     ).values_list("assignment_id", flat=True).first()
-    if not changing:
+    if entering and progress.pk is None:
+        # Даже при нуле ходов прохождение сохраняется на всё время назначения.
+        # Выход из группы не удаляет его. Повторный вход только читает состояние.
+        if camp is not None or active_loot(student.pk, now).exists():
+            raise StateConflict("Сначала заверши выбор на другой карте.")
+        steps = credit_steps(student, isqrt(min(maze.width, maze.height)))
+        progress.save()
+    if not changing or entering:
         return _state(assignment, progress, steps, now, None, camp=camp)
 
     if revision != progress.revision:
         raise StateConflict("Этот ход уже обработан. Обнови состояние игры.")
     if finished:
         raise StateConflict("Ты уже на финише.")
-    if assignment.won_at and now >= midnight(assignment.won_at, 1):
-        raise StateConflict("Игра завершена.")
     if progress.respawn_pending:
         if action != "RESPAWN":
             raise StateConflict("Сначала подтверди возврат после поражения.")
@@ -374,12 +395,16 @@ def play(
     warn_if_busy(progress, target)
     progress.log = []
     progress.battle = {}
+    progress.tent_day = None
     progress.position = target
     progress.facing = direction
     progress.moves += 1
     if target not in progress.visited:
         progress.visited.append(target)
-    others = other_players(progress).annotate(fighting=~Q(battle={})).values_list("position", "fighting")
+    # Укрытый ученик не становится целью и не перекрывает путь патрулям.
+    others = other_players(progress).filter(tent_day__isnull=True).annotate(
+        fighting=~Q(battle={}),
+    ).values_list("position", "fighting")
     bystanders, fights = set(), set()
     for position, fighting in others:
         (fights if fighting else bystanders).add(position)

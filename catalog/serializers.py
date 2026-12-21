@@ -15,6 +15,7 @@ from core.management_api import (
 
 from .models import (
     ActionType,
+    ArmorPart,
     ItemCategory,
     ItemSize,
     ItemTemplate,
@@ -23,7 +24,7 @@ from .models import (
     MonsterKind,
     MonsterTemplate,
 )
-from .pricing import EQUIPMENT, equipment_price
+from .pricing import EQUIPMENT, equipment_price, mimic_chance
 from .services import AttackData, EffectData, save_item, save_monster
 from .stats import ATTACK_DEFAULTS, STAT_CODES, attack_stats
 
@@ -86,6 +87,7 @@ ITEM_FIELDS = (
     "name",
     "description",
     "category",
+    "armor_part",
     "rarity",
     "size",
     "action_type",
@@ -125,6 +127,11 @@ class ItemSerializer(TemplateSerializer):
     )
     effects = ItemEffectSerializer(many=True, read_only=True)
     merchant_price = serializers.SerializerMethodField()
+    mimic_chance = serializers.SerializerMethodField()
+
+    @extend_schema_field(serializers.IntegerField(min_value=0, max_value=100))
+    def get_mimic_chance(self, obj: ItemTemplate) -> int:
+        return mimic_chance(obj)
 
     @extend_schema_field(serializers.IntegerField(allow_null=True, min_value=1))
     def get_merchant_price(self, obj: ItemTemplate) -> int | None:
@@ -136,7 +143,7 @@ class ItemSerializer(TemplateSerializer):
         model = ItemTemplate
         fields = (
             "id", *ITEM_FIELDS, "image", "equipment_slot", "hands_required", "fits_in_pocket",
-            "is_usable", "is_equippable", "is_archived", "merchant_price",
+            "is_usable", "is_equippable", "is_archived", "merchant_price", "mimic_chance",
             "created_at", "updated_at",
         )
         read_only_fields = fields
@@ -164,6 +171,7 @@ class ItemWriteSerializer(StrictModelSerializer):
             name=(str,),
             description=(str,),
             category=(str,),
+            armor_part=(str,),
             rarity=(str,),
             size=(str,),
             action_type=(str,),
@@ -194,6 +202,21 @@ class ItemWriteSerializer(StrictModelSerializer):
             ItemCategory.SHIELD: "hands",
             ItemCategory.ARMOR: "body",
         }.get(category, "")
+        if category == ItemCategory.ARMOR:
+            # Пустую привязку сохраняем у старой универсальной брони.
+            if previous != ItemCategory.ARMOR:
+                attrs.setdefault("armor_part", ArmorPart.BODY)
+            part = attrs.get("armor_part", getattr(self.instance, "armor_part", ""))
+            if not part and (previous != ItemCategory.ARMOR or self.instance.armor_part):
+                raise serializers.ValidationError({"armor_part": ["Выберите часть брони."]})
+            if part in (ArmorPart.HELMET, ArmorPart.BOOTS):
+                if attrs.get("size", ItemSize.SMALL) != ItemSize.SMALL:
+                    raise serializers.ValidationError({"size": ["Шлем и ботинки занимают одну ячейку."]})
+                attrs["size"] = ItemSize.SMALL
+        elif attrs.get("armor_part"):
+            raise serializers.ValidationError({"armor_part": ["Только у брони есть часть экипировки."]})
+        elif previous == ItemCategory.ARMOR:
+            attrs["armor_part"] = ""
         if self.instance is None and category in (ItemCategory.WEAPON, ItemCategory.ARMOR):
             attrs.setdefault("size", ItemSize.LARGE)
 
@@ -286,7 +309,6 @@ MONSTER_FIELDS = (
     "coins",
     "attacks",
     "drop_item_id",
-    "drop_chance",
     "is_active",
 )
 
@@ -297,11 +319,14 @@ class MonsterSerializer(TemplateSerializer):
     drop_item_id = serializers.IntegerField(read_only=True, allow_null=True)
     drop_item_name = serializers.CharField(source="drop_item.name", read_only=True, allow_null=True)
     drop_item_available = serializers.BooleanField(read_only=True)
+    drop_chance = serializers.IntegerField(
+        read_only=True, min_value=0, max_value=100, help_text="Шанс в процентах по текущей цене оружия.",
+    )
 
     class Meta:
         model = MonsterTemplate
         fields = (
-            "id", *MONSTER_FIELDS, "image", "drop_item_name", "drop_item_available",
+            "id", *MONSTER_FIELDS, "image", "drop_item_name", "drop_item_available", "drop_chance",
             "is_archived", "created_at", "updated_at",
         )
         read_only_fields = fields
@@ -315,11 +340,7 @@ class MonsterWriteSerializer(StrictModelSerializer):
     )
     drop_item_id = serializers.IntegerField(
         min_value=1, max_value=9_223_372_036_854_775_807, allow_null=True, required=False,
-        help_text="Для мимика выберите активный предмет вне архива.",
-    )
-    drop_chance = serializers.IntegerField(
-        min_value=0, max_value=100, required=False,
-        help_text="Для мимика 1–100 %, для обычного монстра 0.",
+        help_text="Для мимика выберите активное оружие вне архива.",
     )
 
     class Meta:
@@ -345,7 +366,6 @@ class MonsterWriteSerializer(StrictModelSerializer):
             coins=(int,),
             attacks=(list,),
             drop_item_id=(int, type(None)),
-            drop_chance=(int,),
             is_active=(bool,),
         )
         return super().to_internal_value(data)
@@ -365,30 +385,28 @@ class MonsterWriteSerializer(StrictModelSerializer):
                 raise serializers.ValidationError(
                     {"radius": ["Укажите радиус движения не меньше одной клетки."]}
                 )
-            if attrs.get("drop_item_id") is not None or attrs.get("drop_chance"):
+            if attrs.get("drop_item_id") is not None:
                 raise serializers.ValidationError(
-                    {"drop_item_id": ["Выбрать предмет можно только для мимика."]}
+                    {"drop_item_id": ["Выбрать оружие можно только для мимика."]}
                 )
             # При смене типа очищаем прежнюю награду, даже если PATCH содержит только kind.
             attrs.pop("drop_item_id", None)
-            attrs.update(drop_item=None, drop_chance=0)
+            attrs.update(drop_item=None)
             return attrs
 
         previous = getattr(self.instance, "drop_item_id", None)
         item_id = attrs.pop("drop_item_id", previous)
         if item_id is None:
-            raise serializers.ValidationError({"drop_item_id": ["Выберите предмет для мимика."]})
-        if not attrs.get("drop_chance", getattr(self.instance, "drop_chance", 0)):
-            raise serializers.ValidationError({"drop_chance": ["Укажите шанс от 1 до 100 %."]})
+            raise serializers.ValidationError({"drop_item_id": ["Выберите оружие для мимика."]})
         if item_id != previous:
             # Блокируем предмет до записи связи. Архивирование не разрывает старую связь.
             try:
-                attrs["drop_item"] = ItemTemplate.objects.select_for_update().exclude(category=ItemCategory.ACCESSORY).get(
-                    pk=item_id, is_active=True, is_archived=False
+                attrs["drop_item"] = ItemTemplate.objects.select_for_update().get(
+                    pk=item_id, category=ItemCategory.WEAPON, is_active=True, is_archived=False,
                 )
             except ItemTemplate.DoesNotExist:
                 raise serializers.ValidationError(
-                    {"drop_item_id": ["Выберите активный предмет вне архива."]}
+                    {"drop_item_id": ["Выберите активное оружие вне архива."]}
                 ) from None
         return attrs
 

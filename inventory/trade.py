@@ -8,7 +8,7 @@ from django.db import transaction
 from django.db.models import Count, QuerySet
 
 from catalog.models import ItemCategory, ItemTemplate, MonsterReward
-from catalog.pricing import EQUIPMENT, equipment_price
+from catalog.pricing import EQUIPMENT, equipment_price, equipment_weight
 from config.game_time import GAME_ZONE
 from core.management_api import StateConflict
 from expeditions.models import Assignment, DailyShop, Membership, Progress
@@ -16,12 +16,14 @@ from expeditions.models import Assignment, DailyShop, Membership, Progress
 from .models import Inventory, InventoryItem, PendingLoot
 from .rules import free_slot, playable_snapshot
 from .services import active_runs, ensure_weapon, get_inventory
-from .starter import LARGE_POTION, POTION
+from .starter import LARGE_POTION, POTION, TENT
 
 # Неположительные номера существуют только на витрине. После покупки у каждой
 # вещи будет собственный положительный ID экземпляра в инвентаре.
-BASIC_GOODS = {0: POTION, -4: LARGE_POTION}
-POTION_PRICES = {0: 4, -4: 8}
+TENT_ID = -5
+POTIONS = {0: POTION, -4: LARGE_POTION}
+BASIC_GOODS = {**POTIONS, TENT_ID: TENT}
+BASIC_PRICES = {0: 4, -4: 8, TENT_ID: 10}
 OFFER_FIELDS = (
     "name", "category", "rarity", "size", "description", "damage", "defense", "action_type",
     "allowed_stats",
@@ -34,6 +36,7 @@ def _snapshot(template: ItemTemplate) -> dict[str, Any]:
         "id": template.pk,
         "illustration": None,
         **{key: getattr(template, key) for key in OFFER_FIELDS},
+        "armor_part": template.armor_part,
         "effects": [{"code": effect.code, "value": effect.value} for effect in template.effects.all()],
         "hands_required": template.hands_required,
         "fits_in_pocket": template.fits_in_pocket,
@@ -41,8 +44,8 @@ def _snapshot(template: ItemTemplate) -> dict[str, Any]:
 
 
 def _price(item_id: int, snapshot: dict[str, Any]) -> int:
-    if item_id in POTION_PRICES:
-        return POTION_PRICES[item_id]
+    if item_id in BASIC_PRICES:
+        return BASIC_PRICES[item_id]
     return equipment_price(snapshot["rarity"], snapshot["damage"], snapshot["defense"], len(snapshot["effects"]))
 
 
@@ -54,6 +57,7 @@ def _offer(item_id: int, snapshot: dict[str, Any], *, has_image: bool = False, l
         "price": 0 if loot else _price(item_id, snapshot),
         "illustration": snapshot.get("illustration"),
         "has_image": has_image,
+        "armor_part": snapshot.get("armor_part", ""),
         **{key: snapshot[key] for key in (*OFFER_FIELDS, "effects")},
     }
 
@@ -123,18 +127,26 @@ def _draw_equipment(count: int) -> list[int]:
     ids, weights = [], []
     for pk, rarity, damage, defense, effects in candidates:
         ids.append(pk)
-        weights.append(1 / equipment_price(rarity, damage, defense, effects))
+        weights.append(equipment_weight(equipment_price(rarity, damage, defense, effects)))
     return choices(ids, weights=weights, k=count) if ids else []
 
 
 def _draw() -> list[dict[str, int]]:
-    potion = choice(tuple(BASIC_GOODS))
-    return [{"id": potion, "remaining": 2}] + [{"id": pk, "remaining": 1} for pk in _draw_equipment(3)]
+    potion = choice(tuple(POTIONS))
+    return [
+        {"id": potion, "remaining": 2},
+        *({"id": pk, "remaining": 1} for pk in _draw_equipment(3)),
+        {"id": TENT_ID, "remaining": 1},
+    ]
 
 
 def _legacy_slots(shop: DailyShop) -> list[dict[str, int]]:
     # В уже открытых магазинах старой версии могли остаться стартовые вещи.
     return [row for row in shop.offers if row["id"] in (-1, -2, -3)]
+
+
+def _missing_tent(shop: DailyShop) -> bool:
+    return all(row["id"] != TENT_ID for row in shop.offers)
 
 
 def _shops(progress: Progress) -> QuerySet[DailyShop]:
@@ -145,7 +157,7 @@ def _shops(progress: Progress) -> QuerySet[DailyShop]:
 def merchant(progress: Progress, now: datetime) -> dict[str, Any]:
     day = now.astimezone(GAME_ZONE).date()
     shop = _shops(progress).filter(day=day).first()
-    if shop is None or _legacy_slots(shop):
+    if shop is None or _legacy_slots(shop) or _missing_tent(shop):
         # Вход и первое чтение в новый день могут совпасть. Блокируем в том же
         # порядке, что и при покупке, и заново проверяем дату под блокировкой.
         Assignment.objects.select_for_update().only("pk").get(pk=progress.assignment_id)
@@ -162,6 +174,11 @@ def merchant(progress: Progress, now: datetime) -> dict[str, Any]:
             for row, pk in zip(stale, _draw_equipment(len(stale))):
                 row["id"] = pk
             shop.offers = [row for row in shop.offers if row["id"] >= 0 or row["id"] in BASIC_GOODS]
+            shop.save(update_fields=["offers"])
+
+        if _missing_tent(shop):
+            # Старая витрина сохраняет индексы и остатки уже купленных вещей.
+            shop.offers.append({"id": TENT_ID, "remaining": 1})
             shop.save(update_fields=["offers"])
 
     ids = [row["id"] for row in shop.offers if row["id"] > 0]

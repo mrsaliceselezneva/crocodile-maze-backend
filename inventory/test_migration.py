@@ -11,6 +11,29 @@ from .starter import POTION, STARTER
 from .trade import wallet
 
 
+class ExpandedInventoryMigrationTests(RoleTransactionTestCase):
+    def test_third_slots_preserve_legacy_armor_and_bag(self) -> None:
+        latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
+        before = MigrationExecutor(connection).migrate([("inventory", "0005_quick_potions")]).apps
+        owner = User.objects.create_user(username="legacy", role=Role.objects.get(code="STUDENT"))
+        bag = before.get_model("inventory", "Inventory").objects.create(owner_id=owner.pk)
+        armor = {**POTION, "category": "ARMOR", "size": "LARGE"}
+        plate = bag.items.create(slot="armor_2", snapshot=armor)
+        bow = bag.items.create(slot="bag_1", snapshot=STARTER[0][1])
+        MigrationExecutor(connection).migrate([("inventory", "0006_expand_slots")])
+        entries = InventoryItem.objects.filter(inventory_id=owner.pk)
+        for old, pair in ((plate, ("armor_1", "armor_2")), (bow, ("bag_1", "bag_2"))):
+            entry = entries.get(pk=old.pk)
+            self.assertEqual((entry.slot, entry.snapshot), (old.slot, old.snapshot))
+            self.assertEqual(footprint(entry, entry.slot), pair)
+        owner.inventory.items.create(slot="armor_3", snapshot={**armor, "size": "SMALL", "armor_part": "HELMET"})
+        owner.inventory.items.create(slot="bag_3", snapshot=POTION)
+        self.assertEqual(entries.count(), 4)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            owner.inventory.items.create(slot="bag_4", snapshot=POTION)
+
+
 class CompactInventoryMigrationTests(RoleTransactionTestCase):
     def test_existing_gear_overflow_images_and_untouched_starter(self) -> None:
         target = [("inventory", "0005_quick_potions")]

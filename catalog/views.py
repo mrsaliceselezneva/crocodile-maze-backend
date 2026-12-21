@@ -1,7 +1,8 @@
 from typing import Any
 
 from django.db import transaction
-from django.db.models import Case, ProtectedError, Q, QuerySet, When
+from django.db.models import Case, Count, OuterRef, ProtectedError, Q, QuerySet, When
+from django.db.models.functions import Coalesce
 from django.http import FileResponse
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
@@ -23,7 +24,7 @@ from core.management_api import (
 from users.models import Role
 
 from .images import ImageNegotiation, ImageUploadSerializer, read_image, replace_image
-from .models import ItemCategory, ItemTemplate, MonsterIntelligence, MonsterTemplate
+from .models import ItemCategory, ItemEffect, ItemTemplate, MonsterIntelligence, MonsterTemplate
 from .serializers import (
     ItemListQuerySerializer,
     ItemPageSerializer,
@@ -229,7 +230,7 @@ ACTIONS = (
         summary="Создать шаблон монстра",
         description=(
             "За победу над любым монстром полагаются монеты. У мимика дополнительно "
-            "задаются предмет drop_item_id и шанс его выпадения drop_chance в процентах. "
+            "выбирают оружие drop_item_id. Шанс его выпадения зависит от цены и вычисляется автоматически. "
             + ACTIONS
         ),
         request=MonsterWriteSerializer,
@@ -271,7 +272,11 @@ class MonsterViewSet(TemplateViewSet):
         return rows
 
     def list_rows(self, params: dict[str, Any]) -> QuerySet[MonsterTemplate]:
-        rows = super().list_rows(params)
+        # Для шанса нужна только численность эффектов у оружия на текущей странице.
+        effects = ItemEffect.objects.filter(item_id=OuterRef("drop_item_id")).order_by().values("item_id")
+        rows = super().list_rows(params).annotate(
+            drop_effect_count=Coalesce(effects.annotate(total=Count("pk")).values("total"), 0),
+        )
         ordering = params["ordering"]
         if ordering.removeprefix("-") == "intelligence":
             level = Case(

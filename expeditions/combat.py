@@ -84,6 +84,8 @@ def hero(student_id: int, progress: Progress) -> dict[str, Any]:
     player["defense"] += progress.battle.get("guard", 0)
     return {
         **player, **wallet(student_id),
+        "tent_id": next((entry.pk for entry in items if entry.slot in BAG and entry.snapshot["category"] == "TENT"), None)
+        if not progress.battle and not progress.tent_day else None,
         "swaps": [swap for swap, _ in _swaps(items)] if progress.battle and not progress.respawn_pending else [],
     }
 
@@ -233,10 +235,18 @@ def _enemy_turn(
 
 
 def _victory(progress: Progress, monster: MonsterTemplate) -> str:
-    # Блокировка назначения защищает и выдачу награды, и общую отметку победы.
+    # Назначение уже заблокировано в play(). Даже у одинаковых мимиков
+    # независимый запас оружия, общий для группы и привязанный к исходной клетке.
+    assignment = progress.assignment
+    home = progress.battle["home"]
     reward = award_victory(
         victory_id=uuid4(), player_id=progress.student_id, monster_id=monster.pk,
+        allow_weapon=home not in assignment.looted_mimics,
     )
+    if reward.item_id is not None:
+        # Даже если победитель оставит находку, этот мимик уже отдал оружие.
+        assignment.looted_mimics.append(home)
+        assignment.save(update_fields=["looted_mimics"])
     progress.battle = {}
     progress.log.append(f"Победа над противником «{monster.name}»!")
     progress.log.append(receive_reward(progress.student_id, reward, progress=progress))

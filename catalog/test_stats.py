@@ -36,11 +36,13 @@ class CombatStatsTests(TestCase):
         self.assertEqual(weapon.json()["allowed_stats"], ["strength"])
 
     def test_mimic_profile_and_legacy_patch_preserve_configured_attack_and_id(self):
-        item = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
+        item = ItemTemplate.objects.create(
+            name="Посох", category="WEAPON", damage=1, is_equippable=True, equipment_slot="hands",
+        )
         hit = {"effect": "FIRE", "speed": 1, "value": 4}
         selected = ["strength", "dexterity"]
         payload = {
-            **MONSTER, "kind": "MIMIC", "drop_item_id": item.pk, "drop_chance": 50,
+            **MONSTER, "kind": "MIMIC", "drop_item_id": item.pk,
             "strength": 6, "dexterity": 3, "attacks": [{**hit, "allowed_stats": selected}, BLOCK],
         }
         response = self.client.post(MONSTERS, payload, content_type=JSON)
@@ -139,8 +141,8 @@ class CombatStatsMigrationTests(RoleTransactionTestCase):
         hit = before.get_model("catalog", "MonsterAttack").objects.create(
             monster=monster, value=2, effect="DAMAGE", speed=1, allowed_stats=["dexterity"],
         )
-        MigrationExecutor(connection).migrate([("catalog", "0012_monster_numeric_fields")])
-        row = MonsterTemplate.objects.filter(pk=monster.pk)
+        after = MigrationExecutor(connection).migrate([("catalog", "0012_monster_numeric_fields")]).apps
+        row = after.get_model("catalog", "MonsterTemplate").objects.filter(pk=monster.pk)
         self.assertEqual(row.values_list("radius", *STAT_CODES).get(), (20, 6, 4, 2))
         self.assertEqual(row.get().attacks.get(pk=hit.pk).allowed_stats, ["dexterity"])
         row.update(radius=40_000, strength=100_000, dexterity=99_999, intellect=200_000)

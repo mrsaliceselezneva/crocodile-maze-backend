@@ -52,10 +52,12 @@ def _state(stats: StudentStats, assignment_id: int | None) -> StatsState:
         inventory_id=stats.student_id, slot__in=ARMOR,
     ).values_list("snapshot", flat=True)
     limit = health_limit(stats.max_health, armor)
-    runs = list(active_runs(stats.student_id, timezone.now()).only("assignment_id", "battle", "wounds"))
+    now = timezone.now()
+    runs = list(active_runs(stats.student_id, now).only("assignment_id", "battle", "wounds", "tent_day"))
+    for run in runs:
+        run.apply_rest(now)
     fight = next((run for run in runs if run.battle), None)
     if assignment_id is not None:
-        # Вход на новую карту ещё не создаёт строку Progress.
         selected = next((run for run in runs if run.assignment_id == assignment_id), None)
         health = current_health(limit, selected)
     elif fight or len(runs) <= 1:

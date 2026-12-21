@@ -1,7 +1,9 @@
 from datetime import datetime, time, timedelta
 
+from django.db.models import OuterRef
+
 from config.game_time import GAME_ZONE
-from maze.models import Maze
+from maze.models import Maze, MazeStatus
 from maze.services import RIGHT, TOP
 
 # Флаги разрешённых выходов. Они не совпадают с внутренними битами стен карты.
@@ -14,6 +16,15 @@ CAMP_ACTIONS = ("SAVE_CAMP", "SKIP_CAMP")
 def midnight(moment: datetime, days: int = 0) -> datetime:
     date = moment.astimezone(GAME_ZONE).date() + timedelta(days=days)
     return datetime.combine(date, time.min, tzinfo=GAME_ZONE)
+
+
+def earlier_open(group_id: int | OuterRef, assignment_id: int | OuterRef, now: datetime):
+    """До полуночи после первого финиша очередь остаётся общей для всей группы."""
+    from .models import Assignment  # Progress получает направления из этого модуля.
+
+    return Assignment.objects.filter(
+        group_id=group_id, pk__lt=assignment_id, ended_at__isnull=True, maze__status=MazeStatus.IN_USE,
+    ).exclude(won_at__lt=midnight(now))
 
 
 def exit_mask(maze: Maze, cell: int) -> int:

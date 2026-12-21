@@ -163,6 +163,7 @@ class ItemCatalogTests(TestCase):
             {"hands_required": 1},
             {"fits_in_pocket": True},
             {"equipment_slot": "off_hand"},
+            {"armor_part": "HELMET"},
             {"name": 123},
             {"is_active": "false"},
             {"is_archived": True},
@@ -213,6 +214,25 @@ class ItemCatalogTests(TestCase):
             self.assertEqual(data["size"], "SMALL")
             self.assertEqual(data["hands_required"], 1 if category == "WEAPON" else 0)
             self.assertTrue(data["fits_in_pocket"])
+
+    def test_armor_parts_sizes_and_legacy_edits(self) -> None:
+        data = {"name": "Кираса", "category": "ARMOR", "defense": 1}
+        created = self.client.post(ITEMS, data, content_type=JSON)
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual((created.json()["armor_part"], created.json()["size"]), ("BODY", "LARGE"))
+        url = f"{ITEMS}{created.json()['id']}/"
+        for part in ("HELMET", "BOOTS"):
+            updated = self.client.patch(url, {"armor_part": part}, content_type=JSON)
+            self.assertEqual(updated.status_code, 200, updated.content)
+            self.assertEqual((updated.json()["armor_part"], updated.json()["size"]), (part, "SMALL"))
+            self.assertEqual(self.client.patch(url, {"size": "LARGE"}, content_type=JSON).status_code, 400)
+        for invalid in ("", "NO_PART", 1):
+            response = self.client.post(ITEMS, {**data, "armor_part": invalid}, content_type=JSON)
+            self.assertEqual(response.status_code, 400)
+        legacy = ItemTemplate.objects.create(name="Старая броня", category="ARMOR", defense=2)
+        updated = self.client.patch(f"{ITEMS}{legacy.pk}/", {"defense": 1}, content_type=JSON)
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertEqual(updated.json()["armor_part"], "")
 
     def test_shields_require_defense_and_can_share_hands_with_small_weapons(self) -> None:
         data = {"name": "Щит", "category": "SHIELD"}

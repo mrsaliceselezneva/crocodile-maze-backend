@@ -220,7 +220,7 @@ class GroupApiTests(TestCase):
                 self.assertEqual(assignments[0]["closed"], closed)
                 self.assertEqual(assignments[0]["closed"], queue[0]["closed"])
                 self.assertEqual(queue[1]["locked"], not closed)
-                self.assertFalse(game_list(leader.pk)["results"][1]["locked"])
+                self.assertEqual(game_list(leader.pk)["results"][1]["locked"], not closed)
                 self.assertIsNone(assignments[1]["closes_at"])
                 self.assertFalse(assignments[1]["closed"])
 
@@ -383,7 +383,7 @@ class GroupApiTests(TestCase):
         self.post(self.url + "students/", {"student_ids": [self.student.pk, other.pk]})
         wolf = MonsterTemplate.objects.create(name="Волк", health=5, coins=1)
         mimic = MonsterTemplate.objects.create(
-            name="Мимик", health=5, coins=1, kind="MIMIC", drop_chance=30,
+            name="Мимик", health=5, coins=1, kind="MIMIC",
             drop_item=ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE"),
         )
         inactive = MonsterTemplate.objects.create(name="Паук", health=3, coins=2, is_active=False)
@@ -455,7 +455,7 @@ class GroupApiTests(TestCase):
         self.assertEqual(Progress.objects.values().get(pk=progress.pk), previous)
         self.assertEqual(Maze.objects.get(pk=board.pk).placements, board.placements)
 
-    def test_positions_match_personal_queue_and_local_closure(self) -> None:
+    def test_positions_match_shared_queue_and_local_closure(self) -> None:
         leader = User.objects.create_user(username="leader", role=self.student.role)
         fallen = User.objects.create_user(username="fallen", role=self.student.role)
         self.post(self.url + "students/", {"student_ids": [self.student.pk, leader.pk, fallen.pk]})

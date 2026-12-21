@@ -21,6 +21,12 @@ class ItemSize(models.TextChoices):
     LARGE = "LARGE", "Большой"
 
 
+class ArmorPart(models.TextChoices):
+    HELMET = "HELMET", "Шлем"
+    BODY = "BODY", "Доспех"
+    BOOTS = "BOOTS", "Ботинки"
+
+
 class ActionType(models.TextChoices):
     QUICK = "QUICK", "Быстрое"
     FULL = "FULL", "Полное"
@@ -46,6 +52,7 @@ class ItemTemplate(models.Model):
         "Редкость", max_length=16, choices=Rarity.choices, default=Rarity.COMMON
     )
     size = models.CharField("Размер", max_length=5, choices=ItemSize.choices, default=ItemSize.SMALL)
+    armor_part = models.CharField("Часть брони", max_length=6, choices=ArmorPart.choices, blank=True, default="")
     action_type = models.CharField(
         "Тип действия", max_length=5, choices=ActionType.choices, default=ActionType.QUICK
     )
@@ -80,6 +87,12 @@ class ItemTemplate(models.Model):
             ),
             models.CheckConstraint(
                 condition=models.Q(size__in=ItemSize.values), name="catalog_item_size"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(armor_part="")
+                | models.Q(category="ARMOR", armor_part="BODY")
+                | models.Q(category="ARMOR", armor_part__in=["HELMET", "BOOTS"], size="SMALL"),
+                name="catalog_item_armor_part",
             ),
             models.CheckConstraint(
                 condition=models.Q(action_type__in=ActionType.values), name="catalog_item_action_type"
@@ -202,7 +215,7 @@ class MonsterTemplate(models.Model):
         ItemTemplate, on_delete=models.PROTECT, related_name="mimics",
         verbose_name="Предмет мимика", null=True, blank=True,
     )
-    drop_chance = models.PositiveSmallIntegerField("Шанс выпадения, %", default=0)
+    legacy_drop_chance = models.PositiveSmallIntegerField("Прежний шанс выпадения, %", default=0, editable=False)
     is_active = models.BooleanField("Активен", default=True)
     is_archived = models.BooleanField("В архиве", default=False)
     created_at = models.DateTimeField("Создан", auto_now_add=True)
@@ -241,9 +254,9 @@ class MonsterTemplate(models.Model):
             ),
             models.CheckConstraint(
                 condition=(
-                    models.Q(kind=MonsterKind.MONSTER, drop_item=None, drop_chance=0)
-                    | models.Q(kind=MonsterKind.MIMIC, drop_item__isnull=False, drop_chance__range=(1, 100))
-                ),
+                    models.Q(kind=MonsterKind.MONSTER, drop_item=None)
+                    | models.Q(kind=MonsterKind.MIMIC, drop_item__isnull=False)
+                ) & models.Q(legacy_drop_chance__lte=100),
                 name="catalog_monster_drop",
             ),
             models.CheckConstraint(
@@ -272,8 +285,14 @@ class MonsterTemplate(models.Model):
     def drop_item_available(self) -> bool:
         return bool(
             self.drop_item and self.drop_item.is_active and not self.drop_item.is_archived
-            and self.drop_item.category != ItemCategory.ACCESSORY
+            and self.drop_item.category == ItemCategory.WEAPON
         )
+
+    @property
+    def drop_chance(self) -> int:
+        from .pricing import mimic_chance
+
+        return mimic_chance(self.drop_item, effect_count=getattr(self, "drop_effect_count", None))
 
     def __str__(self) -> str:
         return self.name
