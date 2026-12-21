@@ -1,0 +1,14 @@
+[Unit]
+Description=Publish verified Crocodile Maze main revisions
+Wants=network-online.target
+After=network-online.target postgresql.service caddy.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/usr/local/lib/maze-deploy
+ExecStart=/usr/bin/python3 -B -u /usr/local/lib/maze-deploy/publish.py
+TimeoutStartSec=20min
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0022

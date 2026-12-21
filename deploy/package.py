@@ -24,6 +24,9 @@ def checkout(root, target, scratch):
 def include(path):
     if any(part.startswith(".") or part in {"fixtures", "tests", "__pycache__"} for part in path.parts):
         return False
+    # Host automation is installed separately from reviewed sources, never from a game release.
+    if path.parts[:2] == ("deploy", "auto"):
+        return False
     if path.parts[0] == "deploy":
         # Keep credentials, generated configuration and database exports out of releases.
         return path.name in {"manage", "requirements.txt", "Caddyfile.template", "README.md"} or (

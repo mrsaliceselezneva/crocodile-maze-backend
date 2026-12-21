@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch Crocodile Maze main branches for passing CI
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=45s
+AccuracySec=5s
+Unit=maze-deploy.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,60 @@
+name: Production status
+
+on:
+  workflow_run:
+    workflows: ["Backend CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify published backend
+    if: >-
+      github.repository == 'mrsaliceselezneva/crocodile-maze-backend' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - name: Wait for the server to publish this commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ github.event.workflow_run.head_sha }}
+          SITE: https://crcdlmaze.duckdns.org
+        run: |
+          set -euo pipefail
+          [[ $EXPECTED =~ ^[0-9a-f]{40}$ ]]
+          get() {
+            curl -fsS --proto '=https' --connect-timeout 4 --max-time 8 \
+              --max-filesize 262144 -H 'Cache-Control: no-cache' "$@"
+          }
+          while (( SECONDS < 900 )); do
+            if main=$(get -H "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/ref/heads/main" |
+              jq -er '.object.sha | select(test("^[0-9a-f]{40}$"))'); then
+              if [[ $main != "$EXPECTED" ]]; then
+                echo "Проверка пропущена. В main уже другой коммит — $main." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+
+              if versions=$(get "$SITE/release.json" | jq -er --arg sha "$EXPECTED" '
+                select(.backend == $sha) | [.backend, .frontend]
+                | select(all(.[]; test("^[0-9a-f]{40}$"))) | @tsv') &&
+                get "$SITE/api/ready/" | jq -e '.ready == true' >/dev/null; then
+                read -r backend frontend <<< "$versions"
+                printf '[Игра доступна](%s)\n\n- Backend `%s`\n- Frontend `%s`\n' \
+                  "$SITE" "$backend" "$frontend" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            fi
+            sleep 15
+          done
+          echo "::error::Сервер за 15 минут не подтвердил готовность версии $EXPECTED."
+          exit 1
