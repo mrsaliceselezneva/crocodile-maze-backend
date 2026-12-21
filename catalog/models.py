@@ -16,6 +16,9 @@ class ItemCategory(models.TextChoices):
     CONSUMABLE = "CONSUMABLE", "Зелье"
 
 
+PLAYABLE_CATEGORIES = [c for c in ItemCategory if c != ItemCategory.ACCESSORY]
+
+
 class ItemSize(models.TextChoices):
     SMALL = "SMALL", "Маленький"
     LARGE = "LARGE", "Большой"
@@ -190,6 +193,10 @@ class MonsterIntelligence(models.TextChoices):
     STATIC = "STATIC", "0 — Статичный"
     MOBILE = "MOBILE", "1 — Подвижный"
     SMART = "SMART", "2 — Умный"
+    BOSS = "BOSS", "3 — Босс"
+
+
+BOSS_MIN_INTELLECT = 10
 
 
 class MonsterTemplate(models.Model):
@@ -211,9 +218,10 @@ class MonsterTemplate(models.Model):
     health = models.PositiveIntegerField("Здоровье", validators=[MinValueValidator(1)])
     defense = models.PositiveIntegerField("Защита", default=0)
     coins = models.PositiveIntegerField("Монеты за победу", validators=[MinValueValidator(1)])
+    points = models.PositiveIntegerField("Баллы развития за победу", default=0)
     drop_item = models.ForeignKey(
         ItemTemplate, on_delete=models.PROTECT, related_name="mimics",
-        verbose_name="Предмет мимика", null=True, blank=True,
+        verbose_name="Предмет за победу", null=True, blank=True,
     )
     legacy_drop_chance = models.PositiveSmallIntegerField("Прежний шанс выпадения, %", default=0, editable=False)
     is_active = models.BooleanField("Активен", default=True)
@@ -230,6 +238,10 @@ class MonsterTemplate(models.Model):
                 name="catalog_monster_positive_stats",
             ),
             models.CheckConstraint(
+                condition=~models.Q(intelligence=MonsterIntelligence.BOSS) | models.Q(intellect__gte=BOSS_MIN_INTELLECT),
+                name="catalog_boss_min_intellect",
+            ),
+            models.CheckConstraint(
                 condition=models.Q(name__regex=r"\S"), name="catalog_monster_name_not_blank"
             ),
             models.CheckConstraint(
@@ -244,7 +256,7 @@ class MonsterTemplate(models.Model):
             models.CheckConstraint(
                 condition=models.Q(intelligence=MonsterIntelligence.STATIC, radius=0)
                 | models.Q(
-                    intelligence__in=[MonsterIntelligence.MOBILE, MonsterIntelligence.SMART],
+                    intelligence__in=[MonsterIntelligence.MOBILE, MonsterIntelligence.SMART, MonsterIntelligence.BOSS],
                     radius__gte=1,
                 ),
                 name="catalog_monster_radius",
@@ -254,8 +266,15 @@ class MonsterTemplate(models.Model):
             ),
             models.CheckConstraint(
                 condition=(
-                    models.Q(kind=MonsterKind.MONSTER, drop_item=None)
-                    | models.Q(kind=MonsterKind.MIMIC, drop_item__isnull=False)
+                    models.Q(
+                        kind=MonsterKind.MONSTER, intelligence=MonsterIntelligence.BOSS,
+                        points__gte=1, drop_item__isnull=False,
+                    )
+                    | (
+                        models.Q(kind=MonsterKind.MONSTER, drop_item=None, points=0)
+                        & ~models.Q(intelligence=MonsterIntelligence.BOSS)
+                    )
+                    | models.Q(kind=MonsterKind.MIMIC, drop_item__isnull=False, points=0)
                 ) & models.Q(legacy_drop_chance__lte=100),
                 name="catalog_monster_drop",
             ),
@@ -282,16 +301,23 @@ class MonsterTemplate(models.Model):
         super().save(**kwargs)
 
     @property
+    def is_boss(self) -> bool:
+        return self.kind == MonsterKind.MONSTER and self.intelligence == MonsterIntelligence.BOSS
+
+    @property
     def drop_item_available(self) -> bool:
         return bool(
             self.drop_item and self.drop_item.is_active and not self.drop_item.is_archived
-            and self.drop_item.category == ItemCategory.WEAPON
+            and (self.drop_item.category in PLAYABLE_CATEGORIES if self.is_boss
+                 else self.drop_item.category == ItemCategory.WEAPON)
         )
 
     @property
     def drop_chance(self) -> int:
         from .pricing import mimic_chance
 
+        if self.is_boss:
+            return 100 if self.drop_item_available else 0
         return mimic_chance(self.drop_item, effect_count=getattr(self, "drop_effect_count", None))
 
     def __str__(self) -> str:
@@ -356,6 +382,7 @@ class MonsterReward(models.Model):
     monster_id = models.PositiveBigIntegerField("ID монстра")
     monster_name = models.CharField("Монстр", max_length=150)
     coins = models.PositiveIntegerField("Монеты", validators=[MinValueValidator(1)])
+    points = models.PositiveIntegerField("Баллы развития", default=0)
     item_id = models.PositiveBigIntegerField("ID предмета", null=True, blank=True)
     item_name = models.CharField("Предмет", max_length=150, blank=True, default="")
     created_at = models.DateTimeField("Начислено", auto_now_add=True)

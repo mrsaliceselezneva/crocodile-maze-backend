@@ -369,7 +369,7 @@ class GameTests(TestCase):
         first = self.step("UP", 0)
         self.assertEqual(first["encounter"], {
             "name": "Волк", "kind": "MONSTER", "intelligence": "MOBILE", "radius": 3,
-            "health": 1, "defense": 0, "coins": 1, "has_image": False,
+            "health": 1, "defense": 0, "coins": 1, "points": 0, "has_image": False,
             "strength": 1, "dexterity": 1, "intellect": 1,
             "attacks": [{"effect": "DAMAGE", "description": "", "value": 2, "speed": 1, "allowed_stats": ["strength"]}],
             "drop_item_name": None, "drop_item_available": False, "drop_chance": 0,

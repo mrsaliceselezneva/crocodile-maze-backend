@@ -3,7 +3,9 @@ from typing import Any, NotRequired, TypedDict
 from django.core.files.storage import Storage
 from django.db import transaction
 
-from .models import ItemEffect, ItemTemplate, MonsterAttack, MonsterTemplate
+from core.management_api import StateConflict
+
+from .models import ItemEffect, ItemTemplate, MonsterAttack, MonsterIntelligence, MonsterTemplate
 from .stats import attack_stats
 
 
@@ -18,6 +20,12 @@ class EffectData(TypedDict):
     value: float
 
 
+def _check_boss_reward(item: ItemTemplate) -> None:
+    # Изменения каталога и выбор награды блокируют строку одного и того же предмета.
+    if MonsterTemplate.objects.filter(drop_item=item, intelligence=MonsterIntelligence.BOSS).exists():
+        raise StateConflict("Этот предмет гарантирован за победу над боссом. Сначала замените его в награде.")
+
+
 @transaction.atomic
 def save_item(
     instance: ItemTemplate | None, *, effects: list[EffectData] | None = None, **fields: Any
@@ -26,6 +34,8 @@ def save_item(
     if instance is None:
         instance = ItemTemplate.objects.create(**fields)
     else:
+        if fields.get("is_active") is False or fields.get("category", instance.category) != instance.category:
+            _check_boss_reward(instance)
         for field, value in fields.items():
             setattr(instance, field, value)
         instance.save(update_fields=[*fields, "updated_at"])
@@ -84,6 +94,8 @@ def save_monster(
 def set_archive_status(item: ItemTemplate | MonsterTemplate, *, archived: bool) -> None:
     if item.is_archived == archived:
         return
+    if archived and isinstance(item, ItemTemplate):
+        _check_boss_reward(item)
     item.is_archived = archived
     item.is_active = False
     item.save(update_fields=["is_archived", "is_active", "updated_at"])

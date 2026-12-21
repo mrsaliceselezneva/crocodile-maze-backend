@@ -24,7 +24,7 @@ from core.management_api import (
 from users.models import Role
 
 from .images import ImageNegotiation, ImageUploadSerializer, read_image, replace_image
-from .models import ItemCategory, ItemEffect, ItemTemplate, MonsterIntelligence, MonsterTemplate
+from .models import PLAYABLE_CATEGORIES, ItemCategory, ItemEffect, ItemTemplate, MonsterIntelligence, MonsterTemplate
 from .serializers import (
     ItemListQuerySerializer,
     ItemPageSerializer,
@@ -59,7 +59,7 @@ class TemplateViewSet(AdminViewSet):
         return item
 
     @extend_schema(
-        summary="Архивировать шаблон и сохранить его данные", responses=EMPTY_RESPONSES
+        summary="Архивировать шаблон и сохранить его данные", responses={**EMPTY_RESPONSES, 409: CONFLICT}
     )
     @transaction.atomic
     def destroy(self, request: Request, pk: int) -> Response:
@@ -85,11 +85,11 @@ class TemplateViewSet(AdminViewSet):
             if isinstance(template, MonsterTemplate):
                 raise StateConflict("Сначала уберите монстра из лабиринтов.") from None
             raise StateConflict(
-                "Этот предмет выбран наградой мимика. Сначала измените награду."
+                "Этот предмет выбран наградой мимика или босса. Сначала измените награду."
             ) from None
         return Response(status=204)
 
-    @extend_schema(summary="Перенести шаблон в архив", request=None, responses=EMPTY_RESPONSES)
+    @extend_schema(summary="Перенести шаблон в архив", request=None, responses={**EMPTY_RESPONSES, 409: CONFLICT})
     @action(detail=True, methods=["post"])
     def archive(self, request: Request, pk: int) -> Response:
         return self.destroy(request, pk)
@@ -196,6 +196,12 @@ class ItemViewSet(TemplateViewSet):
         "equipment_slot", "size", "action_type",
     )
 
+    def list_rows(self, params: dict[str, Any]) -> QuerySet[ItemTemplate]:
+        rows = super().list_rows(params)
+        if params.get("boss_reward"):
+            return rows.filter(category__in=PLAYABLE_CATEGORIES, is_active=True, is_archived=False)
+        return rows
+
 
 ACTIONS = (
     "Мимик всегда статичен (STATIC). В attacks нужно хотя бы одно действие с уроном "
@@ -204,7 +210,10 @@ ACTIONS = (
     "Для приёмов с уроном allowed_stats задаёт допустимые характеристики без повторов. "
     "Скорость speed равна 1 для быстрого действия и 2 для полного. "
     "Изначально действия равновероятны. Игра меняет шансы автоматически. "
-    "Радиус radius для MOBILE и SMART от 1 клетки, по умолчанию 3. У STATIC и мимиков он равен 0. "
+    "Радиус radius для MOBILE, SMART и BOSS от 1 клетки, по умолчанию 3. У STATIC и мимиков он равен 0. "
+    "Для босса (MONSTER, BOSS) обязательны points от 1 и активный игровой предмет drop_item_id. "
+    "Интеллект босса intellect от 10. Если при повышении его не указать, игра поднимет его до 10 или сохранит большее значение. "
+    "Босс патрулирует без погони, учится между боями и имеет четыре единицы действий за ход. "
     "Описание description необязательно. Действия можно повторять. "
     "Переданный список действий заменяет все предыдущие."
 )
@@ -282,7 +291,8 @@ class MonsterViewSet(TemplateViewSet):
             level = Case(
                 When(intelligence=MonsterIntelligence.STATIC, then=0),
                 When(intelligence=MonsterIntelligence.MOBILE, then=1),
-                default=2,
+                When(intelligence=MonsterIntelligence.SMART, then=2),
+                default=3,
             )
             return rows.order_by(level.desc() if ordering.startswith("-") else level.asc(), "id")
         return rows

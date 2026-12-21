@@ -4,7 +4,7 @@ from random import randrange
 from typing import Any
 from uuid import uuid4
 
-from catalog.models import ActionType, AttackEffect, ItemCategory, MonsterTemplate
+from catalog.models import ActionType, AttackEffect, ItemCategory, MonsterKind, MonsterTemplate
 from catalog.rewards import award_victory
 from catalog.stats import attack_stats
 from core.management_api import StateConflict
@@ -16,7 +16,7 @@ from inventory.trade import receive_reward, wallet
 from . import dice, tactics
 from .equipment import current_health, effect, health_limit
 from .models import MonsterExperience, Progress
-from .stats import stats_for
+from .stats import credit_points, stats_for
 
 DODGE_CHANCE = 60
 FLEE_CHANCE = 35
@@ -177,12 +177,12 @@ def battle_state(
 def _enemy_turn(
     progress: Progress, monster: MonsterTemplate, player: dict[str, Any], memory: dict,
 ) -> bool:
-    """Один полный приём или два быстрых. Убивший удар завершает бой сразу."""
+    """Босс получает четыре единицы действий, остальные две. Убивший удар завершает бой сразу."""
     attacks = list(monster.attacks.all())
     battle = progress.battle
     # Уклонение действует только в этот ход, до первого приёма с уроном.
     dodging = battle.pop("dodging", False)
-    budget = 2
+    budget = tactics.turn_budget(monster)
     index = battle["attack_index"]
     while budget and index >= 0:
         attack = attacks[index]
@@ -243,12 +243,14 @@ def _victory(progress: Progress, monster: MonsterTemplate) -> str:
         victory_id=uuid4(), player_id=progress.student_id, monster_id=monster.pk,
         allow_weapon=home not in assignment.looted_mimics,
     )
-    if reward.item_id is not None:
+    if reward.item_id is not None and monster.kind == MonsterKind.MIMIC:
         # Даже если победитель оставит находку, этот мимик уже отдал оружие.
         assignment.looted_mimics.append(home)
         assignment.save(update_fields=["looted_mimics"])
     progress.battle = {}
     progress.log.append(f"Победа над противником «{monster.name}»!")
+    if reward.points:
+        credit_points(progress.student_id, reward.points)
     progress.log.append(receive_reward(progress.student_id, reward, progress=progress))
     return "VICTORY"
 

@@ -1,4 +1,4 @@
-"""Постоянные характеристики ученика и баллы за решения задач."""
+"""Постоянные характеристики ученика и баллы за решения задач и победы над боссами."""
 
 from django.db import transaction
 from django.db.models import F
@@ -38,12 +38,15 @@ def _initial_points(student_id: int) -> int:
     return (points or 0) // 10
 
 
-def credit_points(student_id: int, amount: int, total: int) -> None:
-    """В транзакции ночного расчёта под блокировкой User. total уже включает amount."""
+def credit_points(student_id: int, amount: int, total: int | None = None) -> None:
+    """В транзакции под блокировкой User. Ночной расчёт передаёт total уже с учётом amount."""
     updated = StudentStats.objects.filter(student_id=student_id).update(
         points=F("points") + amount, revision=F("revision") + 1,
     )
     if not updated:
+        if total is None:
+            # Первой записью в балансе может стать награда босса.
+            total = _initial_points(student_id) + amount
         StudentStats.objects.create(student_id=student_id, points=total, revision=1)
 
 

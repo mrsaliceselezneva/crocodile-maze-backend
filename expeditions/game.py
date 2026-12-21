@@ -371,7 +371,7 @@ def play(
     if action in ("TAKE", "LEAVE"):
         if not decision or item_id != decision.pk:
             raise StateConflict("Эта добыча недоступна или решение уже принято.")
-        progress.log = [resolve_loot(student.pk, decision, action, discard_ids or [])]
+        progress.log.append(resolve_loot(student.pk, decision, action, discard_ids or []))
         progress.actions += 1
         progress.save(update_fields=["log", "actions"])
         return _state(assignment, progress, steps, now, action)

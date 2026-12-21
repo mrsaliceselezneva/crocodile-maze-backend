@@ -5,6 +5,8 @@ from uuid import UUID
 from django.db import transaction
 from django.db.models import Count, Sum
 
+from core.management_api import StateConflict
+
 from .models import ItemTemplate, MonsterKind, MonsterReward, MonsterTemplate
 
 
@@ -26,14 +28,18 @@ def award_victory(
                 "monster_id": monster_id,
                 "monster_name": monster.name,
                 "coins": monster.coins,
+                "points": monster.points,
             },
         )
-        if created and allow_weapon and monster.kind == MonsterKind.MIMIC:
+        if created and (monster.is_boss or (allow_weapon and monster.kind == MonsterKind.MIMIC)):
             # При изменении цены или категории выдаём ровно тот шаблон, по которому
             # бросали. Блокировка сохраняется до конца транзакции победы.
             monster.drop_item = ItemTemplate.objects.select_for_update().get(pk=monster.drop_item_id)
+            if monster.is_boss and not monster.drop_item_available:
+                # Не фиксируем победу без гарантированного предмета даже при ручной правке БД.
+                raise StateConflict("Награда босса недоступна. Обратитесь к администратору.")
             chance = monster.drop_chance
-            if chance and randbelow(100) < chance:
+            if monster.is_boss or (chance and randbelow(100) < chance):
                 reward.item_id = monster.drop_item_id
                 reward.item_name = monster.drop_item.name
                 reward.save(update_fields=["item_id", "item_name"])
@@ -46,14 +52,16 @@ def award_victory(
 class MonsterLoot(NamedTuple):
     coins: int
     items: dict[int, int]
+    points: int = 0
 
 
 def monster_loot(*, player_id: int) -> MonsterLoot:
-    """Всего выиграно монет и экземпляров каждого предмета по ID шаблона."""
+    """Всего выиграно монет, баллов развития и экземпляров каждого предмета по ID шаблона."""
     rows = MonsterReward.objects.filter(player_id=player_id).values("item_id").annotate(
-        total=Sum("coins"), quantity=Count("pk")
+        total=Sum("coins"), earned=Sum("points"), quantity=Count("pk")
     )
     return MonsterLoot(
         coins=sum(row["total"] for row in rows),
         items={row["item_id"]: row["quantity"] for row in rows if row["item_id"] is not None},
+        points=sum(row["earned"] for row in rows),
     )

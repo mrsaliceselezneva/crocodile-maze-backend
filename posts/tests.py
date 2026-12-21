@@ -34,6 +34,7 @@ class PostTests(TestCase):
             import_module("posts.migrations.0011_group_loot_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0012_dragon_hoard").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0013_dragon_logo").update_rules(apps, connection.schema_editor())
+            import_module("posts.migrations.0014_boss_rules").update_rules(apps, connection.schema_editor())
         cls.users = {
             code: User.objects.create_user(username=code.lower(), role=Role.objects.get(code=code))
             for code in ("STUDENT", "TEACHER", "ADMIN", "GUEST")
@@ -51,7 +52,10 @@ class PostTests(TestCase):
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
             self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
-            self.assertEqual(rules["revision"], 11)
+            self.assertEqual(rules["revision"], 12)
+            self.assertIn("Босс патрулирует без погони", rules["body"])
+            self.assertIn("четыре действия за ход", rules["body"])
+            self.assertIn("предмет, золото и баллы развития", rules["body"])
             self.assertGreater(rules["id"], 0)
             self.assertTrue(rules["is_rules"])
             self.assertEqual(rules["title"], "Правила лабиринта")
@@ -141,6 +145,7 @@ class PostTests(TestCase):
             (8, "0010_adventure_rules", "0011_group_loot_rules"),
             (9, "0011_group_loot_rules", "0012_dragon_hoard"),
             (10, "0012_dragon_hoard", "0013_dragon_logo"),
+            (11, "0013_dragon_logo", "0014_boss_rules"),
         ):
             migration = import_module(f"posts.migrations.{current}")
             seed = import_module(f"posts.migrations.{previous}").RULES.strip()

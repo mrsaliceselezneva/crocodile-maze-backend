@@ -14,6 +14,8 @@ from core.management_api import (
 )
 
 from .models import (
+    BOSS_MIN_INTELLECT,
+    PLAYABLE_CATEGORIES,
     ActionType,
     ArmorPart,
     ItemCategory,
@@ -110,9 +112,6 @@ class TemplateSerializer(serializers.ModelSerializer):
         url = reverse(self.image_route, kwargs={"pk": obj.pk})
         request = self.context.get("request")
         return request.build_absolute_uri(url) if request is not None else url
-
-
-PLAYABLE_CATEGORIES = [c for c in ItemCategory if c != ItemCategory.ACCESSORY]
 
 
 class ItemSerializer(TemplateSerializer):
@@ -247,6 +246,9 @@ class ItemWriteSerializer(StrictModelSerializer):
 
 
 class ItemListQuerySerializer(ListQuerySerializer):
+    boss_reward = serializers.BooleanField(
+        required=False, help_text="true — только активные игровые предметы для награды босса.",
+    )
     category = serializers.ChoiceField(choices=PLAYABLE_CATEGORIES, required=False)
     rarity = serializers.ChoiceField(choices=ItemTemplate.Rarity.choices, required=False)
     is_usable = serializers.BooleanField(required=False)
@@ -307,6 +309,7 @@ MONSTER_FIELDS = (
     "health",
     "defense",
     "coins",
+    "points",
     "attacks",
     "drop_item_id",
     "is_active",
@@ -320,7 +323,8 @@ class MonsterSerializer(TemplateSerializer):
     drop_item_name = serializers.CharField(source="drop_item.name", read_only=True, allow_null=True)
     drop_item_available = serializers.BooleanField(read_only=True)
     drop_chance = serializers.IntegerField(
-        read_only=True, min_value=0, max_value=100, help_text="Шанс в процентах по текущей цене оружия.",
+        read_only=True, min_value=0, max_value=100,
+        help_text="У босса 100 %. Для мимика зависит от текущей цены оружия.",
     )
 
     class Meta:
@@ -336,11 +340,15 @@ class MonsterWriteSerializer(StrictModelSerializer):
     attacks = MonsterAttackSerializer(many=True, allow_empty=False)
     radius = serializers.IntegerField(
         min_value=0, max_value=MAX_CATALOG_INTEGER, required=False,
-        help_text="Для MOBILE и SMART от 1 клетки, по умолчанию 3. Для STATIC и мимика 0.",
+        help_text="Для MOBILE, SMART и BOSS от 1 клетки, по умолчанию 3. Для STATIC и мимика 0.",
+    )
+    points = serializers.IntegerField(
+        min_value=0, max_value=MAX_CATALOG_INTEGER, required=False,
+        help_text="Баллы развития за победу. У босса не меньше одного, у всех остальных 0.",
     )
     drop_item_id = serializers.IntegerField(
         min_value=1, max_value=9_223_372_036_854_775_807, allow_null=True, required=False,
-        help_text="Для мимика выберите активное оружие вне архива.",
+        help_text="Для босса выберите активный игровой предмет, для мимика — активное оружие.",
     )
 
     class Meta:
@@ -364,10 +372,19 @@ class MonsterWriteSerializer(StrictModelSerializer):
             health=(int,),
             defense=(int,),
             coins=(int,),
+            points=(int,),
             attacks=(list,),
             drop_item_id=(int, type(None)),
             is_active=(bool,),
         )
+        # Сообщаем границу для босса и при нуле, до общей проверки положительных чисел.
+        if isinstance(data, dict) and "intellect" in data:
+            kind = data.get("kind", getattr(self.instance, "kind", MonsterKind.MONSTER))
+            level = data.get("intelligence", getattr(self.instance, "intelligence", None))
+            if kind == MonsterKind.MONSTER and level == MonsterIntelligence.BOSS and data["intellect"] < BOSS_MIN_INTELLECT:
+                raise serializers.ValidationError(
+                    {"intellect": [f"Интеллект босса должен быть не меньше {BOSS_MIN_INTELLECT}."]}
+                )
         return super().to_internal_value(data)
 
     def validate_attacks(self, attacks: list[AttackData]) -> list[AttackData]:
@@ -377,17 +394,26 @@ class MonsterWriteSerializer(StrictModelSerializer):
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         kind = attrs.get("kind", getattr(self.instance, "kind", MonsterKind.MONSTER))
-        if kind == MonsterKind.MONSTER:
-            intelligence = attrs.get(
-                "intelligence", getattr(self.instance, "intelligence", MonsterIntelligence.MOBILE)
-            )
-            if intelligence != MonsterIntelligence.STATIC and attrs.get("radius") == 0:
-                raise serializers.ValidationError(
-                    {"radius": ["Укажите радиус движения не меньше одной клетки."]}
-                )
+        intelligence = attrs.get("intelligence", getattr(self.instance, "intelligence", MonsterIntelligence.MOBILE))
+        mimic = kind == MonsterKind.MIMIC
+        boss = not mimic and intelligence == MonsterIntelligence.BOSS
+        if mimic and attrs.get("intelligence") == MonsterIntelligence.BOSS:
+            raise serializers.ValidationError({"intelligence": ["Мимик не может быть боссом."]})
+        if not mimic and intelligence != MonsterIntelligence.STATIC and attrs.get("radius") == 0:
+            raise serializers.ValidationError({"radius": ["Укажите радиус движения не меньше одной клетки."]})
+        if boss:
+            attrs.setdefault("intellect", max(BOSS_MIN_INTELLECT, getattr(self.instance, "intellect", 1)))
+            if not attrs.get("points", getattr(self.instance, "points", 0)):
+                raise serializers.ValidationError({"points": ["Укажите хотя бы один балл развития за победу."]})
+        elif attrs.get("points", 0):
+            raise serializers.ValidationError({"points": ["Баллы развития можно назначить только за босса."]})
+        else:
+            attrs["points"] = 0
+
+        if not mimic and not boss:
             if attrs.get("drop_item_id") is not None:
                 raise serializers.ValidationError(
-                    {"drop_item_id": ["Выбрать оружие можно только для мимика."]}
+                    {"drop_item_id": ["Предмет можно назначить только боссу или мимику."]}
                 )
             # При смене типа очищаем прежнюю награду, даже если PATCH содержит только kind.
             attrs.pop("drop_item_id", None)
@@ -397,17 +423,19 @@ class MonsterWriteSerializer(StrictModelSerializer):
         previous = getattr(self.instance, "drop_item_id", None)
         item_id = attrs.pop("drop_item_id", previous)
         if item_id is None:
-            raise serializers.ValidationError({"drop_item_id": ["Выберите оружие для мимика."]})
-        if item_id != previous:
-            # Блокируем предмет до записи связи. Архивирование не разрывает старую связь.
+            message = "Выберите предмет за победу над боссом." if boss else "Выберите оружие для мимика."
+            raise serializers.ValidationError({"drop_item_id": [message]})
+        # У старых мимиков может сохраниться ссылка на недоступный предмет.
+        # При смене типа проверяем заново, даже если передали тот же ID.
+        if boss or item_id != previous or getattr(self.instance, "kind", None) != MonsterKind.MIMIC:
             try:
                 attrs["drop_item"] = ItemTemplate.objects.select_for_update().get(
-                    pk=item_id, category=ItemCategory.WEAPON, is_active=True, is_archived=False,
+                    pk=item_id, is_active=True, is_archived=False,
+                    category__in=PLAYABLE_CATEGORIES if boss else [ItemCategory.WEAPON],
                 )
             except ItemTemplate.DoesNotExist:
-                raise serializers.ValidationError(
-                    {"drop_item_id": ["Выберите активное оружие вне архива."]}
-                ) from None
+                message = "Выберите активный игровой предмет вне архива." if boss else "Выберите активное оружие вне архива."
+                raise serializers.ValidationError({"drop_item_id": [message]}) from None
         return attrs
 
     def create(self, validated_data: dict[str, Any]) -> MonsterTemplate:
@@ -422,7 +450,7 @@ class MonsterListQuerySerializer(ListQuerySerializer):
     intelligence = serializers.ChoiceField(choices=MonsterIntelligence.choices, required=False)
     is_archived = serializers.BooleanField(default=False, help_text="true — только архив.")
     ordering = ordering_field(
-        "id", "name", "kind", "intelligence", "radius", "health", "defense", "coins", "is_active",
+        "id", "name", "kind", "intelligence", "radius", "health", "defense", "coins", "points", "is_active",
         "created_at", "updated_at",
     )
 

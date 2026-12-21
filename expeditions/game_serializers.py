@@ -107,7 +107,7 @@ class EncounterSerializer(MonsterSerializer):
     # Ученику нужны только характеристики встречи, без административных ссылок и ID.
     class Meta(MonsterSerializer.Meta):
         fields = (
-            "name", "kind", "intelligence", "radius", "has_image", "health", "defense", "coins", "attacks",
+            "name", "kind", "intelligence", "radius", "has_image", "health", "defense", "coins", "points", "attacks",
             "strength", "dexterity", "intellect",
             "drop_item_name", "drop_chance", "drop_item_available",
         )

@@ -8,7 +8,13 @@ from catalog.models import (
 
 
 def smart(monster: MonsterTemplate) -> bool:
-    return monster.kind != MonsterKind.MIMIC and monster.intelligence == MonsterIntelligence.SMART
+    return monster.kind != MonsterKind.MIMIC and monster.intelligence in (
+        MonsterIntelligence.SMART, MonsterIntelligence.BOSS,
+    )
+
+
+def turn_budget(monster: MonsterTemplate) -> int:
+    return 4 if monster.intelligence == MonsterIntelligence.BOSS else 2
 
 
 def _key(index: int, attack: MonsterAttack, player: dict) -> str:

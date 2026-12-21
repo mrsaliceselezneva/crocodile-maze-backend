@@ -222,8 +222,8 @@ def advance(
         state = assignment.patrols.setdefault(str(home), {"at": at, "seen": {str(home): 0}})
         state["radius"] = template.radius
         seen = state["seen"]
-        smart = template.intelligence == MonsterIntelligence.SMART
-        hunting = smart and progress.position in zone
+        # Босс учится в бою, но в лабиринте патрулирует наравне с MOBILE.
+        hunting = template.intelligence == MonsterIntelligence.SMART and progress.position in zone
         if hunting and progress.position in occupied:
             # Несколько преследователей могут сближаться, но бой начинает только один.
             if progress.position in paths.neighbors(at):

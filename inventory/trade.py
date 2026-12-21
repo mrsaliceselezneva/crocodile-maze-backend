@@ -273,6 +273,8 @@ def receive_reward(user_id: int, reward: MonsterReward, *, progress: Progress | 
     inventory.coins += reward.coins
     inventory.save(update_fields=["coins"])
     message = f"Получено {reward.coins} мон."
+    if reward.points:
+        message += f" Баллы развития +{reward.points}."
     if reward.item_id is None:
         return message
 
@@ -294,4 +296,5 @@ def receive_reward(user_id: int, reward: MonsterReward, *, progress: Progress | 
         inventory=inventory, snapshot=entry.snapshot, progress=progress, membership=membership,
     )
     _save_copy(pending, template)
-    return f"{message} Для «{template.name}» нет места. Освободи место сейчас или оставь предмет."
+    # Сам выбор показывается через hero.loot. Начисления остаются в журнале и после решения.
+    return message
