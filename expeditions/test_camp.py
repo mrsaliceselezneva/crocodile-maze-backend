@@ -30,13 +30,14 @@ class CampTests(TestCase):
     def test_arrival_heals_and_reload_keeps_a_private_choice_on_last_step(self):
         StepBalance.objects.filter(student=self.player).update(steps=1)
         run = Progress.objects.create(
-            assignment=self.game, student=self.player, position=0, visited=[0], wounds=7,
+            assignment=self.game, student=self.player, position=0, visited=[0], wounds=4,
         )
+        self.assertEqual(self.client.get(path(self.game)).json()["hero"]["health"], 1)
         self.assertNotIn("camp_assignment_id", self.client.get(GAMES).json())
         state = move(self.client, self.game).json()
         self.assertTrue(state["camp_pending"])
         self.assertEqual((state["event"], state["directions"], state["checkpoint"]), ("CAMP", [], None))
-        self.assertEqual((state["hero"]["health"], state["steps"], state["moves"]), (10, 0, 1))
+        self.assertEqual((state["hero"]["health"], state["steps"], state["moves"]), (5, 0, 1))
         self.assertEqual(self.client.get(GAMES).json()["camp_assignment_id"], self.game.pk)
         self.assertEqual(self.client.get(path(self.game)).json(), {**state, "event": None})
         other = bearer_client(self.other)

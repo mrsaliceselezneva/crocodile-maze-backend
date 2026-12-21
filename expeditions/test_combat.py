@@ -69,18 +69,19 @@ class CombatTests(TestCase):
         return self.go("RIGHT")
 
     def test_natural_faces_override_bonuses_and_target_and_cannot_replay(self):
+        StudentStats.objects.create(student=self.student, max_health=11)
         self.enemy.defense = 99
         self.enemy.save()
         self.fight()
         self.d20.side_effect = [20, 1, 1, 20]
         first = self.act()
-        self.assertEqual((first["battle"]["health"], first["hero"]["health"]), (1, 10))
+        self.assertEqual((first["battle"]["health"], first["hero"]["health"]), (1, 11))
         self.assertEqual([(r["side"], r["face"], r["damage"]) for r in first["rolls"]],
                          [("HERO", 20, 4), ("MONSTER", 1, 0)])
         self.assertEqual(self.client.get(self.url).json()["rolls"], [])
         self.assertEqual(self.d20.call_count, 2)
         second = self.act()
-        self.assertEqual((second["battle"]["health"], second["hero"]["health"]), (1, 4))
+        self.assertEqual((second["battle"]["health"], second["hero"]["health"]), (1, 5))
 
     def test_old_wounds_after_armor_change_cannot_kill_on_a_miss(self):
         self.fight()
@@ -91,7 +92,7 @@ class CombatTests(TestCase):
         self.assertEqual(self.act()["event"], "DEATH")
 
     def test_critical_attack_beats_dodging_and_excess_strength_does_not_change_staff_damage(self):
-        StudentStats.objects.create(student=self.student, strength=6, intellect=3, dexterity=4, max_health=14)
+        StudentStats.objects.create(student=self.student, strength=8, intellect=3, dexterity=4, max_health=23)
         self.enemy.attacks.update(allowed_stats=["intellect", "strength"])
         self.enemy.intellect = 5
         self.enemy.dexterity = 2
@@ -101,7 +102,7 @@ class CombatTests(TestCase):
         staff.save()
         state = self.fight()
         hero = state["hero"]
-        self.assertEqual((hero["health"], hero["max_health"], hero["potions"][0]["value"]), (14, 14, 3))
+        self.assertEqual((hero["health"], hero["max_health"], hero["potions"][0]["value"]), (23, 23, 3))
         self.assertEqual((state["battle"]["dodge_chance"], state["battle"]["flee_chance"]), (70, 45))
         self.assertEqual((hero["weapons"][0]["bonus"], hero["weapons"][0]["value"]), (3, 2))
         self.d20.side_effect = [20, 7, 5]
@@ -109,7 +110,7 @@ class CombatTests(TestCase):
         with patch("expeditions.combat.randrange") as chance:
             crit = self.act("END_TURN")
             chance.assert_not_called()
-        self.assertEqual(crit["hero"]["health"], 8)
+        self.assertEqual(crit["hero"]["health"], 17)
         self.assertEqual(crit["rolls"][0]["stat"], "intellect")
         tied = self.act()
         self.assertEqual([(r["bonus"], r["target"], r["damage"]) for r in tied["rolls"]],
@@ -143,11 +144,11 @@ class CombatTests(TestCase):
         self.assertEqual(self.client.get(self.url).json(), {**ready, "event": None})
         roll.assert_not_called()
         defended = self.act("END_TURN")
-        self.assertEqual(defended["hero"]["health"], 10)
+        self.assertEqual(defended["hero"]["health"], 5)
         self.assertFalse(defended["battle"]["dodging"])
         roll.assert_called_once_with(100)
         self.act("DODGE")
-        self.assertEqual(self.act("END_TURN")["hero"]["health"], 7)
+        self.assertEqual(self.act("END_TURN")["hero"]["health"], 2)
         self.assertEqual(roll.call_count, 2)
 
     @patch("expeditions.combat.randrange", return_value=0)
@@ -156,7 +157,7 @@ class CombatTests(TestCase):
         swap = self.fight()["hero"]["swaps"][0]
         self.act("SWAP", swap["item_id"], hand_id=swap["hand_id"])
         state = self.act("DODGE")
-        self.assertEqual((state["hero"]["health"], state["battle"]["round"]), (7, 2))
+        self.assertEqual((state["hero"]["health"], state["battle"]["round"]), (2, 2))
         self.assertFalse(state["battle"]["dodging"])
         roll.assert_called_once_with(100)
 
@@ -171,7 +172,7 @@ class CombatTests(TestCase):
         self.assertFalse(self.act("END_TURN")["battle"]["dodging"])
         roll.assert_not_called()
         self.act("DODGE")
-        self.assertEqual(self.act("END_TURN")["hero"]["health"], 10)
+        self.assertEqual(self.act("END_TURN")["hero"]["health"], 5)
         roll.assert_called_once_with(100)
 
     @patch("expeditions.combat.randrange", return_value=34)
@@ -185,7 +186,7 @@ class CombatTests(TestCase):
         self.assertEqual((escaped["event"], escaped["position"], escaped["facing"]), ("FLEE", 3, "LEFT"))
         self.assertIsNone(escaped["battle"])
         self.assertFalse(escaped["camp_pending"])
-        self.assertEqual((escaped["hero"]["health"], escaped["steps"]), (7, 0))
+        self.assertEqual((escaped["hero"]["health"], escaped["steps"]), (2, 0))
         for field in ("moves", "visited", "checkpoint"):
             self.assertEqual(escaped[field], before[field])
         self.assertEqual(escaped["hero"], {**before["hero"], "swaps": []})
@@ -195,10 +196,11 @@ class CombatTests(TestCase):
 
     @patch("expeditions.combat.randrange", return_value=35)
     def test_failed_escape_gives_monster_both_actions_and_can_be_lethal(self, roll):
+        StudentStats.objects.create(student=self.student, max_health=11)
         self.enemy.attacks.update(speed=1)
         self.fight()
         failed = self.act("FLEE")
-        self.assertEqual((failed["event"], failed["hero"]["health"], failed["position"]), ("FLEE", 4, 4))
+        self.assertEqual((failed["event"], failed["hero"]["health"], failed["position"]), ("FLEE", 5, 4))
         self.assertEqual((failed["battle"]["round"], failed["battle"]["remaining"]), (2, 2))
         self.assertIn("Не удалось сбежать", failed["log"][0])
         self.act("FLEE", status=409, revision=failed["revision"] - 1)
@@ -237,6 +239,7 @@ class CombatTests(TestCase):
         self.assertEqual((escaped["position"], escaped["facing"]), (0, "UP"))
 
     def test_quick_full_and_potions_in_and_out_of_combat(self):
+        StudentStats.objects.create(student=self.student, max_health=11)
         state = self.fight()
         self.assertEqual(state["directions"], [])
         bow = next(w["id"] for w in state["hero"]["weapons"] if w["name"] == "Лук")
@@ -252,23 +255,23 @@ class CombatTests(TestCase):
         self.act("CLAIM", 1, 400)
         state = self.act()
         self.assertEqual(state["facing"], "RIGHT")
-        self.assertEqual((state["battle"]["health"], state["hero"]["health"]), (3, 7))
+        self.assertEqual((state["battle"]["health"], state["hero"]["health"]), (3, 8))
         self.assertEqual((state["battle"]["round"], state["battle"]["remaining"]), (2, 2))
         used = self.act("USE", p1)
-        self.assertEqual((used["hero"]["health"], used["battle"]["remaining"]), (9, 1))
+        self.assertEqual((used["hero"]["health"], used["battle"]["remaining"]), (10, 1))
         self.assertFalse(InventoryItem.objects.filter(pk=p1).exists())
         self.act("USE", p1, 409)
         self.act("ATTACK", bow, 409)
-        self.assertEqual(self.act("END_TURN")["hero"]["health"], 6)
+        self.assertEqual(self.act("END_TURN")["hero"]["health"], 7)
         self.act()
         end = self.act()
         self.assertEqual((end["event"], end["hero"]["coins"], end["steps"]), ("VICTORY", 6, 18))
         p2 = InventoryItem.objects.create(inventory_id=self.student.pk, snapshot=POTION, slot="bag_2")
         used = self.act("USE", p2.pk)
-        self.assertEqual((used["hero"]["health"], used["steps"], used["hero"]["potions"]), (5, 18, []))
+        self.assertEqual((used["hero"]["health"], used["steps"], used["hero"]["potions"]), (6, 18, []))
         self.act("USE", p2.pk, 409)
         camp = self.go("LEFT")
-        self.assertEqual((camp["event"], camp["hero"]["health"]), ("CAMP", 10))
+        self.assertEqual((camp["event"], camp["hero"]["health"]), ("CAMP", 11))
         self.act("SKIP_CAMP")
         self.assertEqual(self.go("RIGHT")["cell"], "EMPTY")
         self.act(status=409)
@@ -279,7 +282,7 @@ class CombatTests(TestCase):
         state = move(other, self.game, "RIGHT", 2).json()
         self.assertEqual((state["cell"], state["battle"], state["hero"]["coins"]), ("EMPTY", None, 0))
 
-    def check_bag_potion_at_nine_health(self, snapshot, value):
+    def check_bag_potion_with_one_missing_health(self, snapshot, value):
         self.enemy.attacks.update(value=1)
         bag = self.student.inventory.items
         pocket = bag.get(slot="pocket_1")
@@ -291,22 +294,32 @@ class CombatTests(TestCase):
         self.act("USE", selected.pk, 409)
         self.assertEqual(self.client.get(self.url).json(), {**full, "event": None})
         wounded = self.act()
-        self.assertEqual((wounded["hero"]["health"], wounded["hero"]["max_health"]), (9, 10))
+        self.assertEqual((wounded["hero"]["health"], wounded["hero"]["max_health"]), (4, 5))
         used = self.act("USE", selected.pk)
-        self.assertEqual((used["hero"]["health"], used["battle"]["remaining"], used["steps"]), (10, 1, 18))
+        self.assertEqual((used["hero"]["health"], used["battle"]["remaining"], used["steps"]), (5, 1, 18))
         self.assertEqual([p["id"] for p in used["hero"]["potions"]], [pocket.pk])
         self.assertFalse(bag.filter(pk=selected.pk).exists())
         self.assertIn("восстановлено 1 ед. здоровья", used["log"][-1])
 
     def test_small_potion_heals_last_point_in_one_action_from_bag(self):
-        self.check_bag_potion_at_nine_health(POTION, 2)
+        self.check_bag_potion_with_one_missing_health(POTION, 2)
 
     def test_large_potion_heals_last_point_in_one_action_from_bag(self):
-        self.check_bag_potion_at_nine_health(LARGE_POTION, 5)
+        self.check_bag_potion_with_one_missing_health(LARGE_POTION, 5)
+
+    def test_large_potion_restores_five_points_after_first_health_upgrade(self):
+        StudentStats.objects.create(student=self.student, max_health=6)
+        Progress.objects.create(assignment=self.game, student=self.student, position=0, visited=[0], wounds=5)
+        large = self.student.inventory.items.create(slot="bag_1", snapshot=LARGE_POTION)
+        self.assertEqual(self.client.get(self.url).json()["hero"]["health"], 1)
+        hero = self.act("USE", large.pk)["hero"]
+        self.assertEqual((hero["health"], hero["max_health"]), (6, 6))
+        [small] = hero["potions"]
+        self.act("USE", small["id"], 409)
 
     def test_large_potion_outside_combat_keeps_intellect_bonus(self):
-        StudentStats.objects.create(student=self.student, intellect=5)
-        Progress.objects.create(assignment=self.game, student=self.student, position=0, visited=[0], wounds=9)
+        StudentStats.objects.create(student=self.student, intellect=5, max_health=11)
+        Progress.objects.create(assignment=self.game, student=self.student, position=0, visited=[0], wounds=10)
         large = self.student.inventory.items.create(slot="bag_1", snapshot=LARGE_POTION)
         hero = self.client.get(self.url).json()["hero"]
         self.assertCountEqual([p["value"] for p in hero["potions"]], [4, 7])
@@ -335,11 +348,11 @@ class CombatTests(TestCase):
         self.act()
         self.act("USE", foreign.pk, 409)
         used = self.act("USE", second.pk)
-        self.assertEqual((used["hero"]["health"], used["battle"]["remaining"]), (9, 1))
+        self.assertEqual((used["hero"]["health"], used["battle"]["remaining"]), (4, 1))
         self.assertCountEqual([p["id"] for p in used["hero"]["potions"]], [pocket.pk, first.pk])
         self.act("USE", second.pk, 409)
         used = self.act("USE", first.pk)
-        self.assertEqual((used["hero"]["health"], used["battle"]["round"], used["steps"]), (7, 3, 18))
+        self.assertEqual((used["hero"]["health"], used["battle"]["round"], used["steps"]), (2, 3, 18))
         self.assertEqual([p["id"] for p in used["hero"]["potions"]], [pocket.pk])
         self.assertTrue(InventoryItem.objects.filter(pk=foreign.pk).exists())
 
@@ -354,7 +367,7 @@ class CombatTests(TestCase):
         self.act("USE", bag.get(slot="bag_1").pk, 409)
         self.act("USE", bag.get(slot="pocket_1").pk, 409)
         used = self.act("USE", healing.pk)
-        self.assertEqual((used["hero"]["health"], used["battle"]["remaining"]), (9, 1))
+        self.assertEqual((used["hero"]["health"], used["battle"]["remaining"]), (4, 1))
         self.assertCountEqual(bag.values_list("slot", flat=True), ["bag_1", "right_hand", "pocket_1"])
 
     def test_no_room_for_bow_forbids_swap_without_spending_an_action(self):
@@ -386,7 +399,7 @@ class CombatTests(TestCase):
         self.act("ATTACK", dagger, 409)
         self.act("END_TURN", status=409)
         state = self.act("SWAP", dagger, hand_id=self.bow)
-        self.assertEqual((state["hero"]["health"], state["battle"]["remaining"]), (10, 1))
+        self.assertEqual((state["hero"]["health"], state["battle"]["remaining"]), (5, 1))
         self.assertEqual(InventoryItem.objects.get(pk=self.bow).slot, "bag_1")
         self.assertEqual(self.client.post("/api/inventory/move/", {
             "id": self.bow, "slot": "right_hand",
@@ -394,11 +407,11 @@ class CombatTests(TestCase):
         self.assertEqual(self.client.get(self.url).json(), {**state, "event": None})
         self.act("ATTACK", self.bow, 409)
         state = self.act("ATTACK", dagger)
-        self.assertEqual((state["hero"]["health"], state["battle"]["health"]), (7, 4))
+        self.assertEqual((state["hero"]["health"], state["battle"]["health"]), (2, 4))
         state = self.act("ATTACK", dagger)
         self.assertEqual(state["battle"]["remaining"], 1)
         used = self.act("USE", state["hero"]["potions"][0]["id"])
-        self.assertEqual((used["battle"]["round"], used["hero"]["health"]), (3, 6))
+        self.assertEqual((used["battle"]["round"], used["hero"]["health"]), (3, 1))
         self.assertFalse(self.student.inventory.items.filter(slot="pocket_1").exists())
 
     def test_guard_then_attack_and_two_small_items_exchange(self):
@@ -416,7 +429,7 @@ class CombatTests(TestCase):
         self.assertEqual(guarded["hero"]["defense"], 2)
         self.assertEqual(guarded["battle"]["remaining"], 1)
         state = self.act("ATTACK", dagger.pk)
-        self.assertEqual((state["hero"]["health"], state["hero"]["defense"]), (9, 0))
+        self.assertEqual((state["hero"]["health"], state["hero"]["defense"]), (4, 0))
         state = self.act("SWAP", knife.pk, hand_id=dagger.pk)
         dagger.refresh_from_db()
         self.assertEqual(dagger.slot, "pocket_2")
@@ -428,12 +441,12 @@ class CombatTests(TestCase):
             armor = item("armor", "Наруч", "", "ARMOR", "FULL", effect=("health", 1_500_000_000))
             InventoryItem.objects.create(inventory_id=self.student.pk, snapshot=armor, slot=slot)
         self.enemy.attacks.update(value=1_200_000_000, speed=1)
-        self.assertEqual(self.fight()["hero"]["health"], 3_000_000_010)
+        self.assertEqual(self.fight()["hero"]["health"], 3_000_000_005)
         self.act()
-        self.assertEqual(self.client.get(self.url).json()["hero"]["health"], 600_000_010)
+        self.assertEqual(self.client.get(self.url).json()["hero"]["health"], 600_000_005)
 
     def test_lethal_damage_returns_to_camp_and_resets_the_fight(self):
-        self.enemy.attacks.update(value=10, speed=1)
+        self.enemy.attacks.update(value=5, speed=1)
         self.fight()
         state = self.act()
         self.assertEqual(state["event"], "DEATH")
@@ -452,7 +465,7 @@ class CombatTests(TestCase):
         self.act("RESPAWN", status=409)
         self.assertEqual(state["facing"], "UP")
         self.assertEqual(self.client.get(self.url).json()["facing"], "UP")
-        self.assertEqual((state["position"], state["checkpoint"], state["hero"]["health"]), (3, 3, 10))
+        self.assertEqual((state["position"], state["checkpoint"], state["hero"]["health"]), (3, 3, 5))
         self.assertFalse(state["camp_pending"])
         self.assertFalse(self.client.get(self.url).json()["camp_pending"])
         self.assertEqual((state["moves"], state["steps"]), (2, 18))
@@ -489,12 +502,13 @@ class CombatTests(TestCase):
         self.assertEqual(state["hero"]["defense"], 2)
         bow = next(w["id"] for w in state["hero"]["weapons"] if w["value"] == 2)
         state = self.act("ATTACK", bow)
-        self.assertEqual((state["hero"]["health"], state["battle"]["defense"]), (9, 3))
+        self.assertEqual((state["hero"]["health"], state["battle"]["defense"]), (4, 3))
         state = self.act("ATTACK", bow)
         self.assertEqual((state["battle"]["health"], state["battle"]["defense"]), (3, 0))
-        self.assertEqual((state["hero"]["health"], state["battle"]["attack_index"]), (7, 0))
+        self.assertEqual((state["hero"]["health"], state["battle"]["attack_index"]), (2, 0))
 
     def test_chest_is_optional_and_rewards_can_be_spent_at_merchant(self):
+        StudentStats.objects.create(student=self.student, max_health=11)
         state = self.fight()
         bow = next(w for w in state["hero"]["weapons"] if w["value"] == 2)
         self.act("ATTACK", bow["id"])
@@ -521,6 +535,7 @@ class CombatTests(TestCase):
         self.assertEqual(MonsterReward.objects.count(), 2)
 
     def test_images_are_scoped_to_the_current_cell(self):
+        StudentStats.objects.create(student=self.student, max_health=11)
         with TemporaryDirectory() as root, override_settings(MEDIA_ROOT=root):
             self.enemy.image.save("enemy.png", ContentFile(b"enemy"))
             self.prize.image.save("prize.png", ContentFile(b"prize"))

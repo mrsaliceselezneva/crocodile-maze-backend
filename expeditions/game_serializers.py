@@ -8,6 +8,7 @@ from maze.models import ObjectType
 from maze.serializers import JsonInteger
 
 from .game_rules import CAMP_ACTIONS, DIRECTION_CHOICES, GAME_ZONE
+from .stats import MAX_STAT
 
 
 class GameMoveSerializer(StrictSerializer):
@@ -139,14 +140,14 @@ class CombatOptionSerializer(LootSerializer):
 
 class WeaponOptionSerializer(CombatOptionSerializer):
     stat = serializers.CharField()
-    bonus = serializers.IntegerField()
+    bonus = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
 
 
 class RollSerializer(serializers.Serializer):
     side = serializers.ChoiceField(choices=["HERO", "MONSTER"])
     face = serializers.IntegerField(min_value=1, max_value=20)
     stat = serializers.CharField()
-    bonus = serializers.IntegerField()
+    bonus = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
     target = serializers.IntegerField()
     damage = serializers.IntegerField(min_value=0)
     dodged = serializers.BooleanField()
@@ -181,11 +182,11 @@ class OfferSerializer(LootSerializer):
 
 
 class HeroSerializer(serializers.Serializer):
-    strength = serializers.IntegerField()
-    dexterity = serializers.IntegerField()
-    intellect = serializers.IntegerField()
-    health = serializers.IntegerField()
-    max_health = serializers.IntegerField()
+    strength = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
+    dexterity = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
+    intellect = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
+    health = serializers.IntegerField(min_value=0)
+    max_health = serializers.IntegerField(min_value=1, help_text="Максимум с учётом экипировки.")
     defense = serializers.IntegerField()
     coins = serializers.IntegerField()
     loot = OfferSerializer(allow_null=True)

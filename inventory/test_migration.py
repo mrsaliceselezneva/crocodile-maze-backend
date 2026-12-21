@@ -14,8 +14,9 @@ from .trade import wallet
 class CompactInventoryMigrationTests(RoleTransactionTestCase):
     def test_existing_gear_overflow_images_and_untouched_starter(self) -> None:
         target = [("inventory", "0005_quick_potions")]
+        latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
         before = MigrationExecutor(connection).migrate([("inventory", "0002_wallet_pending_loot")]).apps
-        self.addCleanup(lambda: MigrationExecutor(connection).migrate(target))
         inventories = before.get_model("inventory", "Inventory").objects
         role = Role.objects.get(code="STUDENT")
 

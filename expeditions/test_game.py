@@ -112,7 +112,7 @@ class GameTests(TestCase):
         self.assertIn("no-store", response.headers["Cache-Control"])
         state = response.json()
         hero = state.pop("hero")
-        self.assertEqual((hero["health"], hero["max_health"], hero["coins"]), (10, 10, 0))
+        self.assertEqual((hero["health"], hero["max_health"], hero["coins"]), (5, 5, 0))
         self.assertEqual(state, {
             **row, "steps": 10, "revision": 0, "position": 0, "facing": "UP", "checkpoint": None,
             "camp_pending": False,

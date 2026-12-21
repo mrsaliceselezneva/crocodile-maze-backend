@@ -8,7 +8,7 @@ from maze.serializers import JsonInteger
 from users.serializers import PositivePageField
 
 from .game_views import GAME_ERRORS, GameView
-from .stats import UPGRADE_COST, UPGRADES, stats_state, upgrade
+from .stats import MAX_STAT, UPGRADES, stats_state, upgrade
 
 
 class StatsQuerySerializer(serializers.Serializer):
@@ -23,11 +23,19 @@ def _assignment(request: Request) -> int | None:
     return query.validated_data.get("assignment_id")
 
 
+class UpgradeCostsSerializer(serializers.Serializer):
+    strength = serializers.IntegerField(min_value=5)
+    dexterity = serializers.IntegerField(min_value=5)
+    intellect = serializers.IntegerField(min_value=5)
+    max_health = serializers.IntegerField(min_value=6)
+
+
 class StudentStatsSerializer(serializers.Serializer):
-    strength = serializers.IntegerField(min_value=1, max_value=6)
-    dexterity = serializers.IntegerField(min_value=1, max_value=6)
-    intellect = serializers.IntegerField(min_value=1, max_value=6)
-    max_health = serializers.IntegerField(min_value=10, max_value=20, help_text="Без бонусов экипировки.")
+    strength = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
+    dexterity = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
+    intellect = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
+    max_health = serializers.IntegerField(min_value=5, max_value=MAX_STAT, help_text="Без бонусов экипировки.")
+    costs = UpgradeCostsSerializer(help_text="Цена следующего улучшения каждой характеристики в баллах развития.")
     health = serializers.IntegerField(min_value=0, allow_null=True, help_text="Остаток здоровья на выбранной карте.")
     health_limit = serializers.IntegerField(min_value=1, help_text="Максимум с учётом экипировки.")
     points = serializers.IntegerField(min_value=0)
@@ -50,7 +58,11 @@ class StudentStatsView(GameView):
         return Response(StudentStatsSerializer(stats_state(request.user.pk, _assignment(request))).data)
 
     @extend_schema(
-        summary=f"Улучшить характеристику за {UPGRADE_COST} баллов развития",
+        summary="Улучшить характеристику за баллы развития",
+        description=(
+            "Цена равна 5 + целой части от деления базовой характеристики на 5. "
+            "Любая характеристика, включая здоровье, растёт на 1."
+        ),
         request=UpgradeStatSerializer,
         parameters=[StatsQuerySerializer],
         responses={200: StudentStatsSerializer, 400: INVALID, 409: CONFLICT, **GAME_ERRORS},

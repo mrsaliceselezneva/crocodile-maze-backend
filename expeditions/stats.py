@@ -13,9 +13,14 @@ from users.models import Role, User
 from .equipment import current_health, health_limit
 from .models import CodeforcesSync, StudentStats
 
-UPGRADE_COST = 10
-# Прибавка за одно улучшение, максимум без экипировки.
-UPGRADES = {"strength": (1, 6), "dexterity": (1, 6), "intellect": (1, 6), "max_health": (2, 20)}
+MAX_STAT = 2**31 - 1  # PositiveIntegerField
+UPGRADES = ("strength", "dexterity", "intellect", "max_health")
+StatsState = dict[str, int | bool | None | dict[str, int]]
+
+
+def upgrade_cost(value: int) -> int:
+    """Цена зависит только от текущей базовой величины выбранной характеристики."""
+    return 5 + value // 5
 
 
 def stats_for(student_id: int) -> dict[str, int]:
@@ -42,7 +47,7 @@ def credit_points(student_id: int, amount: int, total: int) -> None:
         StudentStats.objects.create(student_id=student_id, points=total, revision=1)
 
 
-def _state(stats: StudentStats, assignment_id: int | None) -> dict[str, int | bool | None]:
+def _state(stats: StudentStats, assignment_id: int | None) -> StatsState:
     armor = InventoryItem.objects.filter(
         inventory_id=stats.student_id, slot__in=ARMOR,
     ).values_list("snapshot", flat=True)
@@ -58,14 +63,15 @@ def _state(stats: StudentStats, assignment_id: int | None) -> dict[str, int | bo
     else:
         # Вне лабиринта у героя с несколькими прохождениями нет единого запаса HP.
         health = None
+    base = {key: getattr(stats, key) for key in UPGRADES}
     return {
         "health": health, "health_limit": limit,
-        **{key: getattr(stats, key) for key in UPGRADES},
+        **base, "costs": {key: upgrade_cost(value) for key, value in base.items()},
         "points": stats.points, "revision": stats.revision, "in_battle": fight is not None,
     }
 
 
-def stats_state(student_id: int, assignment_id: int | None = None) -> dict[str, int | bool | None]:
+def stats_state(student_id: int, assignment_id: int | None = None) -> StatsState:
     stats = StudentStats.objects.filter(student_id=student_id).first()
     if stats is None:
         stats = StudentStats(student_id=student_id, points=_initial_points(student_id))
@@ -75,7 +81,7 @@ def stats_state(student_id: int, assignment_id: int | None = None) -> dict[str, 
 @transaction.atomic
 def upgrade(
     student: User, stat: str, revision: int, *, assignment_id: int | None = None,
-) -> dict[str, int | bool | None]:
+) -> StatsState:
     # Та же блокировка ученика, что при начале боя и расчёте задач.
     if not User.objects.select_for_update(of=("self",)).filter(
         pk=student.pk, role__code=Role.Code.STUDENT, is_active=True, session_version=student.session_version,
@@ -88,14 +94,16 @@ def upgrade(
     )
     if revision != stats.revision:
         raise StateConflict("Характеристики изменились. Обнови данные.")
-    amount, maximum = UPGRADES[stat]
+    if stat not in UPGRADES:
+        raise StateConflict("Выберите характеристику.")
     value = getattr(stats, stat)
-    if value + amount > maximum:
+    if value >= MAX_STAT:
         raise StateConflict("Характеристика уже достигла максимума.")
-    if stats.points < UPGRADE_COST:
-        raise StateConflict("Для улучшения нужно 10 баллов развития.")
-    setattr(stats, stat, value + amount)
-    stats.points -= UPGRADE_COST
+    cost = upgrade_cost(value)
+    if stats.points < cost:
+        raise StateConflict(f"Недостаточно баллов развития. Стоимость улучшения — {cost}.")
+    setattr(stats, stat, value + 1)
+    stats.points -= cost
     stats.revision += 1
     stats.save(update_fields=[stat, "points", "revision"])
     return _state(stats, assignment_id)

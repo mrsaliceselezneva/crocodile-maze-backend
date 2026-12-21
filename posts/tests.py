@@ -29,6 +29,7 @@ class PostTests(TestCase):
             import_module("posts.migrations.0006_game_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0007_shared_encounters").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0008_merchant_rules").update_rules(apps, connection.schema_editor())
+            import_module("posts.migrations.0009_progression_rules").update_rules(apps, connection.schema_editor())
         cls.users = {
             code: User.objects.create_user(username=code.lower(), role=Role.objects.get(code=code))
             for code in ("STUDENT", "TEACHER", "ADMIN", "GUEST")
@@ -46,7 +47,7 @@ class PostTests(TestCase):
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
             self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
-            self.assertEqual(rules["revision"], 6)
+            self.assertEqual(rules["revision"], 7)
             self.assertGreater(rules["id"], 0)
             self.assertTrue(rules["is_rules"])
             self.assertEqual(rules["title"], "Правила лабиринта")
@@ -79,12 +80,21 @@ class PostTests(TestCase):
             self.assertIn("У дорогой вещи меньше шансов попасть на витрину, чем у дешёвой", rules["body"])
             self.assertIn("В бою это одно быстрое действие", rules["body"])
             self.assertIn("зелье вернёт её и израсходуется целиком", rules["body"])
-            self.assertIn("На уровнях интеллекта 3 и 5 зелья восстанавливают ещё по единице здоровья", rules["body"])
+            self.assertIn("При интеллекте 3, 5, 7 и дальше каждые два уровня зелья", rules["body"])
+            self.assertIn("При силе 3, 5, 7 и дальше каждые два уровня щит", rules["body"])
             self.assertIn("награды за все пропущенные дни по порядку", rules["body"])
             self.assertIn("У костра здоровье полностью восстанавливается.", rules["body"])
             self.assertIn("Если откажешься, прежняя точка возврата останется.", rules["body"])
-            self.assertIn("«Баланс и начисления»", rules["body"])
-            self.assertIn("За 10 баллов", rules["body"])
+            self.assertIn("Если учитель пригласил тебя в группу", rules["body"])
+            self.assertIn("5 единиц здоровья, а сила, ловкость и интеллект равны 1", rules["body"])
+            self.assertIn("наведи курсор на баланс или аватар, на телефоне нажми", rules["body"])
+            self.assertIn("В панели профиля видны свободные баллы развития", rules["body"])
+            self.assertIn("1–4 улучшение стоит 5 баллов, при 5–9 — 6 баллов, при 10–14 — 7 баллов", rules["body"])
+            self.assertIn("Первое улучшение здоровья с 5 до 6 стоит 6 баллов", rules["body"])
+            self.assertIn("С 10 до 11 цена вырастет до 7 баллов", rules["body"])
+            self.assertIn("Раны и бонусы от вещей на цену не влияют", rules["body"])
+            for outdated in ("«Баланс и начисления»", "За 10 баллов", "с 1 до 6", "с 10 до 20"):
+                self.assertNotIn(outdated, rules["body"])
             self.assertIn("кубик с 20 гранями (d20)", rules["body"])
             self.assertIn("критический удар с двойным уроном", rules["body"])
             self.assertIn("Побег стоит два действия.", rules["body"])
@@ -115,6 +125,7 @@ class PostTests(TestCase):
             (3, "0005_combat_rules", "0006_game_rules"),
             (4, "0006_game_rules", "0007_shared_encounters"),
             (5, "0007_shared_encounters", "0008_merchant_rules"),
+            (6, "0008_merchant_rules", "0009_progression_rules"),
         ):
             migration = import_module(f"posts.migrations.{current}")
             seed = import_module(f"posts.migrations.{previous}").RULES.strip()
@@ -141,7 +152,7 @@ class PostTests(TestCase):
         Post.objects.all().delete()
         for name in (
             "0004_update_rules", "0005_combat_rules", "0006_game_rules",
-            "0007_shared_encounters", "0008_merchant_rules",
+            "0007_shared_encounters", "0008_merchant_rules", "0009_progression_rules",
         ):
             import_module(f"posts.migrations.{name}").update_rules(apps, connection.schema_editor())
             self.assertFalse(Post.objects.exists())

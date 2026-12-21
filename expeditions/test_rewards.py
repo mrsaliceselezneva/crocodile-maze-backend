@@ -184,16 +184,20 @@ class RewardTests(TestCase):
         stats = StudentStats.objects.get()
         self.assertEqual((stats.points, stats.revision), (10, 2))
         self.assertEqual(status(self.student)["remainder_tenths"], 9)
-        upgrade(self.student, "strength", stats.revision)
+        upgraded = upgrade(self.student, "strength", stats.revision)
+        self.assertEqual((upgraded["strength"], upgraded["points"]), (2, 5))
         self.advance(days=1)
         self.fetch.return_value = [entry("B", NOW + DAY)]
         sync(self.student.pk)
         sync(self.student.pk)
         stats.refresh_from_db()
-        self.assertEqual((stats.points, stats.strength, stats.revision), (2, 2, 4))
+        self.assertEqual((stats.points, stats.strength, stats.revision), (7, 2, 4))
         self.assertEqual(StepBalance.objects.get().steps, 12)
         with self.assertRaises(StateConflict):
             upgrade(self.student, "strength", 3)
+        upgraded = upgrade(self.student, "max_health", stats.revision)
+        self.assertEqual((upgraded["max_health"], upgraded["points"]), (6, 1))
+        self.assertEqual(StepBalance.objects.get().steps, 12)
 
     def test_steps_and_points_are_committed_together_after_retry(self):
         self.fetch.return_value = [entry("A")]

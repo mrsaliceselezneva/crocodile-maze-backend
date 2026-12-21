@@ -89,7 +89,7 @@ class SharedMonsterTests(TestCase):
         bow = start["hero"]["weapons"][0]["id"]
         self.assertEqual(act(first, game, action="ATTACK", revision=1, item_id=bow).status_code, 200)
         saved = first.get(path(game)).json()
-        self.assertEqual((saved["battle"]["health"], saved["hero"]["health"], saved["revision"]), (2, 8, 2))
+        self.assertEqual((saved["battle"]["health"], saved["hero"]["health"], saved["revision"]), (2, 3, 2))
 
         refresh = first.cookies["refresh"].value
         self.assertEqual(first.post("/api/auth/logout/").status_code, 204)

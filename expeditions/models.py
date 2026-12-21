@@ -119,10 +119,10 @@ class StudentStats(models.Model):
     student = models.OneToOneField(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="student_stats", primary_key=True,
     )
-    strength = models.PositiveSmallIntegerField("Сила", default=1)
-    dexterity = models.PositiveSmallIntegerField("Ловкость", default=1)
-    intellect = models.PositiveSmallIntegerField("Интеллект", default=1)
-    max_health = models.PositiveSmallIntegerField("Максимум здоровья", default=10)
+    strength = models.PositiveIntegerField("Сила", default=1)
+    dexterity = models.PositiveIntegerField("Ловкость", default=1)
+    intellect = models.PositiveIntegerField("Интеллект", default=1)
+    max_health = models.PositiveIntegerField("Максимум здоровья", default=5)
     points = models.PositiveBigIntegerField("Баллы развития", default=0)
     revision = models.PositiveBigIntegerField("Версия характеристик", default=0)
 
@@ -130,8 +130,7 @@ class StudentStats(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(
-                    strength__range=(1, 6), dexterity__range=(1, 6), intellect__range=(1, 6),
-                    max_health__in=(10, 12, 14, 16, 18, 20),
+                    strength__gte=1, dexterity__gte=1, intellect__gte=1, max_health__gte=5,
                 ),
                 name="student_stats_valid_levels",
             ),
