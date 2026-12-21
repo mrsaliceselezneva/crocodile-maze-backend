@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from threading import Barrier
 from unittest.mock import call, patch
 
@@ -7,18 +7,19 @@ from django.db import connection, connections
 from django.test import TestCase, skipUnlessDBFeature
 from django.utils import timezone
 
+from config.game_time import GAME_ZONE
 from core.management_api import StateConflict
 from users.models import Role, User
 from users.testing import RoleTransactionTestCase
 
 from .codeforces import CodeforcesError, Submission
-from .formula import MOSCOW, rewards_for
+from .formula import rewards_for
 from .group_services import MAX_STEPS
 from .models import CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership, StepBalance, StudentStats, StudyGroup
 from .rewards import DAY, RETRY, cleanup, status, sync
 from .stats import upgrade
 
-NOW = datetime(2026, 12, 10, tzinfo=MOSCOW)
+NOW = datetime(2026, 12, 10, tzinfo=GAME_ZONE)
 YESTERDAY = NOW - DAY
 NOON = YESTERDAY + timedelta(hours=12)
 
@@ -41,7 +42,7 @@ class RewardTests(TestCase):
     def advance(self, **kwargs: int) -> None:
         self.now.return_value += timedelta(**(kwargs or {"seconds": 2}))
 
-    def test_only_active_students_and_only_during_moscow_window(self):
+    def test_only_active_students_and_only_during_nightly_window(self):
         for moment in (NOW - timedelta(seconds=1), NOW + timedelta(hours=1)):
             self.now.return_value = moment
             sync(self.student.pk)
@@ -69,6 +70,34 @@ class RewardTests(TestCase):
         self.assertEqual((state["solved"], state["steps"], state["yesterday"]), (2, 2, 2))
         self.assertEqual((state["streak"], state["multiplier_tenths"]), (1, 11))
         self.assertEqual(set(CodeforcesSolve.objects.values_list("problem", flat=True)), {"1/A", "2/A"})
+
+    def test_first_shifted_night_excludes_the_already_settled_hour_only_once(self):
+        # Ученик уже получил шаг за последний час прежних суток. Сами ключи задач
+        # могут быть недоступны, поэтому проверяем и независимую границу расчёта.
+        bonus = {}
+        rewards_for(bonus, [YESTERDAY - DAY], YESTERDAY)
+        record = CodeforcesSync.objects.create(
+            student=self.student, handle="one", bonus=bonus, solved=1, settled_day=(YESTERDAY - DAY).date(),
+        )
+        StepBalance.objects.create(student=self.student, steps=1)
+        previous_end = datetime(2026, 12, 8, 21, tzinfo=UTC)
+        self.fetch.return_value = [
+            entry("new", previous_end), entry("paid", previous_end - timedelta(seconds=1)),
+            entry("late", previous_end - timedelta(minutes=5), "TESTING"),
+        ]
+        sync(self.student.pk)
+        record.refresh_from_db()
+        self.assertEqual(record.settled_day, YESTERDAY.date())
+        self.assertEqual(record.bonus["settled_until"], int(NOW.timestamp()))
+        self.assertEqual((record.solved, status(self.student)["steps"], StudentStats.objects.get().points), (2, 2, 2))
+        self.assertEqual(CodeforcesSolve.objects.get().problem, "new")
+        # Уже следующие сутки считаются полностью, с самой полуночи.
+        self.advance(days=1)
+        self.fetch.return_value = [entry("midnight", NOW)]
+        sync(self.student.pk)
+        sync(self.student.pk)
+        state = status(self.student)
+        self.assertEqual((state["solved"], state["steps"], StudentStats.objects.get().points), (3, 3, 3))
 
     def test_wait_for_late_verdict_without_paying_other_problems_twice(self):
         final = NOW - timedelta(seconds=5)

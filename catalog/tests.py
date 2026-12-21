@@ -121,6 +121,8 @@ class ItemCatalogTests(TestCase):
         self.assertEqual(response.status_code, 201)
         data = response.json()
         self.assertEqual((data["rarity"], data["action_type"], data["effects"]), ("COMMON", "QUICK", []))
+        for field in ("created_at", "updated_at"):
+            self.assertTrue(data[field].endswith("+04:00"))
         self.assertEqual(data["size"], "SMALL")
         self.assertTrue(data["fits_in_pocket"])
         self.assertEqual(data["hands_required"], 0)

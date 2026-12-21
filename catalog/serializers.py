@@ -24,7 +24,7 @@ from .models import (
     MonsterTemplate,
 )
 from .services import AttackData, EffectData, save_item, save_monster
-from .stats import ATTACK_DEFAULTS, STAT_CODES
+from .stats import ATTACK_DEFAULTS, STAT_CODES, attack_stats
 
 # Граница хранения PositiveIntegerField в PostgreSQL.
 MAX_CATALOG_INTEGER = 2**31 - 1
@@ -240,6 +240,13 @@ class MonsterAttackSerializer(StrictModelSerializer):
         model = MonsterAttack
         fields = ("effect", "description", "value", "speed", "allowed_stats")
         extra_kwargs = {"value": {"max_value": MAX_CATALOG_INTEGER}}
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        # У старых импортированных приёмов список пуст. В редакторе и в бою
+        # показываем ту же характеристику, которую использует бросок.
+        data["allowed_stats"] = attack_stats(instance)
+        return data
 
     def to_internal_value(self, data: Any) -> dict[str, Any]:
         check_json_types(

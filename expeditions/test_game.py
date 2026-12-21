@@ -215,7 +215,7 @@ class GameTests(TestCase):
         state = self.client.get(path(new)).json()
         self.assertEqual((state["steps"], state["position"], state["revision"]), (9, 0, 0))
 
-    @patch("expeditions.game.current_time", return_value=datetime(2026, 12, 31, 20, 58, tzinfo=UTC))
+    @patch("expeditions.game.current_time", return_value=datetime(2026, 12, 31, 19, 58, tzinfo=UTC))
     def test_sequences_belong_to_students_and_groups(self, clock) -> None:
         second = assign(self.group)
         third = assign(self.group)
@@ -234,6 +234,7 @@ class GameTests(TestCase):
         done = self.step("RIGHT", 3)
         self.assertEqual(done["winner"], self.alice.username)
         self.assertEqual(done["won_at"], done["finished_at"])
+        self.assertEqual(done["won_at"], "2026-12-31T23:58:00+04:00")
         self.assertEqual(done["event"], "FINISH")
         self.assertEqual(move(self.client, self.first, "LEFT", 4).status_code, 409)
         self.assertEqual(self.client.get(path(self.first)).json(), {**done, "event": None})
@@ -247,7 +248,7 @@ class GameTests(TestCase):
         self.step("RIGHT", 2, self.bob_client)
         other = self.step("RIGHT", 3, self.bob_client)
         self.assertNotEqual(other["finished_at"], done["finished_at"])
-        self.assertEqual((other["closed"], other["closes_at"]), (False, "2027-01-01T00:00:00+03:00"))
+        self.assertEqual((other["closed"], other["closes_at"]), (False, "2027-01-01T00:00:00+04:00"))
         self.assertEqual(other["winner"], self.alice.username)
         self.assertEqual(other["won_at"], done["won_at"])
         self.assertEqual(self.bob_client.get(path(second)).status_code, 200)
@@ -255,8 +256,8 @@ class GameTests(TestCase):
         second.save(update_fields=["ended_at"])
         self.assertEqual(self.client.get(path(third)).status_code, 200)
 
-    @patch("expeditions.game.current_time", return_value=datetime(2026, 12, 31, 20, 59, tzinfo=UTC))
-    def test_multiple_victories_close_at_moscow_midnight_and_unlock_next_game(self, clock) -> None:
+    @patch("expeditions.game.current_time", return_value=datetime(2026, 12, 31, 19, 59, tzinfo=UTC))
+    def test_multiple_victories_close_at_midnight_and_unlock_next_game(self, clock) -> None:
         second = assign(self.group)
         third = assign(self.group)
         for game in [self.first, second]:
@@ -265,10 +266,10 @@ class GameTests(TestCase):
             for revision in (2, 3):
                 result = move(self.client, game, "RIGHT", revision)
                 self.assertEqual(result.status_code, 200, result.content)
-            self.assertEqual(result.json()["closes_at"], "2027-01-01T00:00:00+03:00")
+            self.assertEqual(result.json()["closes_at"], "2027-01-01T00:00:00+04:00")
         self.assertEqual(self.client.get(path(third)).status_code, 200)
         StepBalance.objects.create(student=self.bob, steps=4)
-        clock.return_value = datetime(2026, 12, 31, 20, 59, 59, 999999, tzinfo=UTC)
+        clock.return_value = datetime(2026, 12, 31, 19, 59, 59, 999999, tzinfo=UTC)
         self.step("UP", 0, self.bob_client)
         self.assertEqual(self.bob_client.get(path(second)).status_code, 409)
         self.assertEqual(move(self.bob_client, third).status_code, 409)

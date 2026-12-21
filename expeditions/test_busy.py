@@ -44,21 +44,18 @@ class BusyCellTests(TestCase):
         )
         self.assertEqual(reply.json()["event"], "VICTORY")
 
-    def test_warning_is_anonymous_and_only_confirmation_costs_a_step(self):
-        for reply in (self.enter(), self.enter(confirmed=False)):
+    def test_busy_fight_is_exclusive_even_for_old_clients(self):
+        for reply in (self.enter(), self.enter(confirmed=False), self.enter(confirmed=True)):
             self.assertEqual(reply.status_code, 409)
             self.assertEqual(reply.json(), {
                 "code": "busy_cell",
-                "detail": "Там уже идёт бой. Лучше пока туда не идти. Всё равно продолжить?",
+                "detail": "Монстр уже сражается с другим учеником. Подожди или выбери другой проход. Шаг сохранён.",
             })
         self.assertFalse(Progress.objects.filter(student=self.player).exists())
         self.assertEqual(StepBalance.objects.get(student=self.player).steps, 3)
-        entered = self.enter(confirmed=True).json()
-        self.assertEqual((entered["position"], entered["steps"], entered["revision"]), (3, 2, 1))
-        self.assertEqual(self.enter(confirmed=True).status_code, 409)
         self.finish_fight()
-        own = self.client.get(self.url).json()
-        self.assertEqual((own["battle"]["health"], own["hero"]["coins"], own["steps"]), (1, 0, 2))
+        own = self.enter().json()
+        self.assertEqual((own["battle"], own["hero"]["coins"], own["steps"]), (None, 0, 2))
 
     def test_no_busy_warning_while_defeated_player_waits_to_return(self):
         Progress.objects.filter(student=self.fighter).update(battle={"defeated": True})
@@ -75,16 +72,18 @@ class BusyCellTests(TestCase):
         self.assertEqual(self.client.get(self.url).json(), before)
         self.finish_fight()
         own = self.enter(revision=3).json()
-        self.assertEqual((own["position"], own["steps"], own["battle"]["health"]), (3, 0, 1))
+        self.assertEqual((own["position"], own["steps"], own["battle"]), (3, 0, None))
 
-    def test_warning_keeps_facing_until_confirming_the_same_absolute_exit(self):
+    def test_warning_keeps_facing_until_the_cell_is_free(self):
         self.enter(direction="RIGHT")
         self.assertEqual(camp_answer(self.client, self.game, 1).status_code, 200)
         previous = self.enter(direction="LEFT", revision=2).json()
         self.assertEqual(previous["facing"], "LEFT")
         self.assertEqual(self.enter(revision=3).json()["code"], "busy_cell")
         self.assertEqual(self.client.get(self.url).json(), {**previous, "event": None})
-        confirmed = self.enter(revision=3, confirmed=True).json()
+        self.assertEqual(self.enter(revision=3, confirmed=True).status_code, 409)
+        self.finish_fight()
+        confirmed = self.enter(revision=3).json()
         self.assertEqual((confirmed["position"], confirmed["facing"], confirmed["steps"]), (3, "UP", 0))
         self.assertEqual(self.client.get(self.url).json(), {**confirmed, "event": None})
 

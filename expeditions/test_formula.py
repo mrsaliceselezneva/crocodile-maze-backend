@@ -1,13 +1,15 @@
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest import TestCase
 
-from .formula import MOSCOW, bonus_status, rewards_for
+from config.game_time import GAME_ZONE
+
+from .formula import bonus_status, rewards_for
 
 
 class FormulaTests(TestCase):
     def setUp(self):
         self.bonus = {}
-        self.now = datetime(2026, 1, 1, 12, tzinfo=MOSCOW)
+        self.now = datetime(2026, 1, 1, 12, tzinfo=GAME_ZONE)
 
     def play_day(self, count):
         steps = rewards_for(self.bonus, [self.now] * count, self.now)
@@ -54,3 +56,10 @@ class FormulaTests(TestCase):
         self.assertEqual(rewards_for(self.bonus, [], self.now), 0)
         self.assertEqual(self.info()["streak"], 2)
         self.assertEqual(self.info()["today"], 10)
+
+    def test_new_year_boundary_separates_submissions_at_twenty_utc(self):
+        midnight = datetime(2026, 12, 31, 20, tzinfo=UTC)
+        before = midnight - timedelta(microseconds=1)
+        self.assertEqual(rewards_for(self.bonus, [before, midnight], midnight), 2)
+        state = bonus_status(self.bonus, midnight)
+        self.assertEqual((state["today"], state["streak"], state["multiplier_tenths"]), (1, 2, 11))

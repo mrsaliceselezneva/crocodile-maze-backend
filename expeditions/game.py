@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Any
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, QuerySet
+from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.db.models.fields.files import FieldFile
 from django.utils.timezone import now as current_time
 from rest_framework.exceptions import NotFound, PermissionDenied
@@ -15,11 +15,11 @@ from inventory.trade import active_loot, loot_offer, merchant, offered_item, res
 from maze.models import Maze, MazeStatus, ObjectType
 from users.models import User
 
-from .busy import is_busy, warn_if_busy
+from .busy import is_busy, other_players, warn_if_busy
 from .combat import battle_state, engage, fight, hero, respawn
 from .game_rules import CAMP_ACTIONS, DIRECTIONS, destination, exit_mask, midnight
 from .models import Assignment, Membership, Progress, StepBalance
-from .patrol import advance, object_at_player
+from .patrol import advance, mark_victory, object_at_player, prepare_day
 
 
 def _assignments(student_id: int) -> QuerySet[Assignment]:
@@ -57,7 +57,7 @@ def game_list(student_id: int) -> dict[str, Any]:
     # Для списка не загружаем сетки и историю посещённых клеток.
     assignments = list(
         _assignments(student_id).select_related("winner").defer(
-            "maze__walls", "maze__placements"
+            "maze__walls", "maze__placements", "patrols", "slain"
         ).order_by("group_id", "pk")
     )
     progress = {
@@ -95,7 +95,7 @@ def _locked(assignment: Assignment, student_id: int, now: datetime) -> bool:
         assignment_id=OuterRef("pk"), student_id=student_id, finished_at__isnull=False
     )
     # За день лидер может пройти несколько карт. Учитываем все предыдущие
-    # назначения, исключая и личные финиши, и победы до начала московского дня.
+    # назначения, исключая и личные финиши, и победы до начала текущего дня.
     return Assignment.objects.filter(
         ~Exists(finished),
         group_id=assignment.group_id,
@@ -113,7 +113,9 @@ class Cell:
     home: int | None = None
 
 
-def _cell(maze: Maze, progress: Progress, *, lock: bool = False, opening: bool = False) -> Cell:
+def _cell(
+    maze: Maze, progress: Progress, *, lock: bool = False, opening: bool = False, entering: bool = False,
+) -> Cell:
     obj = object_at_player(maze, progress)
     if not obj:
         return Cell("EMPTY")
@@ -132,6 +134,10 @@ def _cell(maze: Maze, progress: Progress, *, lock: bool = False, opening: bool =
         if not progress.battle and not opening:
             return Cell(ObjectType.CHEST, can_open=True)
         return Cell(ObjectType.CHEST, monster, home=obj["index"])
+    # Ученик мог остаться на точке возрождения до полуночи. Чтение состояния
+    # не должно начинать новый бой или давать возможность ударить чужого противника.
+    if not entering and (not progress.battle or progress.respawn_pending):
+        return Cell("EMPTY")
     return Cell(ObjectType.MONSTER, monster, home=obj["index"])
 
 
@@ -144,6 +150,8 @@ def visible_image(student_id: int, assignment_id: int, item_id: int | None) -> F
     progress = Progress.objects.filter(assignment=assignment, student_id=student_id).first()
     if not progress:
         raise NotFound()
+    progress.assignment = assignment
+    prepare_day(assignment, now)
     if item_id is not None:
         loot = active_loot(student_id, now).first()
         if loot:
@@ -206,7 +214,7 @@ def _retreat(maze: Maze, progress: Progress) -> None:
     if previous is not None and previous in progress.visited and not is_busy(progress, previous):
         progress.position = previous
         # На освободившуюся клетку за этот шаг мог перейти другой патруль.
-        if not _cell(maze, progress).enemy:
+        if not _cell(maze, progress, entering=True).enemy:
             progress.facing = back
             progress.log.append("Ты сбежал на предыдущую клетку.")
             return
@@ -228,11 +236,15 @@ def _act(
     if action == "OPEN":
         if cell.kind != ObjectType.CHEST or not cell.enemy or cell.home is None or progress.battle:
             raise StateConflict("Здесь нет закрытого сундука.")
+        # Два ученика могут стоять у одного ещё не открытого сундука.
+        warn_if_busy(progress, progress.position)
         engage(progress, cell.enemy, cell.home)
         progress.log.append("В сундуке спрятался мимик!")
         return action
     if action in ("ATTACK", "USE", "SWAP", "GUARD", "DODGE", "FLEE", "END_TURN"):
         event = fight(progress, cell.enemy, action, item_id, hand_id)
+        if event == "VICTORY":
+            mark_victory(progress.assignment, cell.home, now)
         if event == "FLEE" and not progress.battle:
             _retreat(maze, progress)
         return event
@@ -255,7 +267,7 @@ def play(
     changing = direction is not None or action is not None
     assignments = _assignments(student.pk)
     if changing:
-        # Общая строка назначения защищает первый финиш. Победителя читаем по FK
+        # Общая строка назначения защищает патрули, захват монстра и первый финиш. Победителя читаем по FK
         # после блокировки: LEFT JOIN мог видеть старую версию во время ожидания.
         assignments = assignments.select_for_update(of=("self",))
     assignment = assignments.filter(pk=assignment_id).first()
@@ -282,9 +294,12 @@ def play(
     steps = balance.steps if balance else 0
     now = current_time()
     maze = assignment.maze
+    prepare_day(assignment, now)
     if progress is None:
         start = next(cell["index"] for cell in maze.placements if cell["type"] == ObjectType.START)
         progress = Progress(assignment=assignment, student=student, position=start, visited=[start])
+    else:
+        progress.assignment = assignment
     # Кубики показываются только в ответ на новый ход. Журнал доступен и после перезагрузки.
     progress.turn_rolls = []
     finished = progress.finished_at
@@ -354,7 +369,8 @@ def play(
     if target is None:
         raise StateConflict("В этом направлении нет прохода.")
 
-    warn_if_busy(progress, target, confirmed)
+    # Старые клиенты могут прислать confirmed, но чужой бой пропускать нельзя.
+    warn_if_busy(progress, target)
     progress.log = []
     progress.battle = {}
     progress.position = target
@@ -362,9 +378,14 @@ def play(
     progress.moves += 1
     if target not in progress.visited:
         progress.visited.append(target)
-    caught = advance(maze, progress)
+    others = other_players(progress).annotate(fighting=~Q(battle={})).values_list("position", "fighting")
+    bystanders, fights = set(), set()
+    for position, fighting in others:
+        (fights if fighting else bystanders).add(position)
+    caught = advance(maze, progress, bystanders=bystanders, fights=fights)
+    assignment.save(update_fields=["patrols", "patrol_turn", "slain", "slain_on"])
     event = "MOVE"
-    cell = _cell(maze, progress, lock=True)
+    cell = _cell(maze, progress, lock=True, entering=True)
     if cell.enemy and cell.home is not None:
         if engage(progress, cell.enemy, cell.home, monster_first=caught):
             event = "DEATH"

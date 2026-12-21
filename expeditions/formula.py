@@ -1,15 +1,15 @@
 """Дневные бонусы в десятых долях шага, без округления отдельных наград."""
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
 
-MOSCOW = ZoneInfo("Europe/Moscow")
+from config.game_time import GAME_ZONE
+
 TARGETS = (0, 7, 10, 15)
 MILESTONES = (30, 90, 180, 365)
 
 
 def _day(instant: datetime) -> int:
-    return instant.astimezone(MOSCOW).date().toordinal()
+    return instant.astimezone(GAME_ZONE).date().toordinal()
 
 
 @dataclass
@@ -34,7 +34,7 @@ class Totals:
 
 def _calculate(bonus: dict, now: datetime, accepted: list[datetime]) -> tuple[Totals, int]:
     today = _day(now)
-    # 72 часа могут пересекать четыре московских даты. Сохраняем состояние перед
+    # 72 часа могут пересекать четыре игровые даты. Сохраняем состояние перед
     # ними, чтобы поздний OK мог изменить награды следующих дней в этом окне.
     start = today - 3
     totals = Totals(**bonus.get("before", {}))
@@ -83,8 +83,8 @@ def settled_status(bonus: dict, settled: date | None) -> dict[str, int]:
     elif "start" in bonus:
         effective = date.fromordinal(bonus["start"] + 3)
     else:
-        effective = datetime.now(MOSCOW).date()
-    summary = bonus_status(bonus, datetime.combine(effective, time.min, MOSCOW))
+        effective = datetime.now(GAME_ZONE).date()
+    summary = bonus_status(bonus, datetime.combine(effective, time.min, GAME_ZONE))
     summary.pop("today")
     summary["yesterday"] = bonus.get("days", {}).get(str(settled.toordinal()), 0) if settled else 0
     return summary

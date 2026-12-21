@@ -3,7 +3,7 @@ from rest_framework import serializers
 from catalog.models import MonsterTemplate
 from catalog.serializers import ItemEffectSerializer, MonsterSerializer
 from core.management_api import StrictSerializer
-from inventory.trade import BASIC_GOODS, SHOP_ZONE
+from inventory.trade import BASIC_GOODS
 from maze.models import ObjectType
 from maze.serializers import JsonInteger
 
@@ -13,7 +13,7 @@ from .game_rules import CAMP_ACTIONS, DIRECTION_CHOICES, GAME_ZONE
 class GameMoveSerializer(StrictSerializer):
     direction = serializers.ChoiceField(choices=DIRECTION_CHOICES, help_text="Абсолютное направление на карте.")
     revision = JsonInteger(min_value=0, max_value=2**63 - 1)
-    confirmed = serializers.BooleanField(required=False, help_text="Подтверждён переход в занятую боем клетку.")
+    confirmed = serializers.BooleanField(required=False, help_text="Устаревший флаг. Войти на клетку с чужим боем нельзя.")
 
     def validate_confirmed(self, value):
         if type(self.initial_data["confirmed"]) is not bool:
@@ -73,7 +73,7 @@ class GameSummarySerializer(serializers.Serializer):
     winner = serializers.CharField(allow_null=True)
     won_at = serializers.DateTimeField(allow_null=True)
     closes_at = serializers.DateTimeField(
-        allow_null=True, default_timezone=GAME_ZONE, help_text="Полночь по Москве после первой победы."
+        allow_null=True, default_timezone=GAME_ZONE, help_text="Полночь после первой победы."
     )
     closed = serializers.BooleanField()
     locked = serializers.BooleanField(help_text="Сначала заверши предыдущую карту этой группы.")
@@ -190,12 +190,12 @@ class HeroSerializer(serializers.Serializer):
 
 
 class ShopOfferSerializer(OfferSerializer):
-    remaining = serializers.IntegerField(min_value=0, max_value=2, help_text="Общий остаток до полуночи UTC+4.")
+    remaining = serializers.IntegerField(min_value=0, max_value=2, help_text="Общий остаток до полуночи.")
 
 
 class ShopSerializer(serializers.Serializer):
     buy = ShopOfferSerializer(many=True)
-    resets_at = serializers.DateTimeField(default_timezone=SHOP_ZONE, help_text="Обновление ассортимента.")
+    resets_at = serializers.DateTimeField(default_timezone=GAME_ZONE, help_text="Обновление ассортимента.")
 
 
 class GameStateSerializer(GameSummarySerializer):

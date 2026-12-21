@@ -277,7 +277,7 @@ class CombatTests(TestCase):
         move(other, self.game, "UP", 0)
         self.assertEqual(camp_answer(other, self.game, 1).status_code, 200)
         state = move(other, self.game, "RIGHT", 2).json()
-        self.assertEqual((state["battle"]["health"], state["hero"]["coins"]), (5, 0))
+        self.assertEqual((state["cell"], state["battle"], state["hero"]["coins"]), ("EMPTY", None, 0))
 
     def test_use_consumes_only_selected_bag_potion_even_with_legacy_snapshots(self):
         bag = self.student.inventory.items

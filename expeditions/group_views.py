@@ -128,9 +128,9 @@ class GroupViewSet(AdminViewSet):
         query = PositionsQuerySerializer(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
         student_id = query.validated_data.get("student_id")
-        assignments = Assignment.objects.select_related("group").only("group__name", "maze_id", "won_at")
-        if student_id is not None:
-            assignments = assignments.select_related("maze").only("group__name", "maze__placements", "won_at")
+        assignments = Assignment.objects.select_related("group", "maze").only(
+            "group__name", "maze__placements", "won_at", "patrols", "slain", "slain_on",
+        )
         assignment = get_object_or_404(
             assignments,
             pk=query.validated_data["assignment_id"], group_id=pk, maze_id=maze_id,

@@ -137,12 +137,12 @@ class GroupApiTests(TestCase):
         self.assertEqual(self.client.delete(f"/api/admin/mazes/{first.pk}/").status_code, 409)
         self.assertEqual(self.client.get(GROUPS).json()["results"][0]["maze_count"], 2)
 
-    def test_group_closes_at_the_same_moscow_midnight_as_student_game(self) -> None:
+    def test_group_closes_at_the_same_local_midnight_as_student_game(self) -> None:
         leader = User.objects.create_user(username="leader", role=self.student.role)
         self.post(self.url + "students/", {"student_ids": [self.student.pk, leader.pk]})
         self.post(self.url + "mazes/", {"maze_ids": [maze().pk, maze().pk]})
         first = Assignment.objects.order_by("pk")[0]
-        midnight_utc = datetime(2026, 12, 31, 21, tzinfo=UTC)
+        midnight_utc = datetime(2026, 12, 31, 20, tzinfo=UTC)
         first.won_at = midnight_utc - timedelta(minutes=5)
         first.winner = leader
         first.save()
@@ -156,7 +156,7 @@ class GroupApiTests(TestCase):
             ):
                 assignments = self.client.get(self.url).json()["assignments"]
                 queue = game_list(self.student.pk)["results"]
-                self.assertEqual(assignments[0]["closes_at"], "2027-01-01T00:00:00+03:00")
+                self.assertEqual(assignments[0]["closes_at"], "2027-01-01T00:00:00+04:00")
                 self.assertEqual(assignments[0]["closed"], closed)
                 self.assertEqual(assignments[0]["closed"], queue[0]["closed"])
                 self.assertEqual(queue[1]["locked"], not closed)
@@ -295,7 +295,7 @@ class GroupApiTests(TestCase):
         self.assertIn("no-store", response.headers["Cache-Control"])
         self.assertEqual(response.json(), {
             "group_id": self.group.pk, "group_name": self.group.name, "maze_id": board.pk,
-            "assignment_id": assignment.pk, "closed": False,
+            "assignment_id": assignment.pk, "closed": False, "monsters": [],
             "students": [{
                 "id": self.student.pk, "username": "student", "first_name": "Кира", "last_name": "",
                 "avatar": self.client.get(self.url).json()["students"][0]["avatar"],
@@ -318,7 +318,7 @@ class GroupApiTests(TestCase):
         restarted = self.client.get(url, {"assignment_id": new["id"]}).json()["students"]
         self.assertIsNone(restarted[0]["position"])
 
-    def test_positions_project_only_one_students_remaining_encounters(self) -> None:
+    def test_positions_share_monsters_and_mimics_but_keep_ordinary_chests_personal(self) -> None:
         other = User.objects.create_user(username="other", role=self.student.role)
         self.post(self.url + "students/", {"student_ids": [self.student.pk, other.pk]})
         wolf = MonsterTemplate.objects.create(name="Волк", health=5, coins=1)
@@ -360,20 +360,19 @@ class GroupApiTests(TestCase):
             response = self.client.get(url, params)
         self.assertEqual(response.status_code, 200, response.content)
         self.assertIn("no-store", response.headers["Cache-Control"])
-        self.assertEqual(response.json()["encounters"], {"student_id": self.student.pk, "objects": expected})
+        self.assertEqual(response.json()["encounters"], {"student_id": self.student.pk, "objects": [expected[3]]})
+        self.assertEqual(response.json()["monsters"], [*expected[:3], *expected[4:]])
         self.assertFalse(Progress.objects.exists())
         query_count = len(queries)
-        # Выборка позиции и личных объектов использует одну версию строки прохождения.
-        snapshots = [q["sql"] for q in queries if '"patrols"' in q["sql"]]
-        self.assertEqual(len(snapshots), 1)
-        for column in ('"position"', '"cleared"', "CASE WHEN"):
-            self.assertIn(column, snapshots[0])
         for query in queries:
             for name in ("walls", "visited", "log"):
                 self.assertNotIn(f'"{name}"', query["sql"])
+        game.patrols = {"2": {"at": 13, "seen": {"2": 1, "13": 5}, "radius": 4}}
+        game.slain = [3, 8]
+        game.slain_on = timezone.localdate()
+        game.save()
         progress = Progress.objects.create(
             assignment=game, student=self.student, position=13, moves=5, battle={"home": 2},
-            cleared=[3, 8], patrols={"2": {"at": 13, "seen": {"2": 1, "13": 5}, "radius": 4}},
             log=["Скрытый ход"], visited=[0, 3, 8, 13],
         )
         Progress.objects.create(assignment=game, student=other, position=4, cleared=[2, 3, 4, 5, 8, 9])
@@ -384,23 +383,25 @@ class GroupApiTests(TestCase):
             data = self.client.get(url, params).json()
         self.assertEqual(data, {**ordinary, "encounters": {
             "student_id": self.student.pk,
-            "objects": [{**expected[0], "index": 13}, expected[2], expected[3], expected[5]],
+            "objects": [expected[3]],
         }})
+        self.assertEqual(data["monsters"], [{**expected[0], "index": 13}, expected[2], expected[5]])
         row = next(student for student in data["students"] if student["id"] == self.student.pk)
         self.assertEqual(row["position"], 13)
         self.assertTrue(row["in_battle"])
         another = self.client.get(url, {**params, "student_id": other.pk}).json()
+        self.assertEqual(another["monsters"], ordinary["monsters"])
         self.assertEqual(another["encounters"], {"student_id": other.pk, "objects": []})
         self.assertEqual(Progress.objects.values().get(pk=progress.pk), previous)
         self.assertEqual(Maze.objects.get(pk=board.pk).placements, board.placements)
 
-    def test_positions_match_personal_queue_and_moscow_closure(self) -> None:
+    def test_positions_match_personal_queue_and_local_closure(self) -> None:
         leader = User.objects.create_user(username="leader", role=self.student.role)
         fallen = User.objects.create_user(username="fallen", role=self.student.role)
         self.post(self.url + "students/", {"student_ids": [self.student.pk, leader.pk, fallen.pk]})
         self.post(self.url + "mazes/", {"maze_ids": [maze().pk, maze().pk]})
         first, second = self.group.assignments.order_by("pk")
-        midnight_utc = datetime(2026, 12, 31, 21, tzinfo=UTC)
+        midnight_utc = datetime(2026, 12, 31, 20, tzinfo=UTC)
         first.winner = leader
         first.won_at = midnight_utc - timedelta(minutes=10)
         first.save()
@@ -448,7 +449,7 @@ class GroupApiTests(TestCase):
             response = self.client.get(url, params)
         self.assertEqual(response.status_code, 200)
         for query in queries:
-            for name in ("walls", "placements", "visited", "patrols", "log"):
+            for name in ("walls", "visited", "log"):
                 self.assertNotIn(f'"{name}"', query["sql"])
         for index in range(10):
             child = User.objects.create_user(username=f"user{index}", role=self.student.role)

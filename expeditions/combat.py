@@ -236,13 +236,10 @@ def _enemy_turn(
 
 
 def _victory(progress: Progress, monster: MonsterTemplate) -> str:
-    # Доступ сюда возможен только под блокировкой прохождения и один раз на клетку.
+    # Блокировка назначения защищает и выдачу награды, и общую отметку победы.
     reward = award_victory(
         victory_id=uuid4(), player_id=progress.student_id, monster_id=monster.pk,
     )
-    home = progress.battle["home"]
-    progress.cleared.append(home)
-    progress.patrols.pop(str(home), None)
     progress.battle = {}
     progress.log.append(f"Победа над противником «{monster.name}»!")
     progress.log.append(receive_reward(progress.student_id, reward, progress=progress))

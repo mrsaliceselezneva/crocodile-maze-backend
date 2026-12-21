@@ -72,10 +72,13 @@ class ResetInventoriesTests(TestCase):
         self.assertEqual(archive.stat().st_mode & 0o077, 0)
         with ZipFile(archive) as backup:
             manifest = json.loads(backup.read("manifest.json"))
+            self.assertTrue(manifest["created_at"].endswith("+04:00"))
             changes = {row["student_id"]: row for row in manifest["changes"]}
             self.assertEqual(set(changes), {self.player.pk, self.unopened.pk})
             self.assertIsNone(changes[self.unopened.pk]["before"])
             old = changes[self.player.pk]["before"]
+            self.assertTrue(old["issued_at"].endswith("+04:00"))
+            self.assertTrue(changes[self.unopened.pk]["after"]["issued_at"].endswith("+04:00"))
             self.assertEqual(old["items"], before)
             self.assertEqual(old["pending"][0]["id"], prize.pk)
             self.assertEqual(old["coins"], 15)

@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from io import StringIO
 from unittest.mock import patch
 
@@ -59,13 +59,14 @@ class RewardViewTests(TestCase):
         clock.return_value = NOW + timedelta(hours=1)
         call_command("sync_solutions")
         self.fetch.assert_not_called()
-        clock.return_value = NOW
+        clock.return_value = datetime(2026, 12, 9, 20, tzinfo=UTC)
         call_command("sync_solutions")
         call_command("sync_solutions")
         self.fetch.assert_called_once_with("pilot", 1)
         state = self.client.get(URL).json()
         self.assertEqual((state["steps"], state["multiplier_tenths"]), (1, 11))
         self.assertEqual(state["settled_day"], YESTERDAY.date().isoformat())
+        self.assertEqual(state["last_sync"], "2026-12-10T00:00:00+04:00")
 
     @patch("expeditions.rewards.timezone.now", return_value=NOW)
     def test_watch_spreads_students_and_retries_with_stable_slots_after_restart(self, clock):

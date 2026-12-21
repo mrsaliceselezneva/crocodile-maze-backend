@@ -6,9 +6,9 @@ from django.core.management.base import BaseCommand
 from django.db import OperationalError, close_old_connections
 from django.utils import timezone
 
+from config.game_time import GAME_ZONE
 from users.models import Role, User
 
-from ...formula import MOSCOW
 from ...rewards import DAY, INTERVAL, cleanup, sync
 
 # Оставляем конец часа для продолжения длинных историй и повторов после ошибок.
@@ -38,7 +38,7 @@ def pause(seconds: float) -> None:
 
 
 class Command(BaseCommand):
-    help = "Ночной расчёт шагов за предыдущие сутки по Москве."
+    help = "Ночной расчёт шагов за предыдущие сутки."
 
     def add_arguments(self, parser):
         parser.add_argument("--watch", action="store_true", help="Ждать ночного окна и вести очередь автоматически.")
@@ -46,7 +46,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         watch = options["watch"]
         while True:
-            now = timezone.now().astimezone(MOSCOW)
+            now = timezone.now().astimezone(GAME_ZONE)
             start = now.replace(hour=0, minute=0, second=0, microsecond=0)
             if now.hour == 0:
                 try:

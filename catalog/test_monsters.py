@@ -37,6 +37,14 @@ class MonsterCatalogTests(TestCase):
         self.assertEqual(response.status_code, 201, response.content)
         return f"{MONSTERS}{response.json()['id']}/"
 
+    def test_generator_can_read_attacks_imported_without_characteristics(self):
+        url = self.create(attacks=[{"effect": "FIRE", "speed": 2, "value": 2}])
+        monster = MonsterTemplate.objects.get()
+        monster.attacks.update(allowed_stats=[])
+        for row in (self.client.get(url).json(), self.client.get(MONSTERS).json()["results"][0]):
+            self.assertEqual(row["attacks"][0]["allowed_stats"], ["intellect"])
+        self.assertEqual(monster.attacks.get().allowed_stats, [])
+
     def test_only_admin_with_bearer_token_can_access_actions(self) -> None:
         url = self.create()
         clients = [(Client(), 401)]
@@ -60,6 +68,8 @@ class MonsterCatalogTests(TestCase):
         url = self.create()
         data = self.client.get(url).json()
         self.assertEqual({key: data[key] for key in MONSTER}, MONSTER)
+        for field in ("created_at", "updated_at"):
+            self.assertTrue(data[field].endswith("+04:00"))
         self.assertEqual(
             (data["kind"], data["intelligence"], data["defense"]), ("MONSTER", "MOBILE", 0)
         )

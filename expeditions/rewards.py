@@ -7,11 +7,12 @@ from uuid import uuid4
 from django.db import transaction
 from django.utils import timezone
 
+from config.game_time import GAME_ZONE
 from core.management_api import StateConflict
 from users.models import Role, User
 
 from .codeforces import PAGE_SIZE, CodeforcesError, Submission, fetch_page
-from .formula import MOSCOW, rewards_for, settled_status
+from .formula import rewards_for, settled_status
 from .group_services import credit_steps
 from .models import CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership
 from .stats import credit_points
@@ -31,8 +32,8 @@ class Result(NamedTuple):
 def cleanup() -> int:
     # Незавершённый расчёт можно повторить за трое суток. Для самого раннего
     # из этих дней всё ещё нужна защита от повторов за предшествующие 72 часа.
-    earliest = timezone.now().astimezone(MOSCOW).date() - 3 * DAY
-    cutoff = datetime.combine(earliest, time.min, MOSCOW) - WINDOW
+    earliest = timezone.now().astimezone(GAME_ZONE).date() - 3 * DAY
+    cutoff = datetime.combine(earliest, time.min, GAME_ZONE) - WINDOW
     deleted, _ = CodeforcesSolve.objects.filter(accepted_at__lt=cutoff).delete()
     return deleted
 
@@ -76,7 +77,7 @@ def status(student: User) -> dict:
 @transaction.atomic
 def _claim(student_id: int) -> CodeforcesSync | Result:
     student, since = _context(student_id)
-    now = timezone.now().astimezone(MOSCOW)
+    now = timezone.now().astimezone(GAME_ZONE)
     if not student or now.hour != 0:
         return Result()
     yesterday = now.date() - DAY
@@ -90,7 +91,7 @@ def _claim(student_id: int) -> CodeforcesSync | Result:
 
     # Один лимит на все процессы. Запрос к Codeforces пойдёт после commit.
     gate, _ = CodeforcesGate.objects.select_for_update().get_or_create(pk=1)
-    now = timezone.now().astimezone(MOSCOW)
+    now = timezone.now().astimezone(GAME_ZONE)
     if now.hour != 0:
         return Result()
     if gate.next_at and gate.next_at > now:
@@ -103,7 +104,7 @@ def _claim(student_id: int) -> CodeforcesSync | Result:
     day = max(start, now.date() - 3 * DAY)
     if (
         record.scan_day != day or record.handle != student.username or record.member_since != since
-        or not record.last_attempt or record.last_attempt.astimezone(MOSCOW).date() != now.date()
+        or not record.last_attempt or record.last_attempt.astimezone(GAME_ZONE).date() != now.date()
     ):
         # Позиция прошлой ночи больше не указывает на ту же страницу.
         record.scan_day = day
@@ -117,6 +118,19 @@ def _claim(student_id: int) -> CodeforcesSync | Result:
     record.last_attempt = now
     record.save()
     return record
+
+
+def _cutoff(record: CodeforcesSync, start: datetime, since: datetime) -> datetime:
+    if record.settled_day is None:
+        return max(start, since)
+    settled_until = record.bonus.get("settled_until")
+    if settled_until is None:
+        # До смены календаря сутки закрывались на час позже. Этот час уже рассчитан,
+        # даже если у отправки успел измениться вердикт или удалены ключи повторов.
+        previous_end = datetime.combine(record.settled_day + DAY, time.min, GAME_ZONE) + timedelta(hours=1)
+    else:
+        previous_end = datetime.fromtimestamp(settled_until, UTC)
+    return max(start, since, previous_end)
 
 
 def _stage(record: CodeforcesSync, page: list[Submission], start: datetime, end: datetime) -> None:
@@ -162,7 +176,7 @@ def _finish(ticket: CodeforcesSync, page: list[Submission], error: str = "") -> 
     ).first()
     if not record:
         return Result()
-    now = timezone.now().astimezone(MOSCOW)
+    now = timezone.now().astimezone(GAME_ZONE)
     record.token = None
     record.pending = False
     record.error = error
@@ -176,9 +190,9 @@ def _finish(ticket: CodeforcesSync, page: list[Submission], error: str = "") -> 
     elif error:
         result = Result(now + RETRY, error)
     else:
-        start = datetime.combine(record.scan_day, time.min, MOSCOW)
+        start = datetime.combine(record.scan_day, time.min, GAME_ZONE)
         end = start + DAY
-        cutoff = max(start, since)
+        cutoff = _cutoff(record, start, since)
         _stage(record, page, cutoff, end)
         # У отправки перед полуночью может ещё не быть вердикта. В конце часа
         # выдаём всё подтверждённое, даже если проверка отдельной задачи зависла.
@@ -202,6 +216,7 @@ def _finish(ticket: CodeforcesSync, page: list[Submission], error: str = "") -> 
             record.offset = 1
             record.last_sync = now
             record.settled_day = record.scan_day
+            record.bonus["settled_until"] = int(end.timestamp())
             record.scan_day = None
             record.staged = {}
             if record.settled_day < now.date() - DAY:

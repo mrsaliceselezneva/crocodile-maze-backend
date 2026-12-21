@@ -1,4 +1,4 @@
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from random import sample
 from typing import Any
@@ -8,6 +8,7 @@ from django.db import transaction
 from django.db.models import QuerySet
 
 from catalog.models import ActionType, ItemCategory, ItemRarity, ItemTemplate, MonsterReward
+from config.game_time import GAME_ZONE
 from core.management_api import StateConflict
 from expeditions.models import Assignment, DailyShop, Membership, Progress
 
@@ -16,7 +17,6 @@ from .rules import free_slot, playable_snapshot
 from .services import active_runs, ensure_weapon, get_inventory
 from .starter import BOW, DAGGER, POTION, item
 
-SHOP_ZONE = timezone(timedelta(hours=4))
 # Неположительные номера существуют только на витрине. После покупки у каждой
 # вещи будет собственный положительный ID экземпляра в инвентаре.
 BASIC_GOODS = {
@@ -134,7 +134,7 @@ def _shops(progress: Progress) -> QuerySet[DailyShop]:
 
 @transaction.atomic
 def merchant(progress: Progress, now: datetime) -> dict[str, Any]:
-    day = now.astimezone(SHOP_ZONE).date()
+    day = now.astimezone(GAME_ZONE).date()
     shop = _shops(progress).filter(day=day).first()
     if shop is None:
         # Вход и первое чтение в новый день могут совпасть. Блокируем в том же
@@ -164,12 +164,12 @@ def merchant(progress: Progress, now: datetime) -> dict[str, Any]:
         buy.append({**offer, "remaining": row["remaining"]})
     return {
         "buy": buy,
-        "resets_at": datetime.combine(shop.day + timedelta(days=1), time.min, tzinfo=SHOP_ZONE),
+        "resets_at": datetime.combine(shop.day + timedelta(days=1), time.min, tzinfo=GAME_ZONE),
     }
 
 
 def offered_item(progress: Progress, item_id: int, now: datetime) -> ItemTemplate | None:
-    shop = _shops(progress).filter(day=now.astimezone(SHOP_ZONE).date()).first()
+    shop = _shops(progress).filter(day=now.astimezone(GAME_ZONE).date()).first()
     if not shop or not item_id or not any(row["id"] == item_id for row in shop.offers):
         return None
     return _stock().only("image").filter(pk=item_id).first()
@@ -193,7 +193,7 @@ def trade(progress: Progress, action: str, item_id: int, now: datetime) -> str:
     if action != "BUY" or type(item_id) is not int:
         raise StateConflict("Такой сделки нет.")
     # Покупка не разыгрывает новую витрину, даже при повторе вчерашнего запроса.
-    shop = _shops(progress).select_for_update().filter(day=now.astimezone(SHOP_ZONE).date()).first()
+    shop = _shops(progress).select_for_update().filter(day=now.astimezone(GAME_ZONE).date()).first()
     if not shop:
         raise StateConflict("Ассортимент обновился. Открой магазин заново.")
     offer = next((row for row in shop.offers if row["id"] == item_id), None)

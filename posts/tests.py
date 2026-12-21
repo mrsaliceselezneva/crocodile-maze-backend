@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from importlib import import_module
 from threading import Barrier
 
@@ -27,6 +27,7 @@ class PostTests(TestCase):
             import_module("posts.migrations.0004_update_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0005_combat_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0006_game_rules").update_rules(apps, connection.schema_editor())
+            import_module("posts.migrations.0007_shared_encounters").update_rules(apps, connection.schema_editor())
         cls.users = {
             code: User.objects.create_user(username=code.lower(), role=Role.objects.get(code=code))
             for code in ("STUDENT", "TEACHER", "ADMIN", "GUEST")
@@ -44,7 +45,7 @@ class PostTests(TestCase):
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
             self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
-            self.assertEqual(rules["revision"], 4)
+            self.assertEqual(rules["revision"], 5)
             self.assertGreater(rules["id"], 0)
             self.assertTrue(rules["is_rules"])
             self.assertEqual(rules["title"], "Правила лабиринта")
@@ -55,7 +56,14 @@ class PostTests(TestCase):
             self.assertIn("нижняя разворачивает тебя и возвращает на предыдущую клетку", rules["body"])
             self.assertIn("У торговца можно покупать вещи за золото.", rules["body"])
             self.assertIn("У каждого торговца один запас на всех игроков.", rules["body"])
-            self.assertIn("в полночь по местному времени (UTC+4)", rules["body"])
+            self.assertIn("В полночь он пополняет запас", rules["body"])
+            self.assertIn("В полночь игра начинает начислять шаги", rules["body"])
+            self.assertIn("у всей группы общие противники, включая мимиков", rules["body"])
+            self.assertIn("исчезает для всех и возвращается в полночь", rules["body"])
+            self.assertIn("войти на эту клетку нельзя", rules["body"])
+            self.assertIn("Обычные сундуки у каждого свои", rules["body"])
+            for outdated in ("по Москве", "московск", "местному времени", "UTC", "всё же войти", "свой бой"):
+                self.assertNotIn(outdated, rules["body"])
             self.assertIn("двух зелий здоровья и трёх случайных предметов", rules["body"])
             self.assertIn("У костра здоровье полностью восстанавливается.", rules["body"])
             self.assertIn("Если откажешься, прежняя точка возврата останется.", rules["body"])
@@ -80,7 +88,7 @@ class PostTests(TestCase):
             self.assertNotIn("и наносит два урона", rules["body"])
             self.assertNotIn("прода", rules["body"])
             self.assertLessEqual(len(rules["body"]), 10_000)
-            self.assertIsNotNone(datetime.fromisoformat(rules["created_at"]).tzinfo)
+            self.assertEqual(datetime.fromisoformat(rules["created_at"]).utcoffset(), timedelta(hours=4))
         with self.assertRaises(IntegrityError), transaction.atomic():
             Post.objects.create(title="Другие правила", body="Текст", is_rules=True)
 
@@ -89,6 +97,7 @@ class PostTests(TestCase):
             (1, "0002_rules", "0004_update_rules"),
             (2, "0004_update_rules", "0005_combat_rules"),
             (3, "0005_combat_rules", "0006_game_rules"),
+            (4, "0006_game_rules", "0007_shared_encounters"),
         ):
             migration = import_module(f"posts.migrations.{current}")
             seed = import_module(f"posts.migrations.{previous}").RULES.strip()
@@ -113,7 +122,7 @@ class PostTests(TestCase):
                 **before, "body": migration.RULES, "revision": revision + 1,
             })
         Post.objects.all().delete()
-        for name in ("0004_update_rules", "0005_combat_rules", "0006_game_rules"):
+        for name in ("0004_update_rules", "0005_combat_rules", "0006_game_rules", "0007_shared_encounters"):
             import_module(f"posts.migrations.{name}").update_rules(apps, connection.schema_editor())
             self.assertFalse(Post.objects.exists())
 

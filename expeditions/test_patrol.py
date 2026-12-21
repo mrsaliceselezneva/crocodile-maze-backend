@@ -8,7 +8,7 @@ from maze.models import Maze, MazeStatus
 from inventory.services import get_items
 from users.testing import bearer_client
 
-from .models import MonsterExperience, Progress, StudyGroup
+from .models import Assignment, MonsterExperience, Progress, StudyGroup
 from .patrol import Passages, advance, location
 from .test_game import assign, camp_answer, move, path, student
 
@@ -78,11 +78,11 @@ class PatrolTests(TestCase):
         paths = Passages(maze, {0, 7})
         self.assertNotIn(1, paths.territory(2, 2))
         self.assertIn(1, paths.territory(2, 3))
-        progress = Progress(position=1)
+        progress = Progress(assignment=Assignment(), position=1)
         for turn, expected in enumerate([6, 5, 1], 1):
             progress.moves = turn
             advance(maze, progress)
-            self.assertEqual(location(progress, 2), expected)
+            self.assertEqual(location(progress.assignment, 2), expected)
         self.assertEqual(progress.log, ["Монстр настиг тебя!"])
 
     def test_encounters_follow_the_patrol_instead_of_the_spawn_cell(self):
@@ -90,21 +90,23 @@ class PatrolTests(TestCase):
         self.enemy.save()
         game = assign(self.group, board(4, [instance(1, self.enemy)], walls=[2] * 4 + [0] * 4))
         patrols = {"1": {"at": 2, "seen": {"1": 0, "2": 1}}}
-        alice = Progress.objects.create(assignment=game, student=self.alice, position=0, visited=[0], patrols=patrols)
+        game.patrols = patrols
+        game.save()
+        Progress.objects.create(assignment=game, student=self.alice, position=0, visited=[0])
         for _ in range(2):
             self.client.get(path(game))
-        alice.refresh_from_db()
-        self.assertEqual(alice.patrols, patrols)
+        game.refresh_from_db()
+        self.assertEqual(game.patrols, patrols)
         # За шаг на исходную клетку 1 монстр из 2 идёт в ещё не посещённую 3.
         empty = move(self.client, game, "RIGHT").json()
         self.assertEqual((empty["position"], empty["cell"], empty["battle"]), (1, "EMPTY", None))
-        alice.refresh_from_db()
-        self.assertEqual(location(alice, 1), 3)
-        # В соседнем прохождении монстр по-прежнему на 2. Ученик входит первым.
-        Progress.objects.create(assignment=game, student=self.bob, position=1, visited=[0, 1], patrols=patrols)
+        game.refresh_from_db()
+        self.assertEqual(location(game, 1), 3)
+        # Второй ученик находит того же монстра уже на клетке 3.
+        Progress.objects.create(assignment=game, student=self.bob, position=2, visited=[0, 1, 2])
         hit = move(bearer_client(self.bob), game, "RIGHT").json()
         self.assertFalse(hit["battle"]["monster_first"])
-        self.assertEqual(hit["position"], 2)
+        self.assertEqual(hit["position"], 3)
 
     def test_mobile_explores_in_radius_and_avoids_special_cells_and_occupied_tiles(self):
         self.enemy.intelligence = "MOBILE"
@@ -115,17 +117,17 @@ class PatrolTests(TestCase):
             instance(4, self.enemy), {"index": 1, "type": "CAMP"},
             {"index": 7, "type": "MERCHANT"}, {"index": 13, "type": "CHEST"},
         ], walls=[2] * 9 + [0] * 9)
-        progress = Progress(position=0)
+        progress = Progress(assignment=Assignment(), position=0)
         visited = set()
         for turn in range(1, 22):
-            previous = location(progress, 4)
+            previous = location(progress.assignment, 4)
             progress.moves = turn
             advance(maze, progress)
-            current = location(progress, 4)
+            current = location(progress.assignment, 4)
             self.assertEqual(abs(current - previous), 1)
             visited.add(current)
         self.assertEqual(visited, {2, 3, 4, 5, 6})
-        self.assertEqual(set(progress.patrols["4"]["seen"]), {"2", "3", "4", "5", "6"})
+        self.assertEqual(set(progress.assignment.patrols["4"]["seen"]), {"2", "3", "4", "5", "6"})
 
     def test_shared_template_no_collisions_and_one_reward_per_original_instance(self):
         maze = board(6, [
@@ -135,10 +137,10 @@ class PatrolTests(TestCase):
         ])
         self.enemy.health = 1
         self.enemy.save()
-        progress = Progress(position=2, moves=1)
+        progress = Progress(assignment=Assignment(), position=2, moves=1)
         advance(maze, progress)
-        self.assertEqual({location(progress, 1), location(progress, 3)}, {2, 3})
-        self.assertNotIn(location(progress, 3), (4, 8, 9))
+        self.assertEqual({location(progress.assignment, 1), location(progress.assignment, 3)}, {2, 3})
+        self.assertNotIn(location(progress.assignment, 3), (4, 8, 9))
 
         maze.placements = maze.placements[:2] + [instance(2, self.enemy), instance(4, self.enemy)]
         maze.walls = [2] * 6 + [0] * 6
@@ -149,13 +151,13 @@ class PatrolTests(TestCase):
             self.assertEqual(run["encounter"]["name"], self.enemy.name)
             won = self.hit(game, 2 * index + 1)
             self.assertEqual(won["hero"]["coins"], 5 * (index + 1))
-        record = Progress.objects.get(assignment=game, student=self.alice)
-        self.assertEqual(record.cleared, [2, 4])
-        self.assertEqual(record.patrols, {})
+        game.refresh_from_db()
+        self.assertEqual(game.slain, [2, 4])
+        self.assertEqual(game.patrols, {})
         self.assertEqual(MonsterReward.objects.count(), 2)
         self.assertEqual(move(self.client, game, "RIGHT", 4).json()["cell"], "EMPTY")
         self.assertEqual(move(self.client, game, "RIGHT", 5).json()["cell"], "EMPTY")
-        self.assertEqual(move(bearer_client(self.bob), game, "RIGHT", 0).json()["battle"]["health"], 1)
+        self.assertIsNone(move(bearer_client(self.bob), game, "RIGHT", 0).json()["battle"])
 
     def hit(self, game, revision):
         reply = self.client.post(path(game) + "action/", {
@@ -170,13 +172,13 @@ class PatrolTests(TestCase):
         game = assign(self.group, board(4, [instance(2, self.enemy)]))
         ambushed = move(self.client, game, "RIGHT").json()
         self.assertTrue(ambushed["battle"]["monster_first"])
-        patrols = Progress.objects.get().patrols
+        patrols = Assignment.objects.get().patrols
         scores = MonsterExperience.objects.get().scores
         escaped = self.client.post(path(game) + "action/", {
             "action": "FLEE", "revision": 1,
         }, content_type="application/json").json()
         self.assertEqual((escaped["position"], escaped["steps"], escaped["hero"]["health"]), (0, 19, 6))
-        self.assertEqual(Progress.objects.get().patrols, patrols)
+        self.assertEqual(Assignment.objects.get().patrols, patrols)
         self.assertEqual(MonsterExperience.objects.get().scores, scores)
         reentered = move(self.client, game, "RIGHT", 2).json()
         self.assertFalse(reentered["battle"]["monster_first"])
@@ -187,10 +189,11 @@ class PatrolTests(TestCase):
         game = assign(self.group, board(5, [
             {"index": 1, "type": "CAMP"}, instance(3, self.enemy), instance(7, self.enemy),
         ]))
+        game.patrols = {"7": {"at": 2, "seen": {"7": 0, "2": 3}}}
+        game.save()
         run = Progress.objects.create(
             assignment=game, student=self.alice, position=3, facing="RIGHT", checkpoint=1,
             moves=3, visited=[0, 1, 2, 3], battle={"home": 3}, wounds=4,
-            patrols={"7": {"at": 2, "seen": {"7": 0, "2": 3}}},
         )
         result = self.client.post(path(game) + "action/", {
             "action": "FLEE", "revision": run.revision,
@@ -198,7 +201,7 @@ class PatrolTests(TestCase):
         self.assertEqual((result["position"], result["hero"]["health"], result["facing"]), (1, 6, "UP"))
         self.assertFalse(result["camp_pending"])
         self.assertIsNone(result["battle"])
-        self.assertEqual(Progress.objects.get().patrols, run.patrols)
+        self.assertEqual(Assignment.objects.get().patrols, game.patrols)
 
     @patch("expeditions.tactics.choose", return_value=0)
     def test_adapts_remembers_defeat_and_never_rerolls_on_refresh(self, choose):
@@ -224,9 +227,13 @@ class PatrolTests(TestCase):
         retry = move(self.client, game, "RIGHT", 4).json()
         self.assertTrue(retry["battle"]["learned"])
         self.assertEqual(retry["battle"]["health"], 9)
-        other = bearer_client(self.bob).post(path(game) + "move/", {
-            "direction": "RIGHT", "revision": 0, "confirmed": True,
-        }, content_type="application/json").json()
+        second = bearer_client(self.bob)
+        self.assertEqual(move(second, game, "RIGHT").json()["code"], "busy_cell")
+        with patch("expeditions.combat.randrange", return_value=0):
+            self.assertIsNone(self.client.post(path(game) + "action/", {
+                "action": "FLEE", "revision": 5,
+            }, content_type="application/json").json()["battle"])
+        other = move(second, game, "RIGHT").json()
         self.assertEqual(other["battle"]["chances"], [50, 50])
         self.assertFalse(other["battle"]["learned"])
 
@@ -278,25 +285,25 @@ class PatrolTests(TestCase):
             instance(1, self.enemy), instance(2, scout), instance(3, mimic),
             {"index": 7, "type": "CAMP"},
         ])
-        progress = Progress(position=0, moves=1)
+        progress = Progress(assignment=Assignment(), position=0, moves=1)
         advance(maze, progress)
-        self.assertEqual(progress.patrols, {})
+        self.assertEqual(progress.assignment.patrols, {})
 
     def test_radius_reduced_during_run_does_not_strand_monster(self):
         maze = board(6, [instance(1, self.enemy)], walls=[2] * 6 + [0] * 6)
-        progress = Progress(position=0)
+        progress = Progress(assignment=Assignment(), position=0)
         for turn in range(1, 4):
             progress.moves = turn
             advance(maze, progress)
-        self.assertEqual(location(progress, 1), 4)
+        self.assertEqual(location(progress.assignment, 1), 4)
         self.enemy.radius = 1
         self.enemy.save()
         advance(maze, progress)
-        self.assertEqual(location(progress, 1), 2)
+        self.assertEqual(location(progress.assignment, 1), 2)
         self.enemy.intelligence = "STATIC"
         self.enemy.save()
         advance(maze, progress)
-        self.assertEqual(location(progress, 1), 1)
+        self.assertEqual(location(progress.assignment, 1), 1)
 
     @patch("expeditions.tactics.choose", side_effect=[1, 0, 0, 0])
     def test_shield_learns_from_prevented_damage_only_after_a_hit(self, choose):

@@ -21,8 +21,8 @@ from ...starter import STARTER, starter_items
 
 def save_backup(directory: Path, changes: list[dict]) -> Path:
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    now = timezone.now()
-    path = directory / f"students-{now:%Y%m%dT%H%M%SZ}-{uuid4().hex}.prepared.zip"
+    now = timezone.localtime()
+    path = directory / f"students-{now:%Y%m%dT%H%M%S%z}-{uuid4().hex}.prepared.zip"
     media = {}
     manifest = {"version": 1, "created_at": now.isoformat(), "changes": changes, "images": media}
     # Временный файл закрыт для остальных пользователей, итоговое имя появляется
@@ -112,7 +112,7 @@ class Command(BaseCommand):
                     continue
                 old = existing.get(pk)
                 before = None if old is None else {
-                    "issued_at": old.issued_at.isoformat(), "coins": old.coins,
+                    "issued_at": timezone.localtime(old.issued_at).isoformat(), "coins": old.coins,
                     "items": items[pk], "pending": pending[pk],
                 }
                 change = {"student_id": pk, "before": before}
@@ -125,7 +125,7 @@ class Command(BaseCommand):
                         inventory.items.all().delete()
                         InventoryItem.objects.bulk_create(starter_items(inventory))
                     change["after"] = {
-                        "issued_at": inventory.issued_at.isoformat(), "coins": inventory.coins,
+                        "issued_at": timezone.localtime(inventory.issued_at).isoformat(), "coins": inventory.coins,
                         "items": list(inventory.items.values()), "pending": [],
                     }
             if apply and changes:

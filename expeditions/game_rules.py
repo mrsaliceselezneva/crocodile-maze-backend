@@ -1,6 +1,6 @@
 from datetime import datetime, time, timedelta
-from zoneinfo import ZoneInfo
 
+from config.game_time import GAME_ZONE
 from maze.models import Maze
 from maze.services import RIGHT, TOP
 
@@ -9,7 +9,6 @@ UP_EXIT, DOWN_EXIT, LEFT_EXIT, RIGHT_EXIT = 1, 2, 4, 8
 DIRECTIONS = {"UP": UP_EXIT, "DOWN": DOWN_EXIT, "LEFT": LEFT_EXIT, "RIGHT": RIGHT_EXIT}
 DIRECTION_CHOICES = list(DIRECTIONS)
 CAMP_ACTIONS = ("SAVE_CAMP", "SKIP_CAMP")
-GAME_ZONE = ZoneInfo("Europe/Moscow")
 
 
 def midnight(moment: datetime, days: int = 0) -> datetime:

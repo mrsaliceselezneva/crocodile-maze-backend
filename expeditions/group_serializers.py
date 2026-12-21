@@ -51,7 +51,7 @@ class PositionsQuerySerializer(StrictSerializer):
     )
     student_id = PositivePageField(
         min_value=1, max_value=2**63 - 1, required=False,
-        help_text="Добавить текущие позиции монстров и сундуков в прохождении участника группы.",
+        help_text="Дополнительно показать обычные сундуки выбранного ученика.",
     )
 
 
@@ -82,6 +82,7 @@ class GroupPositionsSerializer(serializers.Serializer):
     assignment_id = serializers.IntegerField()
     closed = serializers.BooleanField()
     students = StudentPositionSerializer(many=True)
+    monsters = EncounterPositionSerializer(many=True)
     encounters = StudentEncountersSerializer(required=False)
 
 
@@ -100,7 +101,7 @@ class GroupAssignmentSerializer(serializers.Serializer):
     path_length = serializers.IntegerField(source="maze.path_length")
     winner = serializers.CharField(source="winner.username", allow_null=True)
     won_at = serializers.DateTimeField(allow_null=True)
-    closes_at = serializers.SerializerMethodField(help_text="Полночь по Москве после первой победы.")
+    closes_at = serializers.SerializerMethodField(help_text="Полночь после первой победы.")
     closed = serializers.SerializerMethodField()
     progress = GroupProgressSerializer(many=True)
 

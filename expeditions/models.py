@@ -42,6 +42,11 @@ class Assignment(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, related_name="won_assignments"
     )
     won_at = models.DateTimeField("Первая победа", null=True)
+    # Экземпляры монстров общие только для этого назначения, в том числе при повторе карты.
+    patrols = models.JSONField("Позиции и история обхода монстров", default=dict)
+    patrol_turn = models.PositiveBigIntegerField("Шагов группы", default=0)
+    slain = models.JSONField("Исходные клетки побеждённых монстров", default=list)
+    slain_on = models.DateField("День побед над монстрами", null=True)
     # Карты, уже помеченные IN_USE внешним процессом, не разблокируем автоматически.
     manages_status = models.BooleanField(default=False)
 
@@ -68,7 +73,7 @@ class DailyShop(models.Model):
 
     assignment = models.ForeignKey(Assignment, on_delete=models.CASCADE, related_name="shops")
     position = models.PositiveIntegerField("Клетка торговца")
-    day = models.DateField("День торговли (UTC+4)")
+    day = models.DateField("День торговли")
     offers = models.JSONField("Товары и остатки")
 
     class Meta:
@@ -137,7 +142,7 @@ class CodeforcesSync(models.Model):
     handle = models.CharField(max_length=150)
     member_since = models.DateTimeField(null=True)
     last_sync = models.DateTimeField("Завершён полный обход", null=True)
-    settled_day = models.DateField("Последние рассчитанные сутки по Москве", null=True)
+    settled_day = models.DateField("Последние рассчитанные сутки", null=True)
     scan_day = models.DateField("Сутки незавершённого обхода", null=True)
     staged = models.JSONField("Первая и последняя принятые отправки задач за сутки", default=dict)
     last_attempt = models.DateTimeField("Запрошена страница", null=True)
