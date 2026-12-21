@@ -119,20 +119,21 @@ class ItemCatalogTests(TestCase):
         self.assertEqual(ItemTemplate.objects.count(), 1)
 
     def test_minimal_template_uses_defaults_and_accepts_new_effect_codes(self) -> None:
-        body = {"name": "Зелье", "category": "CONSUMABLE"}
+        body = {"name": "Щит", "category": "SHIELD", "defense": 1}
         response = self.client.post(ITEMS, body, content_type=JSON)
         self.assertEqual(response.status_code, 201)
         data = response.json()
         self.assertEqual((data["rarity"], data["action_type"], data["effects"]), ("COMMON", "QUICK", []))
-        self.assertIsNone(data["merchant_price"])
+        self.assertEqual(data["merchant_price"], 4)
         for field in ("created_at", "updated_at"):
             self.assertTrue(data[field].endswith("+04:00"))
         self.assertEqual(data["size"], "SMALL")
         self.assertTrue(data["fits_in_pocket"])
-        self.assertEqual(data["hands_required"], 0)
+        self.assertEqual(data["hands_required"], 1)
         self.assertNotIn("action_cost", data)
-        self.assertFalse(data["is_equippable"] or data["equipment_slot"])
-        self.assertTrue(data["is_usable"])
+        self.assertTrue(data["is_equippable"])
+        self.assertEqual(data["equipment_slot"], "hands")
+        self.assertFalse(data["is_usable"])
         self.assertNotIn("max_stack", data)
         url = f"{ITEMS}{data['id']}/"
         effects = [{"code": "unlock_gate_1", "value": 1}]
@@ -198,7 +199,7 @@ class ItemCatalogTests(TestCase):
         self.assertEqual(self.client.get(url).json(), weapon)
         for category, slot, stat in (
             ("ARMOR", "body", {"defense": 6}),
-            ("CONSUMABLE", "", {}),
+            ("SPELL", "", {"damage": 2, "mana_cost": 1}),
             ("WEAPON", "hands", {"damage": 5}),
         ):
             body = {"category": category, "action_type": "QUICK", **stat}
@@ -207,13 +208,13 @@ class ItemCatalogTests(TestCase):
             data = self.client.get(url).json()
             self.assertEqual(data["equipment_slot"], slot)
             self.assertEqual(data["is_equippable"], bool(slot))
-            self.assertEqual(data["is_usable"], category == "CONSUMABLE")
+            self.assertEqual(data["is_usable"], category == "SPELL")
             self.assertEqual(data["damage"], stat.get("damage"))
             self.assertEqual(data["defense"], stat.get("defense"))
             self.assertEqual(data["action_type"], "QUICK")
             self.assertEqual(data["size"], "SMALL")
             self.assertEqual(data["hands_required"], 1 if category == "WEAPON" else 0)
-            self.assertTrue(data["fits_in_pocket"])
+            self.assertEqual(data["fits_in_pocket"], category != "SPELL")
 
     def test_armor_parts_sizes_and_legacy_edits(self) -> None:
         data = {"name": "Кираса", "category": "ARMOR", "defense": 1}
@@ -261,8 +262,8 @@ class ItemCatalogTests(TestCase):
         self.assertFalse(can_hold_weapons(large, large))
         self.assertFalse(can_hold_weapons(ItemTemplate(category="ARMOR", size="SMALL")))
 
-    def test_size_and_action_are_independent_for_every_category(self) -> None:
-        for category in ("WEAPON", "SHIELD", "ARMOR", "CONSUMABLE"):
+    def test_size_and_action_are_independent_for_equipment(self) -> None:
+        for category in ("WEAPON", "SHIELD", "ARMOR"):
             with self.subTest(category=category):
                 url = self.create(
                     category=category, damage=3 if category == "WEAPON" else None,
@@ -272,22 +273,24 @@ class ItemCatalogTests(TestCase):
                 self.assertEqual(large["hands_required"], 2 if category in ("WEAPON", "SHIELD") else 0)
                 self.assertFalse(large["fits_in_pocket"])
                 resized = self.client.patch(url, {"size": "SMALL"}, content_type=JSON).json()
-                self.assertEqual(resized["action_type"], "QUICK" if category == "CONSUMABLE" else "FULL")
+                self.assertEqual(resized["action_type"], "FULL")
                 self.assertTrue(resized["fits_in_pocket"])
                 self.assertEqual(resized["hands_required"], 1 if category in ("WEAPON", "SHIELD") else 0)
                 changed = self.client.patch(url, {"action_type": "QUICK"}, content_type=JSON).json()
                 self.assertEqual(changed["size"], "SMALL")
                 self.assertEqual(changed["action_type"], "QUICK")
-        self.assertEqual(self.page(size="SMALL", action_type="QUICK")["count"], 4)
+        self.assertEqual(self.page(size="SMALL", action_type="QUICK")["count"], 3)
         self.assertEqual(self.page(size="LARGE")["count"], 0)
 
-    def test_potions_always_cost_one_action_including_category_changes(self) -> None:
-        url = self.create()
-        for data in ({"category": "CONSUMABLE"}, {"action_type": "FULL"}):
-            response = self.client.patch(url, data, content_type=JSON)
-            self.assertEqual(response.status_code, 200, response.content)
-            self.assertEqual(response.json()["action_type"], "QUICK")
-            self.assertEqual(self.client.get(url).json()["action_type"], "QUICK")
+    def test_legacy_potions_remain_quick_but_are_no_longer_in_the_catalog(self) -> None:
+        body = {"name": "Зелье", "category": "CONSUMABLE"}
+        legacy = ItemTemplate.objects.create(**body, action_type="FULL")
+        self.assertEqual(legacy.action_type, "QUICK")
+        self.assertEqual(self.page()["count"], 0)
+        self.assertEqual(self.client.get(f"{ITEMS}{legacy.pk}/").status_code, 404)
+        self.assertEqual(self.client.post(ITEMS, body, content_type=JSON).status_code, 400)
+        self.assertEqual(self.client.get(ITEMS, {"category": legacy.category}).status_code, 400)
+        self.assertEqual(self.client.patch(self.create(), body, content_type=JSON).status_code, 400)
         with self.assertRaises(IntegrityError), transaction.atomic():
             ItemTemplate.objects.filter(category="CONSUMABLE").update(action_type="FULL")
 
@@ -299,7 +302,7 @@ class ItemCatalogTests(TestCase):
             original = ItemTemplate.objects.create(**data)
             url = f"{ITEMS}{original.pk}/"
             self.assertEqual(self.client.get(url).status_code, 200)
-            result = self.client.patch(url, {"category": "CONSUMABLE"}, content_type=JSON)
+            result = self.client.patch(url, {"category": "SPELL", "damage": 1, "mana_cost": 1}, content_type=JSON)
             self.assertTrue(result.json()["is_usable"])
 
     def test_invalid_effects_never_partially_update_the_item(self) -> None:
@@ -324,18 +327,18 @@ class ItemCatalogTests(TestCase):
         self.create()
         self.create(name="Арбалет", description="Дальний бой", rarity="EPIC", is_active=False)
         self.create(
-            name="Зелье холода",
+            name="Гримуар холода",
             description="Замедляет",
-            category="CONSUMABLE",
+            category="SPELL",
             size="SMALL",
-            damage=None,
+            damage=2, mana_cost=1, effects=[],
         )
         for filters, names in (
-            ({"search": "ХоЛоДа"}, ["Зелье холода", "Клинок"]),
+            ({"search": "ХоЛоДа"}, ["Гримуар холода", "Клинок"]),
             ({"category": "WEAPON"}, ["Арбалет", "Клинок"]),
             ({"rarity": "EPIC"}, ["Арбалет"]),
             ({"is_active": "false"}, ["Арбалет"]),
-            ({"is_usable": "true"}, ["Зелье холода"]),
+            ({"is_usable": "true"}, ["Гримуар холода"]),
             ({"is_equippable": "true"}, ["Арбалет", "Клинок"]),
             ({"category": "WEAPON", "rarity": "RARE", "is_active": "true"}, ["Клинок"]),
         ):
@@ -343,7 +346,7 @@ class ItemCatalogTests(TestCase):
                 data = self.page(ordering="name", **filters)
                 self.assertEqual(data["count"], len(names))
                 self.assertEqual([row["name"] for row in data["results"]], names)
-        for page, name in enumerate(("Зелье холода", "Клинок"), start=1):
+        for page, name in enumerate(("Гримуар холода", "Клинок"), start=1):
             data = self.page(search="холода", ordering="-id", page=page, page_size=1)
             self.assertEqual(data["count"], 2)
             self.assertEqual([row["name"] for row in data["results"]], [name])

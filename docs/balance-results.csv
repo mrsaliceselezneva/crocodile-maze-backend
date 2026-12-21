@@ -1,289 +1,649 @@
 learned_after,monster,kind,intelligence,hero,initiative,tactic,wins,deaths,timeouts,win_pct,median_rounds,long_pct,median_hp_on_win,potions_used
 0,Мшистый слизень,MONSTER,STATIC,novice,hero,attack,1000,0,0,100,1,0,5,0
 0,Мшистый слизень,MONSTER,STATIC,novice,hero,potion,1000,0,0,100,1,0,5,36
+0,Мшистый слизень,MONSTER,STATIC,novice,hero,magic,1000,0,0,100,1,0,5,0
 0,Мшистый слизень,MONSTER,STATIC,novice,monster,attack,999,1,0,99.9,1,0,4,0
 0,Мшистый слизень,MONSTER,STATIC,novice,monster,potion,1000,0,0,100,1,0,4,191
+0,Мшистый слизень,MONSTER,STATIC,novice,monster,magic,1000,0,0,100,1,0,4,2
 0,Мшистый слизень,MONSTER,STATIC,trained,hero,attack,1000,0,0,100,1,0,7,0
 0,Мшистый слизень,MONSTER,STATIC,trained,hero,potion,1000,0,0,100,1,0,7,24
+0,Мшистый слизень,MONSTER,STATIC,trained,hero,magic,1000,0,0,100,1,0,7,1
 0,Мшистый слизень,MONSTER,STATIC,trained,monster,attack,1000,0,0,100,1,0,6,0
 0,Мшистый слизень,MONSTER,STATIC,trained,monster,potion,1000,0,0,100,1,0,7,127
+0,Мшистый слизень,MONSTER,STATIC,trained,monster,magic,1000,0,0,100,1,0,7,56
 0,Мшистый слизень,MONSTER,STATIC,veteran,hero,attack,1000,0,0,100,1,0,10,0
 0,Мшистый слизень,MONSTER,STATIC,veteran,hero,potion,1000,0,0,100,1,0,10,0
+0,Мшистый слизень,MONSTER,STATIC,veteran,hero,magic,1000,0,0,100,1,0,10,0
 0,Мшистый слизень,MONSTER,STATIC,veteran,monster,attack,1000,0,0,100,1,0,10,0
 0,Мшистый слизень,MONSTER,STATIC,veteran,monster,potion,1000,0,0,100,1,0,10,0
+0,Мшистый слизень,MONSTER,STATIC,veteran,monster,magic,1000,0,0,100,1,0,10,0
 0,Краб у ручья,MONSTER,STATIC,novice,hero,attack,1000,0,0,100,2,0,5,0
 0,Краб у ручья,MONSTER,STATIC,novice,hero,potion,1000,0,0,100,2,0,5,43
+0,Краб у ручья,MONSTER,STATIC,novice,hero,magic,1000,0,0,100,1,0,5,1
 0,Краб у ручья,MONSTER,STATIC,novice,monster,attack,1000,0,0,100,2,0,4,0
 0,Краб у ручья,MONSTER,STATIC,novice,monster,potion,1000,0,0,100,2,0,5,130
+0,Краб у ручья,MONSTER,STATIC,novice,monster,magic,1000,0,0,100,1,0,5,11
 0,Краб у ручья,MONSTER,STATIC,trained,hero,attack,1000,0,0,100,1,0,7,0
 0,Краб у ручья,MONSTER,STATIC,trained,hero,potion,1000,0,0,100,1,0,7,17
+0,Краб у ручья,MONSTER,STATIC,trained,hero,magic,1000,0,0,100,1,0,7,2
 0,Краб у ручья,MONSTER,STATIC,trained,monster,attack,1000,0,0,100,1,0,7,0
 0,Краб у ручья,MONSTER,STATIC,trained,monster,potion,1000,0,0,100,1,0,7,61
+0,Краб у ручья,MONSTER,STATIC,trained,monster,magic,1000,0,0,100,1,0,7,41
 0,Краб у ручья,MONSTER,STATIC,veteran,hero,attack,1000,0,0,100,1,0,10,0
 0,Краб у ручья,MONSTER,STATIC,veteran,hero,potion,1000,0,0,100,1,0,10,0
+0,Краб у ручья,MONSTER,STATIC,veteran,hero,magic,1000,0,0,100,1,0,10,0
 0,Краб у ручья,MONSTER,STATIC,veteran,monster,attack,1000,0,0,100,1,0,10,0
 0,Краб у ручья,MONSTER,STATIC,veteran,monster,potion,1000,0,0,100,1,0,10,4
-0,Лесной уж,MONSTER,MOBILE,novice,hero,attack,1000,0,0,100,1,0,5,0
-0,Лесной уж,MONSTER,MOBILE,novice,hero,potion,1000,0,0,100,1,0,5,38
-0,Лесной уж,MONSTER,MOBILE,novice,monster,attack,999,1,0,99.9,1,0,4,0
-0,Лесной уж,MONSTER,MOBILE,novice,monster,potion,1000,0,0,100,1,0,4,213
+0,Краб у ручья,MONSTER,STATIC,veteran,monster,magic,1000,0,0,100,1,0,10,0
+0,Лесной уж,MONSTER,MOBILE,novice,hero,attack,998,2,0,99.8,1,0,5,0
+0,Лесной уж,MONSTER,MOBILE,novice,hero,potion,999,1,0,99.9,1,0,5,49
+0,Лесной уж,MONSTER,MOBILE,novice,hero,magic,1000,0,0,100,1,0,5,0
+0,Лесной уж,MONSTER,MOBILE,novice,monster,attack,989,11,0,98.9,1,0,4,0
+0,Лесной уж,MONSTER,MOBILE,novice,monster,potion,995,5,0,99.5,1,0,4,305
+0,Лесной уж,MONSTER,MOBILE,novice,monster,magic,1000,0,0,100,1,0,4,2
 0,Лесной уж,MONSTER,MOBILE,trained,hero,attack,1000,0,0,100,1,0,7,0
-0,Лесной уж,MONSTER,MOBILE,trained,hero,potion,1000,0,0,100,1,0,7,27
+0,Лесной уж,MONSTER,MOBILE,trained,hero,potion,1000,0,0,100,1,0,7,32
+0,Лесной уж,MONSTER,MOBILE,trained,hero,magic,1000,0,0,100,1,0,7,1
 0,Лесной уж,MONSTER,MOBILE,trained,monster,attack,1000,0,0,100,1,0,6,0
-0,Лесной уж,MONSTER,MOBILE,trained,monster,potion,1000,0,0,100,1,0,7,143
+0,Лесной уж,MONSTER,MOBILE,trained,monster,potion,1000,0,0,100,1,0,6,221
+0,Лесной уж,MONSTER,MOBILE,trained,monster,magic,1000,0,0,100,1,0,6,69
 0,Лесной уж,MONSTER,MOBILE,veteran,hero,attack,1000,0,0,100,1,0,10,0
 0,Лесной уж,MONSTER,MOBILE,veteran,hero,potion,1000,0,0,100,1,0,10,0
+0,Лесной уж,MONSTER,MOBILE,veteran,hero,magic,1000,0,0,100,1,0,10,0
 0,Лесной уж,MONSTER,MOBILE,veteran,monster,attack,1000,0,0,100,1,0,10,0
-0,Лесной уж,MONSTER,MOBILE,veteran,monster,potion,1000,0,0,100,1,0,10,0
+0,Лесной уж,MONSTER,MOBILE,veteran,monster,potion,1000,0,0,100,1,0,10,3
+0,Лесной уж,MONSTER,MOBILE,veteran,monster,magic,1000,0,0,100,1,0,10,0
 0,Пещерная мышь,MONSTER,MOBILE,novice,hero,attack,984,16,0,98.4,2,0,4,0
 0,Пещерная мышь,MONSTER,MOBILE,novice,hero,potion,991,9,0,99.1,2,0,4,450
+0,Пещерная мышь,MONSTER,MOBILE,novice,hero,magic,1000,0,0,100,1,0,5,8
 0,Пещерная мышь,MONSTER,MOBILE,novice,monster,attack,892,108,0,89.2,2,0,3,0
 0,Пещерная мышь,MONSTER,MOBILE,novice,monster,potion,943,57,0,94.3,3,0,4,806
+0,Пещерная мышь,MONSTER,MOBILE,novice,monster,magic,999,1,0,99.9,1,0,4,107
 0,Пещерная мышь,MONSTER,MOBILE,trained,hero,attack,999,1,0,99.9,1,0,7,0
 0,Пещерная мышь,MONSTER,MOBILE,trained,hero,potion,1000,0,0,100,1,0,7,147
+0,Пещерная мышь,MONSTER,MOBILE,trained,hero,magic,1000,0,0,100,1,0,7,30
 0,Пещерная мышь,MONSTER,MOBILE,trained,monster,attack,997,3,0,99.7,1,0,6,0
 0,Пещерная мышь,MONSTER,MOBILE,trained,monster,potion,997,3,0,99.7,1,0,6,407
+0,Пещерная мышь,MONSTER,MOBILE,trained,monster,magic,1000,0,0,100,1,0,6,300
 0,Пещерная мышь,MONSTER,MOBILE,veteran,hero,attack,1000,0,0,100,1,0,10,0
 0,Пещерная мышь,MONSTER,MOBILE,veteran,hero,potion,1000,0,0,100,1,0,10,5
+0,Пещерная мышь,MONSTER,MOBILE,veteran,hero,magic,1000,0,0,100,1,0,10,0
 0,Пещерная мышь,MONSTER,MOBILE,veteran,monster,attack,1000,0,0,100,1,0,9,0
 0,Пещерная мышь,MONSTER,MOBILE,veteran,monster,potion,1000,0,0,100,1,0,9,53
-0,Ледяной жук,MONSTER,STATIC,novice,hero,attack,829,171,0,82.9,3,0,2,0
-0,Ледяной жук,MONSTER,STATIC,novice,hero,potion,890,110,0,89,4,0,4,829
-0,Ледяной жук,MONSTER,STATIC,novice,monster,attack,478,522,0,47.8,3,0,2,0
-0,Ледяной жук,MONSTER,STATIC,novice,monster,potion,716,284,0,71.6,4,0,3,956
+0,Пещерная мышь,MONSTER,MOBILE,veteran,monster,magic,1000,0,0,100,1,0,9,6
+0,Ледяной жук,MONSTER,STATIC,novice,hero,attack,810,190,0,81,3,0,2,0
+0,Ледяной жук,MONSTER,STATIC,novice,hero,potion,879,121,0,87.9,4,0,4,841
+0,Ледяной жук,MONSTER,STATIC,novice,hero,magic,998,2,0,99.8,1,0,5,113
+0,Ледяной жук,MONSTER,STATIC,novice,monster,attack,446,554,0,44.6,3,0,2,0
+0,Ледяной жук,MONSTER,STATIC,novice,monster,potion,680,320,0,68,4,0,2,957
+0,Ледяной жук,MONSTER,STATIC,novice,monster,magic,975,25,0,97.5,1,0,4,486
 0,Ледяной жук,MONSTER,STATIC,trained,hero,attack,983,17,0,98.3,2,0,5,0
-0,Ледяной жук,MONSTER,STATIC,trained,hero,potion,992,8,0,99.2,3,0,6,579
+0,Ледяной жук,MONSTER,STATIC,trained,hero,potion,991,9,0,99.1,3,0,6,579
+0,Ледяной жук,MONSTER,STATIC,trained,hero,magic,1000,0,0,100,1,0,7,118
 0,Ледяной жук,MONSTER,STATIC,trained,monster,attack,968,32,0,96.8,2,0,4,0
-0,Ледяной жук,MONSTER,STATIC,trained,monster,potion,982,18,0,98.2,3,0,5,953
+0,Ледяной жук,MONSTER,STATIC,trained,monster,potion,979,21,0,97.9,3,0,5,953
+0,Ледяной жук,MONSTER,STATIC,trained,monster,magic,991,9,0,99.1,2,0,6,594
 0,Ледяной жук,MONSTER,STATIC,veteran,hero,attack,1000,0,0,100,1,0,10,0
-0,Ледяной жук,MONSTER,STATIC,veteran,hero,potion,1000,0,0,100,1,0,10,23
-0,Ледяной жук,MONSTER,STATIC,veteran,monster,attack,1000,0,0,100,1,0,8,0
-0,Ледяной жук,MONSTER,STATIC,veteran,monster,potion,1000,0,0,100,1,0,9,339
+0,Ледяной жук,MONSTER,STATIC,veteran,hero,potion,1000,0,0,100,1,0,10,25
+0,Ледяной жук,MONSTER,STATIC,veteran,hero,magic,1000,0,0,100,1,0,10,0
+0,Ледяной жук,MONSTER,STATIC,veteran,monster,attack,1000,0,0,100,2,0,8,0
+0,Ледяной жук,MONSTER,STATIC,veteran,monster,potion,1000,0,0,100,2,0,9,418
+0,Ледяной жук,MONSTER,STATIC,veteran,monster,magic,1000,0,0,100,1,0,9,32
 0,Волк дозора,MONSTER,MOBILE,novice,hero,attack,894,106,0,89.4,3,0,3,0
 0,Волк дозора,MONSTER,MOBILE,novice,hero,potion,917,83,0,91.7,4,0,4,739
+0,Волк дозора,MONSTER,MOBILE,novice,hero,magic,999,1,0,99.9,1,0,5,73
 0,Волк дозора,MONSTER,MOBILE,novice,monster,attack,604,396,0,60.4,3,0,2,0
 0,Волк дозора,MONSTER,MOBILE,novice,monster,potion,785,215,0,78.5,4,0,3,927
+0,Волк дозора,MONSTER,MOBILE,novice,monster,magic,981,19,0,98.1,1,0,4,400
 0,Волк дозора,MONSTER,MOBILE,trained,hero,attack,995,5,0,99.5,2,0,6,0
 0,Волк дозора,MONSTER,MOBILE,trained,hero,potion,998,2,0,99.8,2,0,6,463
+0,Волк дозора,MONSTER,MOBILE,trained,hero,magic,1000,0,0,100,1,0,7,83
 0,Волк дозора,MONSTER,MOBILE,trained,monster,attack,984,16,0,98.4,2,0,4,0
 0,Волк дозора,MONSTER,MOBILE,trained,monster,potion,990,10,0,99,3,0,5,857
+0,Волк дозора,MONSTER,MOBILE,trained,monster,magic,998,2,0,99.8,2,0,6,483
 0,Волк дозора,MONSTER,MOBILE,veteran,hero,attack,1000,0,0,100,1,0,10,0
 0,Волк дозора,MONSTER,MOBILE,veteran,hero,potion,1000,0,0,100,1,0,10,18
+0,Волк дозора,MONSTER,MOBILE,veteran,hero,magic,1000,0,0,100,1,0,10,0
 0,Волк дозора,MONSTER,MOBILE,veteran,monster,attack,1000,0,0,100,1,0,8,0
 0,Волк дозора,MONSTER,MOBILE,veteran,monster,potion,1000,0,0,100,1,0,9,205
-0,Огненная сова,MONSTER,SMART,novice,hero,attack,794,206,0,79.4,4,0.4,3,0
-0,Огненная сова,MONSTER,SMART,novice,hero,potion,877,123,0,87.7,5,1.2,4,814
-0,Огненная сова,MONSTER,SMART,novice,monster,attack,562,438,0,56.2,4,0.1,2,0
-0,Огненная сова,MONSTER,SMART,novice,monster,potion,759,241,0,75.9,5,1.4,3,913
-0,Огненная сова,MONSTER,SMART,trained,hero,attack,993,7,0,99.3,3,0,5,0
+0,Волк дозора,MONSTER,MOBILE,veteran,monster,magic,1000,0,0,100,1,0,9,21
+0,Огненная сова,MONSTER,SMART,novice,hero,attack,793,207,0,79.3,4,0.4,3,0
+0,Огненная сова,MONSTER,SMART,novice,hero,potion,869,131,0,86.9,5,1.5,4,814
+0,Огненная сова,MONSTER,SMART,novice,hero,magic,996,4,0,99.6,1,0.3,5,277
+0,Огненная сова,MONSTER,SMART,novice,monster,attack,553,447,0,55.3,4,0.2,2,0
+0,Огненная сова,MONSTER,SMART,novice,monster,potion,748,252,0,74.8,5,1.7,3,912
+0,Огненная сова,MONSTER,SMART,novice,monster,magic,961,39,0,96.1,2,0.1,4,521
+0,Огненная сова,MONSTER,SMART,trained,hero,attack,994,6,0,99.4,3,0,5,0
 0,Огненная сова,MONSTER,SMART,trained,hero,potion,997,3,0,99.7,3,0.1,7,519
-0,Огненная сова,MONSTER,SMART,trained,monster,attack,965,35,0,96.5,3,0,5,0
-0,Огненная сова,MONSTER,SMART,trained,monster,potion,983,17,0,98.3,4,0,6,775
+0,Огненная сова,MONSTER,SMART,trained,hero,magic,1000,0,0,100,2,0,7,243
+0,Огненная сова,MONSTER,SMART,trained,monster,attack,962,38,0,96.2,3,0,5,0
+0,Огненная сова,MONSTER,SMART,trained,monster,potion,981,19,0,98.1,4,0.1,6,774
+0,Огненная сова,MONSTER,SMART,trained,monster,magic,999,1,0,99.9,2,0,6,547
 0,Огненная сова,MONSTER,SMART,veteran,hero,attack,1000,0,0,100,2,0,10,0
 0,Огненная сова,MONSTER,SMART,veteran,hero,potion,1000,0,0,100,2,0,10,26
+0,Огненная сова,MONSTER,SMART,veteran,hero,magic,1000,0,0,100,1,0,10,0
 0,Огненная сова,MONSTER,SMART,veteran,monster,attack,1000,0,0,100,2,0,8,0
-0,Огненная сова,MONSTER,SMART,veteran,monster,potion,1000,0,0,100,2,0,9,248
+0,Огненная сова,MONSTER,SMART,veteran,monster,potion,1000,0,0,100,2,0,9,270
+0,Огненная сова,MONSTER,SMART,veteran,monster,magic,1000,0,0,100,1,0,9,27
 0,Каменный привратник,MONSTER,SMART,novice,hero,attack,156,844,0,15.6,5,0,1,0
 0,Каменный привратник,MONSTER,SMART,novice,hero,potion,341,659,0,34.1,6,0.2,2,977
+0,Каменный привратник,MONSTER,SMART,novice,hero,magic,726,274,0,72.6,6,0,3,908
 0,Каменный привратник,MONSTER,SMART,novice,monster,attack,70,930,0,7,4,0,1,0
 0,Каменный привратник,MONSTER,SMART,novice,monster,potion,174,826,0,17.4,6,0.2,2,985
+0,Каменный привратник,MONSTER,SMART,novice,monster,magic,505,495,0,50.5,6,0,3,959
 0,Каменный привратник,MONSTER,SMART,trained,hero,attack,841,159,0,84.1,5,0,3,0
 0,Каменный привратник,MONSTER,SMART,trained,hero,potion,914,86,0,91.4,6,0,5,909
+0,Каменный привратник,MONSTER,SMART,trained,hero,magic,959,41,0,95.9,5,0,6,774
 0,Каменный привратник,MONSTER,SMART,trained,monster,attack,671,329,0,67.1,5,0,3,0
 0,Каменный привратник,MONSTER,SMART,trained,monster,potion,822,178,0,82.2,6,0.2,4,963
+0,Каменный привратник,MONSTER,SMART,trained,monster,magic,921,79,0,92.1,5,0,5,908
 0,Каменный привратник,MONSTER,SMART,veteran,hero,attack,1000,0,0,100,3,0,8,0
 0,Каменный привратник,MONSTER,SMART,veteran,hero,potion,1000,0,0,100,3,0,9,322
+0,Каменный привратник,MONSTER,SMART,veteran,hero,magic,1000,0,0,100,2,0,10,53
 0,Каменный привратник,MONSTER,SMART,veteran,monster,attack,998,2,0,99.8,3,0,7,0
 0,Каменный привратник,MONSTER,SMART,veteran,monster,potion,1000,0,0,100,4,0,9,592
+0,Каменный привратник,MONSTER,SMART,veteran,monster,magic,1000,0,0,100,2,0,9,202
 0,Шкатулка с зубами,MIMIC,STATIC,novice,hero,attack,984,16,0,98.4,2,0,4,0
 0,Шкатулка с зубами,MIMIC,STATIC,novice,hero,potion,991,9,0,99.1,2,0,4,450
+0,Шкатулка с зубами,MIMIC,STATIC,novice,hero,magic,1000,0,0,100,1,0,5,8
 0,Шкатулка с зубами,MIMIC,STATIC,novice,monster,attack,892,108,0,89.2,2,0,3,0
 0,Шкатулка с зубами,MIMIC,STATIC,novice,monster,potion,944,56,0,94.4,3,0,4,806
+0,Шкатулка с зубами,MIMIC,STATIC,novice,monster,magic,999,1,0,99.9,1,0,4,107
 0,Шкатулка с зубами,MIMIC,STATIC,trained,hero,attack,999,1,0,99.9,1,0,7,0
 0,Шкатулка с зубами,MIMIC,STATIC,trained,hero,potion,1000,0,0,100,1,0,7,147
+0,Шкатулка с зубами,MIMIC,STATIC,trained,hero,magic,1000,0,0,100,1,0,7,30
 0,Шкатулка с зубами,MIMIC,STATIC,trained,monster,attack,997,3,0,99.7,1,0,6,0
 0,Шкатулка с зубами,MIMIC,STATIC,trained,monster,potion,997,3,0,99.7,1,0,6,407
+0,Шкатулка с зубами,MIMIC,STATIC,trained,monster,magic,1000,0,0,100,1,0,6,300
 0,Шкатулка с зубами,MIMIC,STATIC,veteran,hero,attack,1000,0,0,100,1,0,10,0
 0,Шкатулка с зубами,MIMIC,STATIC,veteran,hero,potion,1000,0,0,100,1,0,10,5
+0,Шкатулка с зубами,MIMIC,STATIC,veteran,hero,magic,1000,0,0,100,1,0,10,0
 0,Шкатулка с зубами,MIMIC,STATIC,veteran,monster,attack,1000,0,0,100,1,0,9,0
 0,Шкатулка с зубами,MIMIC,STATIC,veteran,monster,potion,1000,0,0,100,1,0,9,53
-0,Сундук охотника,MIMIC,STATIC,novice,hero,attack,696,304,0,69.6,3,0,2,0
-0,Сундук охотника,MIMIC,STATIC,novice,hero,potion,785,215,0,78.5,4,0,3,914
-0,Сундук охотника,MIMIC,STATIC,novice,monster,attack,384,616,0,38.4,3,0,1,0
-0,Сундук охотника,MIMIC,STATIC,novice,monster,potion,573,427,0,57.3,4,0,2,975
-0,Сундук охотника,MIMIC,STATIC,trained,hero,attack,983,17,0,98.3,3,0,5,0
-0,Сундук охотника,MIMIC,STATIC,trained,hero,potion,991,9,0,99.1,4,0,6,676
-0,Сундук охотника,MIMIC,STATIC,trained,monster,attack,937,63,0,93.7,3,0,4,0
-0,Сундук охотника,MIMIC,STATIC,trained,monster,potion,963,37,0,96.3,4,0,5,900
+0,Шкатулка с зубами,MIMIC,STATIC,veteran,monster,magic,1000,0,0,100,1,0,9,6
+0,Сундук охотника,MIMIC,STATIC,novice,hero,attack,535,465,0,53.5,3,0,2,0
+0,Сундук охотника,MIMIC,STATIC,novice,hero,potion,637,363,0,63.7,4,0,3,918
+0,Сундук охотника,MIMIC,STATIC,novice,hero,magic,971,29,0,97.1,1,0,5,295
+0,Сундук охотника,MIMIC,STATIC,novice,monster,attack,221,779,0,22.1,3,0,1,0
+0,Сундук охотника,MIMIC,STATIC,novice,monster,potion,367,633,0,36.7,4,0,2,975
+0,Сундук охотника,MIMIC,STATIC,novice,monster,magic,868,132,0,86.8,2,0,4,662
+0,Сундук охотника,MIMIC,STATIC,trained,hero,attack,967,33,0,96.7,3,0,5,0
+0,Сундук охотника,MIMIC,STATIC,trained,hero,potion,979,21,0,97.9,4,0,6,688
+0,Сундук охотника,MIMIC,STATIC,trained,hero,magic,995,5,0,99.5,2,0,7,292
+0,Сундук охотника,MIMIC,STATIC,trained,monster,attack,861,139,0,86.1,3,0,3,0
+0,Сундук охотника,MIMIC,STATIC,trained,monster,potion,897,103,0,89.7,4,0,4,909
+0,Сундук охотника,MIMIC,STATIC,trained,monster,magic,975,25,0,97.5,3,0,6,685
 0,Сундук охотника,MIMIC,STATIC,veteran,hero,attack,1000,0,0,100,2,0,9,0
-0,Сундук охотника,MIMIC,STATIC,veteran,hero,potion,1000,0,0,100,2,0,9,59
-0,Сундук охотника,MIMIC,STATIC,veteran,monster,attack,1000,0,0,100,2,0,8,0
-0,Сундук охотника,MIMIC,STATIC,veteran,monster,potion,1000,0,0,100,2,0,9,415
+0,Сундук охотника,MIMIC,STATIC,veteran,hero,potion,1000,0,0,100,2,0,9,63
+0,Сундук охотника,MIMIC,STATIC,veteran,hero,magic,1000,0,0,100,1,0,10,1
+0,Сундук охотника,MIMIC,STATIC,veteran,monster,attack,1000,0,0,100,2,0,7,0
+0,Сундук охотника,MIMIC,STATIC,veteran,monster,potion,1000,0,0,100,2,0,9,530
+0,Сундук охотника,MIMIC,STATIC,veteran,monster,magic,1000,0,0,100,1,0,9,40
 0,Хранитель горна,MONSTER,BOSS,novice,hero,attack,118,882,0,11.8,2,0,1,0
-0,Хранитель горна,MONSTER,BOSS,novice,hero,potion,126,874,0,12.6,3,0,1,922
+0,Хранитель горна,MONSTER,BOSS,novice,hero,potion,125,875,0,12.5,3,0,1,922
+0,Хранитель горна,MONSTER,BOSS,novice,hero,magic,651,349,0,65.1,3,0,4,677
 0,Хранитель горна,MONSTER,BOSS,novice,monster,attack,24,976,0,2.4,2,0,1,0
-0,Хранитель горна,MONSTER,BOSS,novice,monster,potion,27,973,0,2.7,3,0,2,930
-0,Хранитель горна,MONSTER,BOSS,trained,hero,attack,626,374,0,62.6,3,0,3,0
-0,Хранитель горна,MONSTER,BOSS,trained,hero,potion,626,374,0,62.6,4,0,4,887
-0,Хранитель горна,MONSTER,BOSS,trained,monster,attack,362,638,0,36.2,3,0,2,0
-0,Хранитель горна,MONSTER,BOSS,trained,monster,potion,341,659,0,34.1,4,0,3,980
-0,Хранитель горна,MONSTER,BOSS,veteran,hero,attack,997,3,0,99.7,2,0,8,0
-0,Хранитель горна,MONSTER,BOSS,veteran,hero,potion,999,1,0,99.9,2,0,8,456
-0,Хранитель горна,MONSTER,BOSS,veteran,monster,attack,946,54,0,94.6,2,0,5,0
-0,Хранитель горна,MONSTER,BOSS,veteran,monster,potion,984,16,0,98.4,3,0,7,889
+0,Хранитель горна,MONSTER,BOSS,novice,monster,potion,26,974,0,2.6,3,0,2,931
+0,Хранитель горна,MONSTER,BOSS,novice,monster,magic,345,655,0,34.5,3,0,3,861
+0,Хранитель горна,MONSTER,BOSS,trained,hero,attack,620,380,0,62,3,0,3,0
+0,Хранитель горна,MONSTER,BOSS,trained,hero,potion,624,376,0,62.4,4,0,4,887
+0,Хранитель горна,MONSTER,BOSS,trained,hero,magic,839,161,0,83.9,3,0,6,598
+0,Хранитель горна,MONSTER,BOSS,trained,monster,attack,357,643,0,35.7,3,0,2,0
+0,Хранитель горна,MONSTER,BOSS,trained,monster,potion,336,664,0,33.6,4,0,3,980
+0,Хранитель горна,MONSTER,BOSS,trained,monster,magic,593,407,0,59.3,3,0,3,937
+0,Хранитель горна,MONSTER,BOSS,veteran,hero,attack,996,4,0,99.6,2,0,8,0
+0,Хранитель горна,MONSTER,BOSS,veteran,hero,potion,998,2,0,99.8,2,0,8,458
+0,Хранитель горна,MONSTER,BOSS,veteran,hero,magic,1000,0,0,100,1,0,10,40
+0,Хранитель горна,MONSTER,BOSS,veteran,monster,attack,943,57,0,94.3,2,0,5,0
+0,Хранитель горна,MONSTER,BOSS,veteran,monster,potion,979,21,0,97.9,3,0,6,890
+0,Хранитель горна,MONSTER,BOSS,veteran,monster,magic,999,1,0,99.9,1,0,8,332
 0,Королева инея,MONSTER,BOSS,novice,hero,attack,0,1000,0,0,2,0,,0
 0,Королева инея,MONSTER,BOSS,novice,hero,potion,0,1000,0,0,3,0,,910
+0,Королева инея,MONSTER,BOSS,novice,hero,magic,0,1000,0,0,4,0,,923
 0,Королева инея,MONSTER,BOSS,novice,monster,attack,0,1000,0,0,2,0,,0
 0,Королева инея,MONSTER,BOSS,novice,monster,potion,0,1000,0,0,3,0,,901
+0,Королева инея,MONSTER,BOSS,novice,monster,magic,0,1000,0,0,3,0,,902
 0,Королева инея,MONSTER,BOSS,trained,hero,attack,17,983,0,1.7,4,0.2,2,0
-0,Королева инея,MONSTER,BOSS,trained,hero,potion,12,988,0,1.2,5,0.4,1.5,996
+0,Королева инея,MONSTER,BOSS,trained,hero,potion,12,988,0,1.2,5,0.4,1,996
+0,Королева инея,MONSTER,BOSS,trained,hero,magic,40,960,0,4,5,0.5,2,995
 0,Королева инея,MONSTER,BOSS,trained,monster,attack,6,994,0,0.6,3,0,1.5,0
 0,Королева инея,MONSTER,BOSS,trained,monster,potion,5,995,0,0.5,4,0.5,3,996
-0,Королева инея,MONSTER,BOSS,veteran,hero,attack,573,427,0,57.3,5,0,3,0
-0,Королева инея,MONSTER,BOSS,veteran,hero,potion,736,264,0,73.6,6,0.1,4,977
-0,Королева инея,MONSTER,BOSS,veteran,monster,attack,256,744,0,25.6,5,0,2,0
-0,Королева инея,MONSTER,BOSS,veteran,monster,potion,471,529,0,47.1,6,0,3,999
+0,Королева инея,MONSTER,BOSS,trained,monster,magic,19,981,0,1.9,4,0.3,2,997
+0,Королева инея,MONSTER,BOSS,veteran,hero,attack,533,467,0,53.3,5,0.1,3,0
+0,Королева инея,MONSTER,BOSS,veteran,hero,potion,695,305,0,69.5,6,0.1,4,978
+0,Королева инея,MONSTER,BOSS,veteran,hero,magic,966,34,0,96.6,4,0,8,704
+0,Королева инея,MONSTER,BOSS,veteran,monster,attack,228,772,0,22.8,5,0,2,0
+0,Королева инея,MONSTER,BOSS,veteran,monster,potion,408,592,0,40.8,6,0,3,999
+0,Королева инея,MONSTER,BOSS,veteran,monster,magic,845,155,0,84.5,4,0,5,891
+0,Огонёк,MONSTER,MOBILE,novice,hero,attack,975,25,0,97.5,3,0,4,0
+0,Огонёк,MONSTER,MOBILE,novice,hero,potion,995,5,0,99.5,3,0,4,488
+0,Огонёк,MONSTER,MOBILE,novice,hero,magic,1000,0,0,100,1,0,5,35
+0,Огонёк,MONSTER,MOBILE,novice,monster,attack,914,86,0,91.4,3,0,3,0
+0,Огонёк,MONSTER,MOBILE,novice,monster,potion,975,25,0,97.5,4,0,4,770
+0,Огонёк,MONSTER,MOBILE,novice,monster,magic,1000,0,0,100,1,0,4,197
+0,Огонёк,MONSTER,MOBILE,trained,hero,attack,998,2,0,99.8,2,0,6,0
+0,Огонёк,MONSTER,MOBILE,trained,hero,potion,1000,0,0,100,2,0,7,206
+0,Огонёк,MONSTER,MOBILE,trained,hero,magic,1000,0,0,100,1,0,7,34
+0,Огонёк,MONSTER,MOBILE,trained,monster,attack,1000,0,0,100,2,0,5,0
+0,Огонёк,MONSTER,MOBILE,trained,monster,potion,1000,0,0,100,3,0,6,527
+0,Огонёк,MONSTER,MOBILE,trained,monster,magic,1000,0,0,100,1,0,6,221
+0,Огонёк,MONSTER,MOBILE,veteran,hero,attack,1000,0,0,100,1,0,10,0
+0,Огонёк,MONSTER,MOBILE,veteran,hero,potion,1000,0,0,100,1,0,10,9
+0,Огонёк,MONSTER,MOBILE,veteran,hero,magic,1000,0,0,100,1,0,10,0
+0,Огонёк,MONSTER,MOBILE,veteran,monster,attack,1000,0,0,100,1,0,9,0
+0,Огонёк,MONSTER,MOBILE,veteran,monster,potion,1000,0,0,100,1,0,9,68
+0,Огонёк,MONSTER,MOBILE,veteran,monster,magic,1000,0,0,100,1,0,9,3
+0,Изумрудный скорпион,MONSTER,MOBILE,novice,hero,attack,552,448,0,55.2,3,0,2,0
+0,Изумрудный скорпион,MONSTER,MOBILE,novice,hero,potion,691,309,0,69.1,5,0,3,902
+0,Изумрудный скорпион,MONSTER,MOBILE,novice,hero,magic,957,43,0,95.7,2,0,4,449
+0,Изумрудный скорпион,MONSTER,MOBILE,novice,monster,attack,278,722,0,27.8,3,0,2,0
+0,Изумрудный скорпион,MONSTER,MOBILE,novice,monster,potion,475,525,0,47.5,5,0,2,958
+0,Изумрудный скорпион,MONSTER,MOBILE,novice,monster,magic,880,120,0,88,3,0,4,744
+0,Изумрудный скорпион,MONSTER,MOBILE,trained,hero,attack,952,48,0,95.2,3,0,5,0
+0,Изумрудный скорпион,MONSTER,MOBILE,trained,hero,potion,979,21,0,97.9,4,0,6,611
+0,Изумрудный скорпион,MONSTER,MOBILE,trained,hero,magic,999,1,0,99.9,2,0,7,331
+0,Изумрудный скорпион,MONSTER,MOBILE,trained,monster,attack,902,98,0,90.2,3,0,4,0
+0,Изумрудный скорпион,MONSTER,MOBILE,trained,monster,potion,950,50,0,95,4,0,5,857
+0,Изумрудный скорпион,MONSTER,MOBILE,trained,monster,magic,985,15,0,98.5,3,0,6,623
+0,Изумрудный скорпион,MONSTER,MOBILE,veteran,hero,attack,1000,0,0,100,2,0,9,0
+0,Изумрудный скорпион,MONSTER,MOBILE,veteran,hero,potion,1000,0,0,100,2,0,9,58
+0,Изумрудный скорпион,MONSTER,MOBILE,veteran,hero,magic,1000,0,0,100,1,0,10,4
+0,Изумрудный скорпион,MONSTER,MOBILE,veteran,monster,attack,1000,0,0,100,2,0,8,0
+0,Изумрудный скорпион,MONSTER,MOBILE,veteran,monster,potion,1000,0,0,100,2,0,9,437
+0,Изумрудный скорпион,MONSTER,MOBILE,veteran,monster,magic,1000,0,0,100,1,0,9,38
+0,Призрак стужи,MONSTER,SMART,novice,hero,attack,165,835,0,16.5,3,0,1,0
+0,Призрак стужи,MONSTER,SMART,novice,hero,potion,298,702,0,29.8,5,0,2,988
+0,Призрак стужи,MONSTER,SMART,novice,hero,magic,724,276,0,72.4,4,0,3,878
+0,Призрак стужи,MONSTER,SMART,novice,monster,attack,44,956,0,4.4,3,0,1,0
+0,Призрак стужи,MONSTER,SMART,novice,monster,potion,125,875,0,12.5,5,0,2,983
+0,Призрак стужи,MONSTER,SMART,novice,monster,magic,519,481,0,51.9,4,0,2,946
+0,Призрак стужи,MONSTER,SMART,trained,hero,attack,844,156,0,84.4,4,0,3,0
+0,Призрак стужи,MONSTER,SMART,trained,hero,potion,904,96,0,90.4,5,0,4,915
+0,Призрак стужи,MONSTER,SMART,trained,hero,magic,971,29,0,97.1,4,0,6,760
+0,Призрак стужи,MONSTER,SMART,trained,monster,attack,655,345,0,65.5,4,0,2,0
+0,Призрак стужи,MONSTER,SMART,trained,monster,potion,796,204,0,79.6,5,0,3,986
+0,Призрак стужи,MONSTER,SMART,trained,monster,magic,923,77,0,92.3,4,0,4,923
+0,Призрак стужи,MONSTER,SMART,veteran,hero,attack,1000,0,0,100,3,0,8,0
+0,Призрак стужи,MONSTER,SMART,veteran,hero,potion,1000,0,0,100,3,0,9,375
+0,Призрак стужи,MONSTER,SMART,veteran,hero,magic,1000,0,0,100,2,0,10,23
+0,Призрак стужи,MONSTER,SMART,veteran,monster,attack,999,1,0,99.9,3,0,7,0
+0,Призрак стужи,MONSTER,SMART,veteran,monster,potion,1000,0,0,100,3,0,8,713
+0,Призрак стужи,MONSTER,SMART,veteran,monster,magic,1000,0,0,100,2,0,9,186
+0,Голодный гримуар,MIMIC,STATIC,novice,hero,attack,342,658,0,34.2,4,0,2,0
+0,Голодный гримуар,MIMIC,STATIC,novice,hero,potion,519,481,0,51.9,5,0,2,953
+0,Голодный гримуар,MIMIC,STATIC,novice,hero,magic,882,118,0,88.2,4,0,4,674
+0,Голодный гримуар,MIMIC,STATIC,novice,monster,attack,142,858,0,14.2,4,0,1,0
+0,Голодный гримуар,MIMIC,STATIC,novice,monster,potion,294,706,0,29.4,5,0,2,974
+0,Голодный гримуар,MIMIC,STATIC,novice,monster,magic,736,264,0,73.6,4,0,3,866
+0,Голодный гримуар,MIMIC,STATIC,trained,hero,attack,904,96,0,90.4,3,0,4,0
+0,Голодный гримуар,MIMIC,STATIC,trained,hero,potion,948,52,0,94.8,4,0,5,810
+0,Голодный гримуар,MIMIC,STATIC,trained,hero,magic,984,16,0,98.4,3,0,6,524
+0,Голодный гримуар,MIMIC,STATIC,trained,monster,attack,812,188,0,81.2,3,0,3,0
+0,Голодный гримуар,MIMIC,STATIC,trained,monster,potion,897,103,0,89.7,4,0,4,937
+0,Голодный гримуар,MIMIC,STATIC,trained,monster,magic,943,57,0,94.3,3,0,5,817
+0,Голодный гримуар,MIMIC,STATIC,veteran,hero,attack,1000,0,0,100,2,0,9,0
+0,Голодный гримуар,MIMIC,STATIC,veteran,hero,potion,1000,0,0,100,2,0,9,174
+0,Голодный гримуар,MIMIC,STATIC,veteran,hero,magic,1000,0,0,100,1,0,10,16
+0,Голодный гримуар,MIMIC,STATIC,veteran,monster,attack,1000,0,0,100,2,0,7,0
+0,Голодный гримуар,MIMIC,STATIC,veteran,monster,potion,1000,0,0,100,3,0,8,550
+0,Голодный гримуар,MIMIC,STATIC,veteran,monster,magic,1000,0,0,100,1,0,9,84
+0,Владыка бури,MONSTER,BOSS,novice,hero,attack,0,1000,0,0,2,0,,0
+0,Владыка бури,MONSTER,BOSS,novice,hero,potion,0,1000,0,0,3,0,,894
+0,Владыка бури,MONSTER,BOSS,novice,hero,magic,0,1000,0,0,3,0,,912
+0,Владыка бури,MONSTER,BOSS,novice,monster,attack,0,1000,0,0,2,0,,0
+0,Владыка бури,MONSTER,BOSS,novice,monster,potion,0,1000,0,0,3,0,,917
+0,Владыка бури,MONSTER,BOSS,novice,monster,magic,0,1000,0,0,3,0,,920
+0,Владыка бури,MONSTER,BOSS,trained,hero,attack,0,1000,0,0,3,0,,0
+0,Владыка бури,MONSTER,BOSS,trained,hero,potion,0,1000,0,0,4,0,,998
+0,Владыка бури,MONSTER,BOSS,trained,hero,magic,1,999,0,0.1,4,0,2,997
+0,Владыка бури,MONSTER,BOSS,trained,monster,attack,0,1000,0,0,3,0,,0
+0,Владыка бури,MONSTER,BOSS,trained,monster,potion,0,1000,0,0,4,0,,998
+0,Владыка бури,MONSTER,BOSS,trained,monster,magic,0,1000,0,0,4,0,,998
+0,Владыка бури,MONSTER,BOSS,veteran,hero,attack,36,964,0,3.6,4,0,2,0
+0,Владыка бури,MONSTER,BOSS,veteran,hero,potion,83,917,0,8.3,5,0,2,1000
+0,Владыка бури,MONSTER,BOSS,veteran,hero,magic,494,506,0,49.4,5,0,4,973
+0,Владыка бури,MONSTER,BOSS,veteran,monster,attack,7,993,0,0.7,4,0,1,0
+0,Владыка бури,MONSTER,BOSS,veteran,monster,potion,18,982,0,1.8,5,0,1.5,999
+0,Владыка бури,MONSTER,BOSS,veteran,monster,magic,219,781,0,21.9,5,0,3,996
+0,Лисий стрелок,MONSTER,SMART,novice,hero,attack,64,936,0,6.4,4,0,1,0
+0,Лисий стрелок,MONSTER,SMART,novice,hero,potion,145,855,0,14.5,5,0,2,981
+0,Лисий стрелок,MONSTER,SMART,novice,hero,magic,429,571,0,42.9,5,0,2,931
+0,Лисий стрелок,MONSTER,SMART,novice,monster,attack,26,974,0,2.6,4,0,1,0
+0,Лисий стрелок,MONSTER,SMART,novice,monster,potion,54,946,0,5.4,5,0,1,987
+0,Лисий стрелок,MONSTER,SMART,novice,monster,magic,268,732,0,26.8,5,0,2,970
+0,Лисий стрелок,MONSTER,SMART,trained,hero,attack,606,394,0,60.6,4,0,3,0
+0,Лисий стрелок,MONSTER,SMART,trained,hero,potion,696,304,0,69.6,6,0,4,937
+0,Лисий стрелок,MONSTER,SMART,trained,hero,magic,825,175,0,82.5,5,0,5,832
+0,Лисий стрелок,MONSTER,SMART,trained,monster,attack,389,611,0,38.9,5,0,2,0
+0,Лисий стрелок,MONSTER,SMART,trained,monster,potion,524,476,0,52.4,6,0.2,3,973
+0,Лисий стрелок,MONSTER,SMART,trained,monster,magic,688,312,0,68.8,5,0.1,4,928
+0,Лисий стрелок,MONSTER,SMART,veteran,hero,attack,994,6,0,99.4,3,0,8,0
+0,Лисий стрелок,MONSTER,SMART,veteran,hero,potion,1000,0,0,100,4,0,9,472
+0,Лисий стрелок,MONSTER,SMART,veteran,hero,magic,1000,0,0,100,2,0,10,95
+0,Лисий стрелок,MONSTER,SMART,veteran,monster,attack,982,18,0,98.2,3,0,6,0
+0,Лисий стрелок,MONSTER,SMART,veteran,monster,potion,998,2,0,99.8,4,0,8,739
+0,Лисий стрелок,MONSTER,SMART,veteran,monster,magic,1000,0,0,100,2,0,9,344
 10,Мшистый слизень,MONSTER,STATIC,novice,hero,attack,1000,0,0,100,1,0,5,0
 10,Мшистый слизень,MONSTER,STATIC,novice,hero,potion,1000,0,0,100,1,0,5,36
+10,Мшистый слизень,MONSTER,STATIC,novice,hero,magic,1000,0,0,100,1,0,5,0
 10,Мшистый слизень,MONSTER,STATIC,novice,monster,attack,999,1,0,99.9,1,0,4,0
 10,Мшистый слизень,MONSTER,STATIC,novice,monster,potion,1000,0,0,100,1,0,4,191
+10,Мшистый слизень,MONSTER,STATIC,novice,monster,magic,1000,0,0,100,1,0,4,2
 10,Мшистый слизень,MONSTER,STATIC,trained,hero,attack,1000,0,0,100,1,0,7,0
 10,Мшистый слизень,MONSTER,STATIC,trained,hero,potion,1000,0,0,100,1,0,7,24
+10,Мшистый слизень,MONSTER,STATIC,trained,hero,magic,1000,0,0,100,1,0,7,1
 10,Мшистый слизень,MONSTER,STATIC,trained,monster,attack,1000,0,0,100,1,0,6,0
 10,Мшистый слизень,MONSTER,STATIC,trained,monster,potion,1000,0,0,100,1,0,7,127
+10,Мшистый слизень,MONSTER,STATIC,trained,monster,magic,1000,0,0,100,1,0,7,56
 10,Мшистый слизень,MONSTER,STATIC,veteran,hero,attack,1000,0,0,100,1,0,10,0
 10,Мшистый слизень,MONSTER,STATIC,veteran,hero,potion,1000,0,0,100,1,0,10,0
+10,Мшистый слизень,MONSTER,STATIC,veteran,hero,magic,1000,0,0,100,1,0,10,0
 10,Мшистый слизень,MONSTER,STATIC,veteran,monster,attack,1000,0,0,100,1,0,10,0
 10,Мшистый слизень,MONSTER,STATIC,veteran,monster,potion,1000,0,0,100,1,0,10,0
+10,Мшистый слизень,MONSTER,STATIC,veteran,monster,magic,1000,0,0,100,1,0,10,0
 10,Краб у ручья,MONSTER,STATIC,novice,hero,attack,1000,0,0,100,2,0,5,0
 10,Краб у ручья,MONSTER,STATIC,novice,hero,potion,1000,0,0,100,2,0,5,43
+10,Краб у ручья,MONSTER,STATIC,novice,hero,magic,1000,0,0,100,1,0,5,1
 10,Краб у ручья,MONSTER,STATIC,novice,monster,attack,1000,0,0,100,2,0,4,0
 10,Краб у ручья,MONSTER,STATIC,novice,monster,potion,1000,0,0,100,2,0,5,130
+10,Краб у ручья,MONSTER,STATIC,novice,monster,magic,1000,0,0,100,1,0,5,11
 10,Краб у ручья,MONSTER,STATIC,trained,hero,attack,1000,0,0,100,1,0,7,0
 10,Краб у ручья,MONSTER,STATIC,trained,hero,potion,1000,0,0,100,1,0,7,17
+10,Краб у ручья,MONSTER,STATIC,trained,hero,magic,1000,0,0,100,1,0,7,2
 10,Краб у ручья,MONSTER,STATIC,trained,monster,attack,1000,0,0,100,1,0,7,0
 10,Краб у ручья,MONSTER,STATIC,trained,monster,potion,1000,0,0,100,1,0,7,61
+10,Краб у ручья,MONSTER,STATIC,trained,monster,magic,1000,0,0,100,1,0,7,41
 10,Краб у ручья,MONSTER,STATIC,veteran,hero,attack,1000,0,0,100,1,0,10,0
 10,Краб у ручья,MONSTER,STATIC,veteran,hero,potion,1000,0,0,100,1,0,10,0
+10,Краб у ручья,MONSTER,STATIC,veteran,hero,magic,1000,0,0,100,1,0,10,0
 10,Краб у ручья,MONSTER,STATIC,veteran,monster,attack,1000,0,0,100,1,0,10,0
 10,Краб у ручья,MONSTER,STATIC,veteran,monster,potion,1000,0,0,100,1,0,10,4
-10,Лесной уж,MONSTER,MOBILE,novice,hero,attack,1000,0,0,100,1,0,5,0
-10,Лесной уж,MONSTER,MOBILE,novice,hero,potion,1000,0,0,100,1,0,5,38
-10,Лесной уж,MONSTER,MOBILE,novice,monster,attack,999,1,0,99.9,1,0,4,0
-10,Лесной уж,MONSTER,MOBILE,novice,monster,potion,1000,0,0,100,1,0,4,213
+10,Краб у ручья,MONSTER,STATIC,veteran,monster,magic,1000,0,0,100,1,0,10,0
+10,Лесной уж,MONSTER,MOBILE,novice,hero,attack,998,2,0,99.8,1,0,5,0
+10,Лесной уж,MONSTER,MOBILE,novice,hero,potion,999,1,0,99.9,1,0,5,49
+10,Лесной уж,MONSTER,MOBILE,novice,hero,magic,1000,0,0,100,1,0,5,0
+10,Лесной уж,MONSTER,MOBILE,novice,monster,attack,989,11,0,98.9,1,0,4,0
+10,Лесной уж,MONSTER,MOBILE,novice,monster,potion,995,5,0,99.5,1,0,4,305
+10,Лесной уж,MONSTER,MOBILE,novice,monster,magic,1000,0,0,100,1,0,4,2
 10,Лесной уж,MONSTER,MOBILE,trained,hero,attack,1000,0,0,100,1,0,7,0
-10,Лесной уж,MONSTER,MOBILE,trained,hero,potion,1000,0,0,100,1,0,7,27
+10,Лесной уж,MONSTER,MOBILE,trained,hero,potion,1000,0,0,100,1,0,7,32
+10,Лесной уж,MONSTER,MOBILE,trained,hero,magic,1000,0,0,100,1,0,7,1
 10,Лесной уж,MONSTER,MOBILE,trained,monster,attack,1000,0,0,100,1,0,6,0
-10,Лесной уж,MONSTER,MOBILE,trained,monster,potion,1000,0,0,100,1,0,7,143
+10,Лесной уж,MONSTER,MOBILE,trained,monster,potion,1000,0,0,100,1,0,6,221
+10,Лесной уж,MONSTER,MOBILE,trained,monster,magic,1000,0,0,100,1,0,6,69
 10,Лесной уж,MONSTER,MOBILE,veteran,hero,attack,1000,0,0,100,1,0,10,0
 10,Лесной уж,MONSTER,MOBILE,veteran,hero,potion,1000,0,0,100,1,0,10,0
+10,Лесной уж,MONSTER,MOBILE,veteran,hero,magic,1000,0,0,100,1,0,10,0
 10,Лесной уж,MONSTER,MOBILE,veteran,monster,attack,1000,0,0,100,1,0,10,0
-10,Лесной уж,MONSTER,MOBILE,veteran,monster,potion,1000,0,0,100,1,0,10,0
+10,Лесной уж,MONSTER,MOBILE,veteran,monster,potion,1000,0,0,100,1,0,10,3
+10,Лесной уж,MONSTER,MOBILE,veteran,monster,magic,1000,0,0,100,1,0,10,0
 10,Пещерная мышь,MONSTER,MOBILE,novice,hero,attack,984,16,0,98.4,2,0,4,0
 10,Пещерная мышь,MONSTER,MOBILE,novice,hero,potion,991,9,0,99.1,2,0,4,450
+10,Пещерная мышь,MONSTER,MOBILE,novice,hero,magic,1000,0,0,100,1,0,5,8
 10,Пещерная мышь,MONSTER,MOBILE,novice,monster,attack,892,108,0,89.2,2,0,3,0
 10,Пещерная мышь,MONSTER,MOBILE,novice,monster,potion,943,57,0,94.3,3,0,4,806
+10,Пещерная мышь,MONSTER,MOBILE,novice,monster,magic,999,1,0,99.9,1,0,4,107
 10,Пещерная мышь,MONSTER,MOBILE,trained,hero,attack,999,1,0,99.9,1,0,7,0
 10,Пещерная мышь,MONSTER,MOBILE,trained,hero,potion,1000,0,0,100,1,0,7,147
+10,Пещерная мышь,MONSTER,MOBILE,trained,hero,magic,1000,0,0,100,1,0,7,30
 10,Пещерная мышь,MONSTER,MOBILE,trained,monster,attack,997,3,0,99.7,1,0,6,0
 10,Пещерная мышь,MONSTER,MOBILE,trained,monster,potion,997,3,0,99.7,1,0,6,407
+10,Пещерная мышь,MONSTER,MOBILE,trained,monster,magic,1000,0,0,100,1,0,6,300
 10,Пещерная мышь,MONSTER,MOBILE,veteran,hero,attack,1000,0,0,100,1,0,10,0
 10,Пещерная мышь,MONSTER,MOBILE,veteran,hero,potion,1000,0,0,100,1,0,10,5
+10,Пещерная мышь,MONSTER,MOBILE,veteran,hero,magic,1000,0,0,100,1,0,10,0
 10,Пещерная мышь,MONSTER,MOBILE,veteran,monster,attack,1000,0,0,100,1,0,9,0
 10,Пещерная мышь,MONSTER,MOBILE,veteran,monster,potion,1000,0,0,100,1,0,9,53
-10,Ледяной жук,MONSTER,STATIC,novice,hero,attack,829,171,0,82.9,3,0,2,0
-10,Ледяной жук,MONSTER,STATIC,novice,hero,potion,890,110,0,89,4,0,4,829
-10,Ледяной жук,MONSTER,STATIC,novice,monster,attack,478,522,0,47.8,3,0,2,0
-10,Ледяной жук,MONSTER,STATIC,novice,monster,potion,716,284,0,71.6,4,0,3,956
+10,Пещерная мышь,MONSTER,MOBILE,veteran,monster,magic,1000,0,0,100,1,0,9,6
+10,Ледяной жук,MONSTER,STATIC,novice,hero,attack,810,190,0,81,3,0,2,0
+10,Ледяной жук,MONSTER,STATIC,novice,hero,potion,879,121,0,87.9,4,0,4,841
+10,Ледяной жук,MONSTER,STATIC,novice,hero,magic,998,2,0,99.8,1,0,5,113
+10,Ледяной жук,MONSTER,STATIC,novice,monster,attack,446,554,0,44.6,3,0,2,0
+10,Ледяной жук,MONSTER,STATIC,novice,monster,potion,680,320,0,68,4,0,2,957
+10,Ледяной жук,MONSTER,STATIC,novice,monster,magic,975,25,0,97.5,1,0,4,486
 10,Ледяной жук,MONSTER,STATIC,trained,hero,attack,983,17,0,98.3,2,0,5,0
-10,Ледяной жук,MONSTER,STATIC,trained,hero,potion,992,8,0,99.2,3,0,6,579
+10,Ледяной жук,MONSTER,STATIC,trained,hero,potion,991,9,0,99.1,3,0,6,579
+10,Ледяной жук,MONSTER,STATIC,trained,hero,magic,1000,0,0,100,1,0,7,118
 10,Ледяной жук,MONSTER,STATIC,trained,monster,attack,968,32,0,96.8,2,0,4,0
-10,Ледяной жук,MONSTER,STATIC,trained,monster,potion,982,18,0,98.2,3,0,5,953
+10,Ледяной жук,MONSTER,STATIC,trained,monster,potion,979,21,0,97.9,3,0,5,953
+10,Ледяной жук,MONSTER,STATIC,trained,monster,magic,991,9,0,99.1,2,0,6,594
 10,Ледяной жук,MONSTER,STATIC,veteran,hero,attack,1000,0,0,100,1,0,10,0
-10,Ледяной жук,MONSTER,STATIC,veteran,hero,potion,1000,0,0,100,1,0,10,23
-10,Ледяной жук,MONSTER,STATIC,veteran,monster,attack,1000,0,0,100,1,0,8,0
-10,Ледяной жук,MONSTER,STATIC,veteran,monster,potion,1000,0,0,100,1,0,9,339
+10,Ледяной жук,MONSTER,STATIC,veteran,hero,potion,1000,0,0,100,1,0,10,25
+10,Ледяной жук,MONSTER,STATIC,veteran,hero,magic,1000,0,0,100,1,0,10,0
+10,Ледяной жук,MONSTER,STATIC,veteran,monster,attack,1000,0,0,100,2,0,8,0
+10,Ледяной жук,MONSTER,STATIC,veteran,monster,potion,1000,0,0,100,2,0,9,418
+10,Ледяной жук,MONSTER,STATIC,veteran,monster,magic,1000,0,0,100,1,0,9,32
 10,Волк дозора,MONSTER,MOBILE,novice,hero,attack,894,106,0,89.4,3,0,3,0
 10,Волк дозора,MONSTER,MOBILE,novice,hero,potion,917,83,0,91.7,4,0,4,739
+10,Волк дозора,MONSTER,MOBILE,novice,hero,magic,999,1,0,99.9,1,0,5,73
 10,Волк дозора,MONSTER,MOBILE,novice,monster,attack,604,396,0,60.4,3,0,2,0
 10,Волк дозора,MONSTER,MOBILE,novice,monster,potion,785,215,0,78.5,4,0,3,927
+10,Волк дозора,MONSTER,MOBILE,novice,monster,magic,981,19,0,98.1,1,0,4,400
 10,Волк дозора,MONSTER,MOBILE,trained,hero,attack,995,5,0,99.5,2,0,6,0
 10,Волк дозора,MONSTER,MOBILE,trained,hero,potion,998,2,0,99.8,2,0,6,463
+10,Волк дозора,MONSTER,MOBILE,trained,hero,magic,1000,0,0,100,1,0,7,83
 10,Волк дозора,MONSTER,MOBILE,trained,monster,attack,984,16,0,98.4,2,0,4,0
 10,Волк дозора,MONSTER,MOBILE,trained,monster,potion,990,10,0,99,3,0,5,857
+10,Волк дозора,MONSTER,MOBILE,trained,monster,magic,998,2,0,99.8,2,0,6,483
 10,Волк дозора,MONSTER,MOBILE,veteran,hero,attack,1000,0,0,100,1,0,10,0
 10,Волк дозора,MONSTER,MOBILE,veteran,hero,potion,1000,0,0,100,1,0,10,18
+10,Волк дозора,MONSTER,MOBILE,veteran,hero,magic,1000,0,0,100,1,0,10,0
 10,Волк дозора,MONSTER,MOBILE,veteran,monster,attack,1000,0,0,100,1,0,8,0
 10,Волк дозора,MONSTER,MOBILE,veteran,monster,potion,1000,0,0,100,1,0,9,205
-10,Огненная сова,MONSTER,SMART,novice,hero,attack,767,233,0,76.7,4,0.2,2,0
-10,Огненная сова,MONSTER,SMART,novice,hero,potion,839,161,0,83.9,5,0.3,3,877
-10,Огненная сова,MONSTER,SMART,novice,monster,attack,430,570,0,43,3,0,2,0
-10,Огненная сова,MONSTER,SMART,novice,monster,potion,646,354,0,64.6,5,1,3,954
-10,Огненная сова,MONSTER,SMART,trained,hero,attack,986,14,0,98.6,3,0,5,0
-10,Огненная сова,MONSTER,SMART,trained,hero,potion,992,8,0,99.2,4,0.1,6,659
-10,Огненная сова,MONSTER,SMART,trained,monster,attack,942,58,0,94.2,3,0,4,0
-10,Огненная сова,MONSTER,SMART,trained,monster,potion,977,23,0,97.7,4,0,5,860
+10,Волк дозора,MONSTER,MOBILE,veteran,monster,magic,1000,0,0,100,1,0,9,21
+10,Огненная сова,MONSTER,SMART,novice,hero,attack,769,231,0,76.9,4,0.3,2,0
+10,Огненная сова,MONSTER,SMART,novice,hero,potion,839,161,0,83.9,5,0.8,3,855
+10,Огненная сова,MONSTER,SMART,novice,hero,magic,993,7,0,99.3,1,0.1,5,318
+10,Огненная сова,MONSTER,SMART,novice,monster,attack,436,564,0,43.6,3,0.2,2,0
+10,Огненная сова,MONSTER,SMART,novice,monster,potion,652,348,0,65.2,5,1.5,3,948
+10,Огненная сова,MONSTER,SMART,novice,monster,magic,947,53,0,94.7,2,0,4,640
+10,Огненная сова,MONSTER,SMART,trained,hero,attack,988,12,0,98.8,3,0,5,0
+10,Огненная сова,MONSTER,SMART,trained,hero,potion,992,8,0,99.2,4,0.1,6,634
+10,Огненная сова,MONSTER,SMART,trained,hero,magic,1000,0,0,100,2,0,7,305
+10,Огненная сова,MONSTER,SMART,trained,monster,attack,940,60,0,94,3,0,4,0
+10,Огненная сова,MONSTER,SMART,trained,monster,potion,972,28,0,97.2,4,0.1,5,871
+10,Огненная сова,MONSTER,SMART,trained,monster,magic,993,7,0,99.3,3,0,6,682
 10,Огненная сова,MONSTER,SMART,veteran,hero,attack,1000,0,0,100,2,0,9,0
 10,Огненная сова,MONSTER,SMART,veteran,hero,potion,1000,0,0,100,2,0,9,45
+10,Огненная сова,MONSTER,SMART,veteran,hero,magic,1000,0,0,100,1,0,10,0
 10,Огненная сова,MONSTER,SMART,veteran,monster,attack,1000,0,0,100,2,0,8,0
-10,Огненная сова,MONSTER,SMART,veteran,monster,potion,1000,0,0,100,2,0,9,481
+10,Огненная сова,MONSTER,SMART,veteran,monster,potion,1000,0,0,100,2,0,9,499
+10,Огненная сова,MONSTER,SMART,veteran,monster,magic,1000,0,0,100,1,0,9,38
 10,Каменный привратник,MONSTER,SMART,novice,hero,attack,58,942,0,5.8,4,0,1,0
 10,Каменный привратник,MONSTER,SMART,novice,hero,potion,170,830,0,17,6,0,2,992
+10,Каменный привратник,MONSTER,SMART,novice,hero,magic,536,464,0,53.6,5,0,2,960
 10,Каменный привратник,MONSTER,SMART,novice,monster,attack,14,986,0,1.4,4,0,1,0
 10,Каменный привратник,MONSTER,SMART,novice,monster,potion,72,928,0,7.2,6,0,2,984
+10,Каменный привратник,MONSTER,SMART,novice,monster,magic,371,629,0,37.1,5,0,2,975
 10,Каменный привратник,MONSTER,SMART,trained,hero,attack,763,237,0,76.3,4,0,3,0
 10,Каменный привратник,MONSTER,SMART,trained,hero,potion,854,146,0,85.4,6,0,4,967
+10,Каменный привратник,MONSTER,SMART,trained,hero,magic,916,84,0,91.6,5,0,5,890
 10,Каменный привратник,MONSTER,SMART,trained,monster,attack,563,437,0,56.3,5,0,2,0
 10,Каменный привратник,MONSTER,SMART,trained,monster,potion,738,262,0,73.8,6,0.2,3,986
+10,Каменный привратник,MONSTER,SMART,trained,monster,magic,862,138,0,86.2,5,0,4,965
 10,Каменный привратник,MONSTER,SMART,veteran,hero,attack,999,1,0,99.9,3,0,7,0
 10,Каменный привратник,MONSTER,SMART,veteran,hero,potion,1000,0,0,100,4,0,9,558
+10,Каменный привратник,MONSTER,SMART,veteran,hero,magic,1000,0,0,100,2,0,10,88
 10,Каменный привратник,MONSTER,SMART,veteran,monster,attack,997,3,0,99.7,3,0,6,0
 10,Каменный привратник,MONSTER,SMART,veteran,monster,potion,1000,0,0,100,4,0,8,819
+10,Каменный привратник,MONSTER,SMART,veteran,monster,magic,1000,0,0,100,2,0,9,283
 10,Шкатулка с зубами,MIMIC,STATIC,novice,hero,attack,984,16,0,98.4,2,0,4,0
 10,Шкатулка с зубами,MIMIC,STATIC,novice,hero,potion,991,9,0,99.1,2,0,4,450
+10,Шкатулка с зубами,MIMIC,STATIC,novice,hero,magic,1000,0,0,100,1,0,5,8
 10,Шкатулка с зубами,MIMIC,STATIC,novice,monster,attack,892,108,0,89.2,2,0,3,0
 10,Шкатулка с зубами,MIMIC,STATIC,novice,monster,potion,944,56,0,94.4,3,0,4,806
+10,Шкатулка с зубами,MIMIC,STATIC,novice,monster,magic,999,1,0,99.9,1,0,4,107
 10,Шкатулка с зубами,MIMIC,STATIC,trained,hero,attack,999,1,0,99.9,1,0,7,0
 10,Шкатулка с зубами,MIMIC,STATIC,trained,hero,potion,1000,0,0,100,1,0,7,147
+10,Шкатулка с зубами,MIMIC,STATIC,trained,hero,magic,1000,0,0,100,1,0,7,30
 10,Шкатулка с зубами,MIMIC,STATIC,trained,monster,attack,997,3,0,99.7,1,0,6,0
 10,Шкатулка с зубами,MIMIC,STATIC,trained,monster,potion,997,3,0,99.7,1,0,6,407
+10,Шкатулка с зубами,MIMIC,STATIC,trained,monster,magic,1000,0,0,100,1,0,6,300
 10,Шкатулка с зубами,MIMIC,STATIC,veteran,hero,attack,1000,0,0,100,1,0,10,0
 10,Шкатулка с зубами,MIMIC,STATIC,veteran,hero,potion,1000,0,0,100,1,0,10,5
+10,Шкатулка с зубами,MIMIC,STATIC,veteran,hero,magic,1000,0,0,100,1,0,10,0
 10,Шкатулка с зубами,MIMIC,STATIC,veteran,monster,attack,1000,0,0,100,1,0,9,0
 10,Шкатулка с зубами,MIMIC,STATIC,veteran,monster,potion,1000,0,0,100,1,0,9,53
-10,Сундук охотника,MIMIC,STATIC,novice,hero,attack,696,304,0,69.6,3,0,2,0
-10,Сундук охотника,MIMIC,STATIC,novice,hero,potion,785,215,0,78.5,4,0,3,914
-10,Сундук охотника,MIMIC,STATIC,novice,monster,attack,384,616,0,38.4,3,0,1,0
-10,Сундук охотника,MIMIC,STATIC,novice,monster,potion,573,427,0,57.3,4,0,2,975
-10,Сундук охотника,MIMIC,STATIC,trained,hero,attack,983,17,0,98.3,3,0,5,0
-10,Сундук охотника,MIMIC,STATIC,trained,hero,potion,991,9,0,99.1,4,0,6,676
-10,Сундук охотника,MIMIC,STATIC,trained,monster,attack,937,63,0,93.7,3,0,4,0
-10,Сундук охотника,MIMIC,STATIC,trained,monster,potion,963,37,0,96.3,4,0,5,900
+10,Шкатулка с зубами,MIMIC,STATIC,veteran,monster,magic,1000,0,0,100,1,0,9,6
+10,Сундук охотника,MIMIC,STATIC,novice,hero,attack,535,465,0,53.5,3,0,2,0
+10,Сундук охотника,MIMIC,STATIC,novice,hero,potion,637,363,0,63.7,4,0,3,918
+10,Сундук охотника,MIMIC,STATIC,novice,hero,magic,971,29,0,97.1,1,0,5,295
+10,Сундук охотника,MIMIC,STATIC,novice,monster,attack,221,779,0,22.1,3,0,1,0
+10,Сундук охотника,MIMIC,STATIC,novice,monster,potion,367,633,0,36.7,4,0,2,975
+10,Сундук охотника,MIMIC,STATIC,novice,monster,magic,868,132,0,86.8,2,0,4,662
+10,Сундук охотника,MIMIC,STATIC,trained,hero,attack,967,33,0,96.7,3,0,5,0
+10,Сундук охотника,MIMIC,STATIC,trained,hero,potion,979,21,0,97.9,4,0,6,688
+10,Сундук охотника,MIMIC,STATIC,trained,hero,magic,995,5,0,99.5,2,0,7,292
+10,Сундук охотника,MIMIC,STATIC,trained,monster,attack,861,139,0,86.1,3,0,3,0
+10,Сундук охотника,MIMIC,STATIC,trained,monster,potion,897,103,0,89.7,4,0,4,909
+10,Сундук охотника,MIMIC,STATIC,trained,monster,magic,975,25,0,97.5,3,0,6,685
 10,Сундук охотника,MIMIC,STATIC,veteran,hero,attack,1000,0,0,100,2,0,9,0
-10,Сундук охотника,MIMIC,STATIC,veteran,hero,potion,1000,0,0,100,2,0,9,59
-10,Сундук охотника,MIMIC,STATIC,veteran,monster,attack,1000,0,0,100,2,0,8,0
-10,Сундук охотника,MIMIC,STATIC,veteran,monster,potion,1000,0,0,100,2,0,9,415
-10,Хранитель горна,MONSTER,BOSS,novice,hero,attack,56,944,0,5.6,2,0,1,0
-10,Хранитель горна,MONSTER,BOSS,novice,hero,potion,48,952,0,4.8,3,0,1,913
-10,Хранитель горна,MONSTER,BOSS,novice,monster,attack,4,996,0,0.4,2,0,1,0
-10,Хранитель горна,MONSTER,BOSS,novice,monster,potion,3,997,0,0.3,3,0,1,923
-10,Хранитель горна,MONSTER,BOSS,trained,hero,attack,481,519,0,48.1,2,0,3,0
-10,Хранитель горна,MONSTER,BOSS,trained,hero,potion,453,547,0,45.3,3,0,3,932
-10,Хранитель горна,MONSTER,BOSS,trained,monster,attack,202,798,0,20.2,2,0,2,0
-10,Хранитель горна,MONSTER,BOSS,trained,monster,potion,213,787,0,21.3,3,0,2,994
-10,Хранитель горна,MONSTER,BOSS,veteran,hero,attack,991,9,0,99.1,2,0,7,0
-10,Хранитель горна,MONSTER,BOSS,veteran,hero,potion,999,1,0,99.9,2,0,8,707
-10,Хранитель горна,MONSTER,BOSS,veteran,monster,attack,872,128,0,87.2,2,0,4,0
-10,Хранитель горна,MONSTER,BOSS,veteran,monster,potion,967,33,0,96.7,3,0,6,934
+10,Сундук охотника,MIMIC,STATIC,veteran,hero,potion,1000,0,0,100,2,0,9,63
+10,Сундук охотника,MIMIC,STATIC,veteran,hero,magic,1000,0,0,100,1,0,10,1
+10,Сундук охотника,MIMIC,STATIC,veteran,monster,attack,1000,0,0,100,2,0,7,0
+10,Сундук охотника,MIMIC,STATIC,veteran,monster,potion,1000,0,0,100,2,0,9,530
+10,Сундук охотника,MIMIC,STATIC,veteran,monster,magic,1000,0,0,100,1,0,9,40
+10,Хранитель горна,MONSTER,BOSS,novice,hero,attack,61,939,0,6.1,2,0,1,0
+10,Хранитель горна,MONSTER,BOSS,novice,hero,potion,46,954,0,4.6,3,0,1,912
+10,Хранитель горна,MONSTER,BOSS,novice,hero,magic,516,484,0,51.6,3,0,3,714
+10,Хранитель горна,MONSTER,BOSS,novice,monster,attack,3,997,0,0.3,2,0,3,0
+10,Хранитель горна,MONSTER,BOSS,novice,monster,potion,3,997,0,0.3,3,0,1,918
+10,Хранитель горна,MONSTER,BOSS,novice,monster,magic,341,659,0,34.1,3,0,3,853
+10,Хранитель горна,MONSTER,BOSS,trained,hero,attack,476,524,0,47.6,2,0,3,0
+10,Хранитель горна,MONSTER,BOSS,trained,hero,potion,456,544,0,45.6,3,0,3,930
+10,Хранитель горна,MONSTER,BOSS,trained,hero,magic,788,212,0,78.8,3,0,6,606
+10,Хранитель горна,MONSTER,BOSS,trained,monster,attack,204,796,0,20.4,2,0,2,0
+10,Хранитель горна,MONSTER,BOSS,trained,monster,potion,194,806,0,19.4,3,0,2,993
+10,Хранитель горна,MONSTER,BOSS,trained,monster,magic,475,525,0,47.5,3,0,3,966
+10,Хранитель горна,MONSTER,BOSS,veteran,hero,attack,989,11,0,98.9,2,0,7,0
+10,Хранитель горна,MONSTER,BOSS,veteran,hero,potion,997,3,0,99.7,2,0,8,696
+10,Хранитель горна,MONSTER,BOSS,veteran,hero,magic,1000,0,0,100,1,0,10,49
+10,Хранитель горна,MONSTER,BOSS,veteran,monster,attack,887,113,0,88.7,2,0,4,0
+10,Хранитель горна,MONSTER,BOSS,veteran,monster,potion,976,24,0,97.6,3,0,6,896
+10,Хранитель горна,MONSTER,BOSS,veteran,monster,magic,998,2,0,99.8,1,0,8,504
 10,Королева инея,MONSTER,BOSS,novice,hero,attack,0,1000,0,0,2,0,,0
 10,Королева инея,MONSTER,BOSS,novice,hero,potion,0,1000,0,0,3,0,,931
+10,Королева инея,MONSTER,BOSS,novice,hero,magic,0,1000,0,0,4,0.1,,944
 10,Королева инея,MONSTER,BOSS,novice,monster,attack,0,1000,0,0,2,0,,0
-10,Королева инея,MONSTER,BOSS,novice,monster,potion,0,1000,0,0,3,0,,916
+10,Королева инея,MONSTER,BOSS,novice,monster,potion,0,1000,0,0,3,0,,917
+10,Королева инея,MONSTER,BOSS,novice,monster,magic,0,1000,0,0,3,0,,923
 10,Королева инея,MONSTER,BOSS,trained,hero,attack,15,985,0,1.5,3,0,1,0
 10,Королева инея,MONSTER,BOSS,trained,hero,potion,11,989,0,1.1,4,0.6,2,998
+10,Королева инея,MONSTER,BOSS,trained,hero,magic,30,970,0,3,5,0.3,1,998
 10,Королева инея,MONSTER,BOSS,trained,monster,attack,0,1000,0,0,3,0,,0
-10,Королева инея,MONSTER,BOSS,trained,monster,potion,2,998,0,0.2,4,0.1,2.5,998
-10,Королева инея,MONSTER,BOSS,veteran,hero,attack,469,531,0,46.9,5,0,2,0
-10,Королева инея,MONSTER,BOSS,veteran,hero,potion,659,341,0,65.9,6,0,3,993
-10,Королева инея,MONSTER,BOSS,veteran,monster,attack,175,825,0,17.5,4,0,2,0
-10,Королева инея,MONSTER,BOSS,veteran,monster,potion,318,682,0,31.8,5,0.1,2,998
+10,Королева инея,MONSTER,BOSS,trained,monster,potion,2,998,0,0.2,3,0.1,2.5,998
+10,Королева инея,MONSTER,BOSS,trained,monster,magic,11,989,0,1.1,4,0.1,1,998
+10,Королева инея,MONSTER,BOSS,veteran,hero,attack,411,589,0,41.1,5,0,2,0
+10,Королева инея,MONSTER,BOSS,veteran,hero,potion,646,354,0,64.6,6,0,3,990
+10,Королева инея,MONSTER,BOSS,veteran,hero,magic,945,55,0,94.5,4,0,7,728
+10,Королева инея,MONSTER,BOSS,veteran,monster,attack,148,852,0,14.8,4,0,2,0
+10,Королева инея,MONSTER,BOSS,veteran,monster,potion,275,725,0,27.5,5,0.1,2,998
+10,Королева инея,MONSTER,BOSS,veteran,monster,magic,754,246,0,75.4,4,0,5,952
+10,Огонёк,MONSTER,MOBILE,novice,hero,attack,975,25,0,97.5,3,0,4,0
+10,Огонёк,MONSTER,MOBILE,novice,hero,potion,995,5,0,99.5,3,0,4,488
+10,Огонёк,MONSTER,MOBILE,novice,hero,magic,1000,0,0,100,1,0,5,35
+10,Огонёк,MONSTER,MOBILE,novice,monster,attack,914,86,0,91.4,3,0,3,0
+10,Огонёк,MONSTER,MOBILE,novice,monster,potion,975,25,0,97.5,4,0,4,770
+10,Огонёк,MONSTER,MOBILE,novice,monster,magic,1000,0,0,100,1,0,4,197
+10,Огонёк,MONSTER,MOBILE,trained,hero,attack,998,2,0,99.8,2,0,6,0
+10,Огонёк,MONSTER,MOBILE,trained,hero,potion,1000,0,0,100,2,0,7,206
+10,Огонёк,MONSTER,MOBILE,trained,hero,magic,1000,0,0,100,1,0,7,34
+10,Огонёк,MONSTER,MOBILE,trained,monster,attack,1000,0,0,100,2,0,5,0
+10,Огонёк,MONSTER,MOBILE,trained,monster,potion,1000,0,0,100,3,0,6,527
+10,Огонёк,MONSTER,MOBILE,trained,monster,magic,1000,0,0,100,1,0,6,221
+10,Огонёк,MONSTER,MOBILE,veteran,hero,attack,1000,0,0,100,1,0,10,0
+10,Огонёк,MONSTER,MOBILE,veteran,hero,potion,1000,0,0,100,1,0,10,9
+10,Огонёк,MONSTER,MOBILE,veteran,hero,magic,1000,0,0,100,1,0,10,0
+10,Огонёк,MONSTER,MOBILE,veteran,monster,attack,1000,0,0,100,1,0,9,0
+10,Огонёк,MONSTER,MOBILE,veteran,monster,potion,1000,0,0,100,1,0,9,68
+10,Огонёк,MONSTER,MOBILE,veteran,monster,magic,1000,0,0,100,1,0,9,3
+10,Изумрудный скорпион,MONSTER,MOBILE,novice,hero,attack,552,448,0,55.2,3,0,2,0
+10,Изумрудный скорпион,MONSTER,MOBILE,novice,hero,potion,691,309,0,69.1,5,0,3,902
+10,Изумрудный скорпион,MONSTER,MOBILE,novice,hero,magic,957,43,0,95.7,2,0,4,449
+10,Изумрудный скорпион,MONSTER,MOBILE,novice,monster,attack,278,722,0,27.8,3,0,2,0
+10,Изумрудный скорпион,MONSTER,MOBILE,novice,monster,potion,475,525,0,47.5,5,0,2,958
+10,Изумрудный скорпион,MONSTER,MOBILE,novice,monster,magic,880,120,0,88,3,0,4,744
+10,Изумрудный скорпион,MONSTER,MOBILE,trained,hero,attack,952,48,0,95.2,3,0,5,0
+10,Изумрудный скорпион,MONSTER,MOBILE,trained,hero,potion,979,21,0,97.9,4,0,6,611
+10,Изумрудный скорпион,MONSTER,MOBILE,trained,hero,magic,999,1,0,99.9,2,0,7,331
+10,Изумрудный скорпион,MONSTER,MOBILE,trained,monster,attack,902,98,0,90.2,3,0,4,0
+10,Изумрудный скорпион,MONSTER,MOBILE,trained,monster,potion,950,50,0,95,4,0,5,857
+10,Изумрудный скорпион,MONSTER,MOBILE,trained,monster,magic,985,15,0,98.5,3,0,6,623
+10,Изумрудный скорпион,MONSTER,MOBILE,veteran,hero,attack,1000,0,0,100,2,0,9,0
+10,Изумрудный скорпион,MONSTER,MOBILE,veteran,hero,potion,1000,0,0,100,2,0,9,58
+10,Изумрудный скорпион,MONSTER,MOBILE,veteran,hero,magic,1000,0,0,100,1,0,10,4
+10,Изумрудный скорпион,MONSTER,MOBILE,veteran,monster,attack,1000,0,0,100,2,0,8,0
+10,Изумрудный скорпион,MONSTER,MOBILE,veteran,monster,potion,1000,0,0,100,2,0,9,437
+10,Изумрудный скорпион,MONSTER,MOBILE,veteran,monster,magic,1000,0,0,100,1,0,9,38
+10,Призрак стужи,MONSTER,SMART,novice,hero,attack,143,857,0,14.3,3,0,1,0
+10,Призрак стужи,MONSTER,SMART,novice,hero,potion,278,722,0,27.8,5,0,2,989
+10,Призрак стужи,MONSTER,SMART,novice,hero,magic,693,307,0,69.3,4,0,3,885
+10,Призрак стужи,MONSTER,SMART,novice,monster,attack,35,965,0,3.5,3,0,1,0
+10,Призрак стужи,MONSTER,SMART,novice,monster,potion,102,898,0,10.2,5,0,2,988
+10,Призрак стужи,MONSTER,SMART,novice,monster,magic,504,496,0,50.4,4,0,2,949
+10,Призрак стужи,MONSTER,SMART,trained,hero,attack,811,189,0,81.1,4,0,3,0
+10,Призрак стужи,MONSTER,SMART,trained,hero,potion,888,112,0,88.8,5,0,4,933
+10,Призрак стужи,MONSTER,SMART,trained,hero,magic,957,43,0,95.7,4,0,5,781
+10,Призрак стужи,MONSTER,SMART,trained,monster,attack,616,384,0,61.6,4,0,2,0
+10,Призрак стужи,MONSTER,SMART,trained,monster,potion,716,284,0,71.6,5,0,3,994
+10,Призрак стужи,MONSTER,SMART,trained,monster,magic,860,140,0,86,4,0,4,956
+10,Призрак стужи,MONSTER,SMART,veteran,hero,attack,1000,0,0,100,3,0,8,0
+10,Призрак стужи,MONSTER,SMART,veteran,hero,potion,1000,0,0,100,3,0,9,446
+10,Призрак стужи,MONSTER,SMART,veteran,hero,magic,1000,0,0,100,2,0,10,34
+10,Призрак стужи,MONSTER,SMART,veteran,monster,attack,1000,0,0,100,3,0,6,0
+10,Призрак стужи,MONSTER,SMART,veteran,monster,potion,1000,0,0,100,3,0,8,800
+10,Призрак стужи,MONSTER,SMART,veteran,monster,magic,1000,0,0,100,2,0,9,204
+10,Голодный гримуар,MIMIC,STATIC,novice,hero,attack,342,658,0,34.2,4,0,2,0
+10,Голодный гримуар,MIMIC,STATIC,novice,hero,potion,519,481,0,51.9,5,0,2,953
+10,Голодный гримуар,MIMIC,STATIC,novice,hero,magic,882,118,0,88.2,4,0,4,674
+10,Голодный гримуар,MIMIC,STATIC,novice,monster,attack,142,858,0,14.2,4,0,1,0
+10,Голодный гримуар,MIMIC,STATIC,novice,monster,potion,294,706,0,29.4,5,0,2,974
+10,Голодный гримуар,MIMIC,STATIC,novice,monster,magic,736,264,0,73.6,4,0,3,866
+10,Голодный гримуар,MIMIC,STATIC,trained,hero,attack,904,96,0,90.4,3,0,4,0
+10,Голодный гримуар,MIMIC,STATIC,trained,hero,potion,948,52,0,94.8,4,0,5,810
+10,Голодный гримуар,MIMIC,STATIC,trained,hero,magic,984,16,0,98.4,3,0,6,524
+10,Голодный гримуар,MIMIC,STATIC,trained,monster,attack,812,188,0,81.2,3,0,3,0
+10,Голодный гримуар,MIMIC,STATIC,trained,monster,potion,897,103,0,89.7,4,0,4,937
+10,Голодный гримуар,MIMIC,STATIC,trained,monster,magic,943,57,0,94.3,3,0,5,817
+10,Голодный гримуар,MIMIC,STATIC,veteran,hero,attack,1000,0,0,100,2,0,9,0
+10,Голодный гримуар,MIMIC,STATIC,veteran,hero,potion,1000,0,0,100,2,0,9,174
+10,Голодный гримуар,MIMIC,STATIC,veteran,hero,magic,1000,0,0,100,1,0,10,16
+10,Голодный гримуар,MIMIC,STATIC,veteran,monster,attack,1000,0,0,100,2,0,7,0
+10,Голодный гримуар,MIMIC,STATIC,veteran,monster,potion,1000,0,0,100,3,0,8,550
+10,Голодный гримуар,MIMIC,STATIC,veteran,monster,magic,1000,0,0,100,1,0,9,84
+10,Владыка бури,MONSTER,BOSS,novice,hero,attack,0,1000,0,0,2,0,,0
+10,Владыка бури,MONSTER,BOSS,novice,hero,potion,0,1000,0,0,2,0,,880
+10,Владыка бури,MONSTER,BOSS,novice,hero,magic,0,1000,0,0,3,0,,899
+10,Владыка бури,MONSTER,BOSS,novice,monster,attack,0,1000,0,0,2,0,,0
+10,Владыка бури,MONSTER,BOSS,novice,monster,potion,0,1000,0,0,2,0,,905
+10,Владыка бури,MONSTER,BOSS,novice,monster,magic,0,1000,0,0,2,0,,895
+10,Владыка бури,MONSTER,BOSS,trained,hero,attack,0,1000,0,0,2,0,,0
+10,Владыка бури,MONSTER,BOSS,trained,hero,potion,0,1000,0,0,3,0,,1000
+10,Владыка бури,MONSTER,BOSS,trained,hero,magic,0,1000,0,0,3,0,,996
+10,Владыка бури,MONSTER,BOSS,trained,monster,attack,0,1000,0,0,2,0,,0
+10,Владыка бури,MONSTER,BOSS,trained,monster,potion,0,1000,0,0,3,0,,998
+10,Владыка бури,MONSTER,BOSS,trained,monster,magic,0,1000,0,0,3,0,,998
+10,Владыка бури,MONSTER,BOSS,veteran,hero,attack,12,988,0,1.2,3,0,1.5,0
+10,Владыка бури,MONSTER,BOSS,veteran,hero,potion,29,971,0,2.9,4,0,2,1000
+10,Владыка бури,MONSTER,BOSS,veteran,hero,magic,449,551,0,44.9,5,0,3,979
+10,Владыка бури,MONSTER,BOSS,veteran,monster,attack,0,1000,0,0,3,0,,0
+10,Владыка бури,MONSTER,BOSS,veteran,monster,potion,2,998,0,0.2,4,0,1,1000
+10,Владыка бури,MONSTER,BOSS,veteran,monster,magic,184,816,0,18.4,5,0,2,999
+10,Лисий стрелок,MONSTER,SMART,novice,hero,attack,20,980,0,2,3,0,1,0
+10,Лисий стрелок,MONSTER,SMART,novice,hero,potion,42,958,0,4.2,4,0,2,992
+10,Лисий стрелок,MONSTER,SMART,novice,hero,magic,234,766,0,23.4,4,0,2,967
+10,Лисий стрелок,MONSTER,SMART,novice,monster,attack,5,995,0,0.5,3,0,1,0
+10,Лисий стрелок,MONSTER,SMART,novice,monster,potion,19,981,0,1.9,4,0.1,2,989
+10,Лисий стрелок,MONSTER,SMART,novice,monster,magic,103,897,0,10.3,4,0,2,982
+10,Лисий стрелок,MONSTER,SMART,trained,hero,attack,458,542,0,45.8,4,0,3,0
+10,Лисий стрелок,MONSTER,SMART,trained,hero,potion,513,487,0,51.3,5,0,3,984
+10,Лисий стрелок,MONSTER,SMART,trained,hero,magic,719,281,0,71.9,5,0,4,903
+10,Лисий стрелок,MONSTER,SMART,trained,monster,attack,261,739,0,26.1,4,0,2,0
+10,Лисий стрелок,MONSTER,SMART,trained,monster,potion,321,679,0,32.1,5,0,2,998
+10,Лисий стрелок,MONSTER,SMART,trained,monster,magic,483,517,0,48.3,5,0,3,975
+10,Лисий стрелок,MONSTER,SMART,veteran,hero,attack,985,15,0,98.5,3,0,6,0
+10,Лисий стрелок,MONSTER,SMART,veteran,hero,potion,998,2,0,99.8,4,0,8,768
+10,Лисий стрелок,MONSTER,SMART,veteran,hero,magic,1000,0,0,100,2,0,10,157
+10,Лисий стрелок,MONSTER,SMART,veteran,monster,attack,919,81,0,91.9,3,0,4,0
+10,Лисий стрелок,MONSTER,SMART,veteran,monster,potion,976,24,0,97.6,4,0,6,943
+10,Лисий стрелок,MONSTER,SMART,veteran,monster,magic,999,1,0,99.9,2,0,8,547

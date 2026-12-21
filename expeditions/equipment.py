@@ -15,6 +15,14 @@ def health_limit(base: int, armor: Iterable[dict[str, Any]]) -> int:
     return max(1, base + sum(effect(item, "health") for item in armor))
 
 
+def mana_limit(base: int, armor: Iterable[dict[str, Any]]) -> int:
+    return max(1, base + sum(effect(item, "mana") for item in armor))
+
+
+def current_mana(limit: int, progress: Progress | None) -> int:
+    return max(0, limit - (progress.mana_spent if progress else 0))
+
+
 def current_health(limit: int, progress: Progress | None) -> int:
     if progress is None:
         return limit

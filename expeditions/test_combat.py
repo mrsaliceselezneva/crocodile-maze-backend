@@ -416,7 +416,6 @@ class CombatTests(TestCase):
         self.act("SWAP", dagger, 409, hand_id=dagger)
         self.act("SWAP", self.bow, 409, hand_id=dagger)
         self.act("ATTACK", dagger, 409)
-        self.act("END_TURN", status=409)
         state = self.act("SWAP", dagger, hand_id=self.bow)
         self.assertEqual((state["hero"]["health"], state["battle"]["remaining"]), (5, 1))
         self.assertEqual(InventoryItem.objects.get(pk=self.bow).slot, "bag_1")

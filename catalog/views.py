@@ -163,8 +163,11 @@ class TemplateViewSet(AdminViewSet):
         summary="Создать шаблон предмета",
         description=(
             "Оружие и щиты занимают одну руку при размере SMALL и обе при размере LARGE. "
-            "Только маленькие предметы помещаются в карман. Тип действия QUICK или FULL. "
-            "Для оружия обязателен урон, для брони и щита — защита. "
+            "В карман помещаются маленькие предметы, кроме свитков. Тип действия QUICK или FULL. "
+            "Оружию и атакующему свитку нужен урон, броне и щиту нужна защита. "
+            "У вспомогательных свитков урон равен нулю, броска нет. "
+            "Свиток требует маны и не тратит действия, в каталоге хранится как QUICK. "
+            "На экипировке для magic_effect нужен положительный mana_cost. "
             "В allowed_stats оружия можно выбрать силу, ловкость и интеллект без повторов. "
             "Коды эффектов уникальны внутри шаблона. Изображение добавляется через PUT image/."
         ),
@@ -186,7 +189,9 @@ class TemplateViewSet(AdminViewSet):
     image=extend_schema(methods=["PUT"], responses=ITEM_EDIT_RESPONSES),
 )
 class ItemViewSet(TemplateViewSet):
-    queryset = ItemTemplate.objects.exclude(category=ItemCategory.ACCESSORY).prefetch_related("effects")
+    queryset = ItemTemplate.objects.exclude(
+        category__in=(ItemCategory.ACCESSORY, ItemCategory.CONSUMABLE),
+    ).prefetch_related("effects")
     serializer_class = ItemSerializer
     list_serializer_class = ItemSerializer
     write_serializer_class = ItemWriteSerializer

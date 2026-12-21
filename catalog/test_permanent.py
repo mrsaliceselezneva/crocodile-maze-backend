@@ -17,7 +17,7 @@ class PermanentDeleteTests(TestCase):
         admin = User.objects.create_user(username="admin", role=Role.objects.get(code="ADMIN"))
         self.client = bearer_client(admin)
         self.item = ItemTemplate.objects.create(
-            name="Зелье", category="CONSUMABLE", image=ContentFile(b"image", name="potion.png")
+            name="Кираса", category="ARMOR", defense=1, image=ContentFile(b"image", name="armor.png")
         )
         self.effect = ItemEffect.objects.create(item=self.item, code="health", value=5)
         self.url = f"/api/admin/items/{self.item.pk}/"
@@ -32,7 +32,7 @@ class PermanentDeleteTests(TestCase):
         self.assertEqual(self.client.get(self.url).status_code, 200)
 
     def test_delete_template_without_image(self) -> None:
-        item = ItemTemplate.objects.create(name="Снадобье", category="CONSUMABLE")
+        item = ItemTemplate.objects.create(name="Латы", category="ARMOR", defense=1)
         url = f"/api/admin/items/{item.pk}/permanent/"
         self.assertEqual(self.client.post(url).status_code, 405)
         self.assertEqual(self.client.delete(url).status_code, 204)
@@ -53,7 +53,7 @@ class PermanentDeleteTests(TestCase):
     def test_delete_archived_template_keeps_shared_file(self) -> None:
         image = self.item.image
         assert image.name
-        ItemTemplate.objects.create(name="Второе зелье", category="CONSUMABLE", image=image.name)
+        ItemTemplate.objects.create(name="Вторая кираса", category="ARMOR", defense=1, image=image.name)
         self.assertEqual(self.client.delete(self.url).status_code, 204)
         self.assertTrue(self.client.get(self.url).json()["is_archived"])
         with self.captureOnCommitCallbacks(execute=True):

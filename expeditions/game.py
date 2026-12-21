@@ -230,7 +230,7 @@ def _act(
     offer_index: int | None,
 ) -> str:
     cell = _cell(maze, progress, lock=True, opening=action == "OPEN")
-    if not cell.enemy or progress.battle.get("remaining") != 1:
+    if action == "CAST" or not cell.enemy or progress.battle.get("remaining") != 1:
         progress.log = []
     if action == "OPEN":
         if cell.kind != ObjectType.CHEST or not cell.enemy or cell.home is None or progress.battle:
@@ -240,7 +240,7 @@ def _act(
         engage(progress, cell.enemy, cell.home)
         progress.log.append("В сундуке спрятался мимик!")
         return action
-    if action in ("ATTACK", "USE", "SWAP", "GUARD", "DODGE", "FLEE", "END_TURN"):
+    if action in ("ATTACK", "CAST", "USE", "SWAP", "GUARD", "DODGE", "FLEE", "END_TURN"):
         if cell.enemy and progress.battle and cell.home is not None:
             progress.battle["home"] = cell.home
         event = fight(progress, cell.enemy, action, item_id, hand_id)
@@ -418,6 +418,7 @@ def play(
     if cell.kind == ObjectType.CAMP:
         progress.camp_membership_id = membership_id
         progress.wounds = 0
+        progress.mana_spent = 0
         progress.log.append("Костёр восстановил всё здоровье.")
         camp = assignment.pk
         event = "CAMP"

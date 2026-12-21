@@ -16,17 +16,19 @@ from core.management_api import (
 from .models import (
     BOSS_MIN_INTELLECT,
     PLAYABLE_CATEGORIES,
+    UTILITY_SPELLS,
     ActionType,
     ArmorPart,
     ItemCategory,
     ItemSize,
     ItemTemplate,
+    MagicEffect,
     MonsterAttack,
     MonsterIntelligence,
     MonsterKind,
     MonsterTemplate,
 )
-from .pricing import EQUIPMENT, equipment_price, mimic_chance
+from .pricing import MERCHANDISE, equipment_price, mimic_chance
 from .services import AttackData, EffectData, save_item, save_monster
 from .stats import ATTACK_DEFAULTS, STAT_CODES, attack_stats
 
@@ -94,6 +96,8 @@ ITEM_FIELDS = (
     "size",
     "action_type",
     "damage",
+    "mana_cost",
+    "magic_effect",
     "allowed_stats",
     "defense",
     "effects",
@@ -122,7 +126,7 @@ class ItemSerializer(TemplateSerializer):
         read_only=True, help_text="Для оружия и щита 1 или 2 руки, для остальных предметов 0."
     )
     fits_in_pocket = serializers.BooleanField(
-        read_only=True, help_text="Только маленькие предметы помещаются в карман."
+        read_only=True, help_text="В карман помещаются только маленькие предметы, кроме свитков."
     )
     effects = ItemEffectSerializer(many=True, read_only=True)
     merchant_price = serializers.SerializerMethodField()
@@ -134,9 +138,9 @@ class ItemSerializer(TemplateSerializer):
 
     @extend_schema_field(serializers.IntegerField(allow_null=True, min_value=1))
     def get_merchant_price(self, obj: ItemTemplate) -> int | None:
-        if obj.category not in EQUIPMENT:
+        if obj.category not in MERCHANDISE:
             return None
-        return equipment_price(obj.rarity, obj.damage, obj.defense, obj.effects.count())
+        return equipment_price(obj.rarity, obj.damage, obj.defense, obj.effects.count(), obj.magic_effect, obj.mana_cost)
 
     class Meta:
         model = ItemTemplate
@@ -151,9 +155,14 @@ class ItemWriteSerializer(StrictModelSerializer):
     category = serializers.ChoiceField(choices=PLAYABLE_CATEGORIES)
     allowed_stats = AllowedStatsField(required=False, max_length=len(STAT_CODES))
     damage = serializers.IntegerField(
-        min_value=1, max_value=MAX_CATALOG_INTEGER, allow_null=True, required=False,
-        help_text="Урон. Обязателен только у оружия.",
+        min_value=0, max_value=MAX_CATALOG_INTEGER, allow_null=True, required=False,
+        help_text=f"У оружия и атакующего свитка урон от 1. Укажите 0 для {', '.join(UTILITY_SPELLS)}.",
     )
+    mana_cost = serializers.IntegerField(
+        min_value=0, max_value=MAX_CATALOG_INTEGER, required=False,
+        help_text="Для свитка и снаряжения с чарами нужен положительный расход маны.",
+    )
+    magic_effect = serializers.ChoiceField(choices=MagicEffect.choices, allow_blank=True, required=False)
     defense = serializers.IntegerField(
         min_value=1, max_value=MAX_CATALOG_INTEGER, allow_null=True, required=False,
         help_text="Защита. Обязательна у брони и щита.",
@@ -175,6 +184,8 @@ class ItemWriteSerializer(StrictModelSerializer):
             size=(str,),
             action_type=(str,),
             damage=(int, type(None)),
+            mana_cost=(int,),
+            magic_effect=(str,),
             allowed_stats=(list,),
             defense=(int, type(None)),
             effects=(list,),
@@ -190,11 +201,43 @@ class ItemWriteSerializer(StrictModelSerializer):
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         previous = getattr(self.instance, "category", None)
         category = attrs.get("category", previous)
-        validate_stats(attrs, category == ItemCategory.WEAPON)
-        if category not in ItemCategory.values:
+        if category not in PLAYABLE_CATEGORIES:
             if set(attrs) == {"is_active"}:
                 return attrs
             raise serializers.ValidationError({"category": ["Выберите категорию."]})
+
+        spell = category == ItemCategory.SPELL
+        if spell:
+            if attrs.get("effects"):
+                raise serializers.ValidationError({"effects": ["У свитка выберите один магический эффект."]})
+            if attrs.get("allowed_stats") and attrs["allowed_stats"] != ["intellect"]:
+                raise serializers.ValidationError({"allowed_stats": ["Свиток использует только интеллект."]})
+            attrs.update(allowed_stats=["intellect"], action_type=ActionType.QUICK)
+            if previous != ItemCategory.SPELL:
+                # Убираем эффекты снаряжения при превращении его в свиток.
+                attrs["effects"] = []
+        else:
+            validate_stats(attrs, category == ItemCategory.WEAPON)
+            if previous == ItemCategory.SPELL:
+                attrs.setdefault("allowed_stats", [])
+                attrs.setdefault("magic_effect", "")
+        effect = attrs.get("magic_effect", getattr(self.instance, "magic_effect", ""))
+        if effect in UTILITY_SPELLS:
+            if not spell:
+                raise serializers.ValidationError({"magic_effect": ["Этот эффект доступен только на свитках."]})
+            if attrs.get("damage", 0) != 0:
+                raise serializers.ValidationError({"damage": ["Этот свиток не наносит прямого урона. Укажите 0."]})
+            attrs["damage"] = 0
+        elif category in (ItemCategory.SPELL, ItemCategory.WEAPON):
+            if not attrs.get("damage", getattr(self.instance, "damage", None)):
+                raise serializers.ValidationError({"damage": ["Урон должен быть не меньше 1."]})
+        if spell or effect:
+            if not attrs.get("mana_cost", getattr(self.instance, "mana_cost", 0)):
+                raise serializers.ValidationError({"mana_cost": ["Расход маны должен быть не меньше 1."]})
+        elif attrs.get("mana_cost"):
+            raise serializers.ValidationError({"mana_cost": ["Укажите магический эффект или уберите расход маны."]})
+        else:
+            attrs["mana_cost"] = 0
 
         slot = {
             ItemCategory.WEAPON: "hands",
@@ -220,7 +263,7 @@ class ItemWriteSerializer(StrictModelSerializer):
             attrs.setdefault("size", ItemSize.LARGE)
 
         for field, categories, label in (
-            ("damage", (ItemCategory.WEAPON,), "урон"),
+            ("damage", (ItemCategory.WEAPON, ItemCategory.SPELL), "урон"),
             ("defense", (ItemCategory.ARMOR, ItemCategory.SHIELD), "защиту"),
         ):
             if category in categories:
@@ -234,7 +277,7 @@ class ItemWriteSerializer(StrictModelSerializer):
         attrs.update(
             equipment_slot=slot,
             is_equippable=bool(slot),
-            is_usable=category == ItemCategory.CONSUMABLE,
+            is_usable=spell,
         )
         return attrs
 
@@ -428,10 +471,14 @@ class MonsterWriteSerializer(StrictModelSerializer):
         # У старых мимиков может сохраниться ссылка на недоступный предмет.
         # При смене типа проверяем заново, даже если передали тот же ID.
         if boss or item_id != previous or getattr(self.instance, "kind", None) != MonsterKind.MIMIC:
+            categories = PLAYABLE_CATEGORIES if boss else [ItemCategory.WEAPON]
+            if boss and item_id == previous and self.instance.is_boss:
+                # Ранее назначенное зелье продолжает выпадать у его прежнего босса.
+                categories = [*categories, ItemCategory.CONSUMABLE]
             try:
                 attrs["drop_item"] = ItemTemplate.objects.select_for_update().get(
                     pk=item_id, is_active=True, is_archived=False,
-                    category__in=PLAYABLE_CATEGORIES if boss else [ItemCategory.WEAPON],
+                    category__in=categories,
                 )
             except ItemTemplate.DoesNotExist:
                 message = "Выберите активный игровой предмет вне архива." if boss else "Выберите активное оружие вне архива."

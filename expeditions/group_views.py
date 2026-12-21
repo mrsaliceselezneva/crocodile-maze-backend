@@ -39,7 +39,7 @@ CHANGED = {200: GroupDetailSerializer, 400: INVALID, **DETAIL_ERRORS}
         responses={200: GroupPageSerializer, 400: INVALID, **ACCESS_ERRORS},
     ),
     retrieve=extend_schema(
-        summary="Состав группы, шаги, очередь лабиринтов и прогресс учеников",
+        summary="Состав группы, балансы, очередь лабиринтов и прогресс учеников",
         responses={200: GroupDetailSerializer, **DETAIL_ERRORS},
     ),
     create=extend_schema(
@@ -78,8 +78,11 @@ class GroupViewSet(AdminViewSet):
         rows = self.get_queryset()
         if search := params["search"]:
             rows = rows.filter(name__icontains=search)
+        members = None
+        if self.request.user.role.code == Role.Code.TEACHER:
+            members = Q(memberships__student__role__code=Role.Code.STUDENT)
         return rows.annotate(
-            student_count=Count("memberships", distinct=True),
+            student_count=Count("memberships", filter=members, distinct=True),
             maze_count=Count("assignments", filter=Q(assignments__ended_at=None), distinct=True),
         ).order_by("-id")
 
@@ -159,7 +162,7 @@ class GroupViewSet(AdminViewSet):
     @transaction.atomic
     def remove_student(self, request: Request, pk: int, student_id: int) -> Response:
         group = self.get_object()
-        remove_student(group, student_id)
+        remove_student(group, student_id, students_only=request.user.role.code == Role.Code.TEACHER)
         return Response(self.get_serializer(group).data)
 
     @extend_schema(
@@ -214,11 +217,14 @@ class GroupViewSet(AdminViewSet):
             ended_at__isnull=True, maze__status=MazeStatus.IN_USE,
         )
         self.check_object_permissions(request, assignment.group)
-        return Response(GroupPositionsSerializer(describe_positions(assignment, student_id=student_id)).data)
+        positions = describe_positions(
+            assignment, student_id=student_id, students_only=request.user.role.code == Role.Code.TEACHER,
+        )
+        return Response(GroupPositionsSerializer(positions).data)
 
     @extend_schema(
-        summary="Начислить участнику группы шаги на личный баланс",
-        description="Повтор с тем же request_id и параметрами не добавляет шаги ещё раз.",
+        summary="Начислить участнику группы шаги, золото или баллы развития",
+        description="Без resource начисляются шаги. Повтор с тем же request_id и параметрами безопасен.",
         request=GroupGrantSerializer, responses={**CHANGED, 409: CONFLICT},
     )
     @action(detail=True, methods=["post"], permission_classes=[IsMazeAdmin])

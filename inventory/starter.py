@@ -10,6 +10,7 @@ def item(
     illustration: str | None, name: str, description: str, category: ItemCategory | str, action: ActionType,
     *, size: ItemSize = ItemSize.SMALL, rarity: ItemRarity = ItemRarity.COMMON,
     damage: int | None = None, defense: int | None = None, effect: tuple[str, int] | None = None,
+    mana_cost: int = 0, magic_effect: str = "",
 ) -> dict[str, Any]:
     template = ItemTemplate(category=category, size=size)
     return {
@@ -22,6 +23,8 @@ def item(
         "size": size,
         "action_type": action,
         "damage": damage,
+        "mana_cost": mana_cost,
+        "magic_effect": magic_effect,
         "allowed_stats": weapon_stats({"category": category, "illustration": illustration, "name": name}),
         "defense": defense,
         "effects": [{"code": effect[0], "value": effect[1]}] if effect else [],
@@ -37,6 +40,14 @@ POTION = item(
 LARGE_POTION = item(
     POTION["illustration"], "Большое зелье здоровья", "Большой флакон настоя рябины и целебных трав.",
     ItemCategory.CONSUMABLE, ActionType.QUICK, size=ItemSize.LARGE, effect=("health", 5),
+)
+MANA_POTION = item(
+    "mana_potion", "Маленькое зелье маны", "Настой синих васильков.",
+    ItemCategory.CONSUMABLE, ActionType.QUICK, effect=("mana", 2),
+)
+LARGE_MANA_POTION = item(
+    "mana_potion", "Большое зелье маны", "Большой флакон настоя синих васильков.",
+    ItemCategory.CONSUMABLE, ActionType.QUICK, size=ItemSize.LARGE, effect=("mana", 5),
 )
 TENT = item(
     "tent", "Походная палатка", "Скрывает от монстров и в полночь восстанавливает всё здоровье. Исчезает при первом шаге.",

@@ -35,6 +35,7 @@ class PostTests(TestCase):
             import_module("posts.migrations.0012_dragon_hoard").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0013_dragon_logo").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0014_boss_rules").update_rules(apps, connection.schema_editor())
+            import_module("posts.migrations.0015_magic_rules").update_rules(apps, connection.schema_editor())
         cls.users = {
             code: User.objects.create_user(username=code.lower(), role=Role.objects.get(code=code))
             for code in ("STUDENT", "TEACHER", "ADMIN", "GUEST")
@@ -52,7 +53,14 @@ class PostTests(TestCase):
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
             self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
-            self.assertEqual(rules["revision"], 12)
+            self.assertEqual(rules["revision"], 13)
+            for detail in (
+                "В книге четыре ячейки", "Заклинания тратят ману без затрат действий",
+                "Страх запрещает атаку на одно действие", "«Пропустить ход» можно сразу",
+                "место шлема или ботинок", "Критическая удача даёт тебе 20",
+                "Для маны так же", "Отдельно выпадает один свиток",
+            ):
+                self.assertIn(detail, rules["body"])
             self.assertIn("Босс патрулирует без погони", rules["body"])
             self.assertIn("четыре действия за ход", rules["body"])
             self.assertIn("предмет, золото и баллы развития", rules["body"])
@@ -146,6 +154,7 @@ class PostTests(TestCase):
             (9, "0011_group_loot_rules", "0012_dragon_hoard"),
             (10, "0012_dragon_hoard", "0013_dragon_logo"),
             (11, "0013_dragon_logo", "0014_boss_rules"),
+            (12, "0014_boss_rules", "0015_magic_rules"),
         ):
             migration = import_module(f"posts.migrations.{current}")
             seed = import_module(f"posts.migrations.{previous}").RULES.strip()
@@ -173,7 +182,7 @@ class PostTests(TestCase):
         for name in (
             "0004_update_rules", "0005_combat_rules", "0006_game_rules",
             "0007_shared_encounters", "0008_merchant_rules", "0009_progression_rules", "0010_adventure_rules", "0011_group_loot_rules",
-            "0012_dragon_hoard", "0013_dragon_logo",
+            "0012_dragon_hoard", "0013_dragon_logo", "0014_boss_rules", "0015_magic_rules",
         ):
             import_module(f"posts.migrations.{name}").update_rules(apps, connection.schema_editor())
             self.assertFalse(Post.objects.exists())

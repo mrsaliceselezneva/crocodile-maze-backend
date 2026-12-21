@@ -10,11 +10,11 @@ from inventory.models import ARMOR, InventoryItem
 from inventory.services import active_runs, in_combat
 from users.models import Role, User
 
-from .equipment import current_health, health_limit
+from .equipment import current_health, current_mana, health_limit, mana_limit
 from .models import CodeforcesSync, StudentStats
 
 MAX_STAT = 2**31 - 1  # PositiveIntegerField
-UPGRADES = ("strength", "dexterity", "intellect", "max_health")
+UPGRADES = ("strength", "dexterity", "intellect", "max_health", "max_mana")
 StatsState = dict[str, int | bool | None | dict[str, int]]
 
 
@@ -24,7 +24,7 @@ def upgrade_cost(value: int) -> int:
 
 
 def stats_for(student_id: int) -> dict[str, int]:
-    """Бой запрашивает только четыре характеристики, не создавая запись."""
+    """Бой запрашивает только характеристики, не создавая запись."""
     row = StudentStats.objects.filter(student_id=student_id).values(*UPGRADES).first()
     if row is not None:
         return row
@@ -55,22 +55,24 @@ def _state(stats: StudentStats, assignment_id: int | None) -> StatsState:
         inventory_id=stats.student_id, slot__in=ARMOR,
     ).values_list("snapshot", flat=True)
     limit = health_limit(stats.max_health, armor)
+    capacity = mana_limit(stats.max_mana, armor)
     now = timezone.now()
-    runs = list(active_runs(stats.student_id, now).only("assignment_id", "battle", "wounds", "tent_day"))
+    runs = list(active_runs(stats.student_id, now).only("assignment_id", "battle", "wounds", "mana_spent", "tent_day"))
     for run in runs:
         run.apply_rest(now)
     fight = next((run for run in runs if run.battle), None)
     if assignment_id is not None:
         selected = next((run for run in runs if run.assignment_id == assignment_id), None)
-        health = current_health(limit, selected)
     elif fight or len(runs) <= 1:
-        health = current_health(limit, fight or next(iter(runs), None))
+        selected = fight or next(iter(runs), None)
     else:
         # Вне лабиринта у героя с несколькими прохождениями нет единого запаса HP.
-        health = None
+        selected = None
+    ambiguous = assignment_id is None and not fight and len(runs) > 1
     base = {key: getattr(stats, key) for key in UPGRADES}
     return {
-        "health": health, "health_limit": limit,
+        "health": None if ambiguous else current_health(limit, selected), "health_limit": limit,
+        "mana": None if ambiguous else current_mana(capacity, selected), "mana_limit": capacity,
         **base, "costs": {key: upgrade_cost(value) for key, value in base.items()},
         "points": stats.points, "revision": stats.revision, "in_battle": fight is not None,
     }

@@ -22,7 +22,7 @@ class Command(BaseCommand):
         parser.add_argument("--hero", choices=[p.key for p in PROFILES], help="Один профиль героя.")
         parser.add_argument("--monster", help="Часть названия противника без учёта регистра.")
         parser.add_argument("--initiative", choices=("hero", "monster"), help="Кто начинает бой.")
-        parser.add_argument("--tactic", choices=("attack", "potion"), help="Только атаки или бой с одним малым зельем.")
+        parser.add_argument("--tactic", choices=("attack", "potion", "magic"), help="Атаки, зелье либо зелье и свиток.")
         parser.add_argument("--json", action="store_true", help="Вывести данные для обработки в JSON.")
 
     def handle(self, *args, **options):
@@ -38,7 +38,7 @@ class Command(BaseCommand):
             raise CommandError("Противник с таким названием не найден.")
         heroes = [p for p in PROFILES if not options["hero"] or p.key == options["hero"]]
         initiative = [options["initiative"]] if options["initiative"] else ["hero", "monster"]
-        tactics = [options["tactic"]] if options["tactic"] else ["attack", "potion"]
+        tactics = [options["tactic"]] if options["tactic"] else ["attack", "potion", "magic"]
         items = build_items()
         rows = []
         if not options["json"]:
@@ -53,14 +53,15 @@ class Command(BaseCommand):
         for monster, hero, first, tactic in product(enemies, heroes, initiative, tactics):
             result = simulate(
                 monster, hero, items, runs=runs, seed=seed, monster_first=first == "monster",
-                use_potion=tactic == "potion", learned_after=learned_after,
+                use_potion=tactic != "attack", use_magic=tactic == "magic", learned_after=learned_after,
             )
             if options["json"]:
                 rows.append(asdict(result))
             else:
                 self.stdout.write("\t".join(map(str, (
                     monster.name, hero.title, "монстр" if first == "monster" else "герой",
-                    "с зельем" if tactic == "potion" else "атака", result.win_pct, result.median_rounds,
+                    {"magic": "со свитком", "potion": "с зельем", "attack": "атака"}[tactic],
+                    result.win_pct, result.median_rounds,
                     result.long_pct, result.timeouts, result.median_hp_on_win or "—", result.potions_used,
                 ))))
         if options["json"]:

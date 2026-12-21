@@ -125,10 +125,10 @@ class BalanceTests(SimpleTestCase):
         data = json.loads(output.getvalue())
         rows = data["results"]
         self.assertEqual(data["learned_after"], 0)
-        self.assertEqual((data["seed"], data["runs"], len(rows)), (50, 2, 12 * 3 * 2 * 2))
-        self.assertEqual(len({r["monster"] for r in rows if r["intelligence"] == "BOSS"}), 2)
+        self.assertEqual((data["seed"], data["runs"], len(rows)), (50, 2, 18 * 3 * 2 * 3))
+        self.assertEqual(len({r["monster"] for r in rows if r["intelligence"] == "BOSS"}), 3)
         self.assertEqual({r["initiative"] for r in rows}, {"hero", "monster"})
-        self.assertEqual({r["tactic"] for r in rows}, {"attack", "potion"})
+        self.assertEqual({r["tactic"] for r in rows}, {"attack", "potion", "magic"})
         output = StringIO()
         call_command(
             "check_balance", "--runs=2", "--seed=50", "--json", "--hero=novice",

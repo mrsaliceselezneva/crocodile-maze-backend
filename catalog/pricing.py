@@ -3,6 +3,7 @@
 from .models import ItemCategory, ItemRarity, ItemTemplate
 
 EQUIPMENT = (ItemCategory.WEAPON, ItemCategory.SHIELD, ItemCategory.ARMOR)
+MERCHANDISE = (*EQUIPMENT, ItemCategory.SPELL)
 BASE_PRICE = {
     ItemRarity.COMMON: 4,
     ItemRarity.UNCOMMON: 8,
@@ -12,10 +13,15 @@ BASE_PRICE = {
 }
 
 
-def equipment_price(rarity: str, damage: int | None, defense: int | None, effects: int) -> int:
-    # У оружия задан урон, у щита и брони защита. Первая единица входит в цену.
+def equipment_price(
+    rarity: str, damage: int | None, defense: int | None, effects: int,
+    magic_effect: str = "", mana_cost: int = 0,
+) -> int:
+    # Первые единицы силы и расхода маны входят в цену. Чем дороже применение,
+    # тем меньше надбавка к базовой стоимости редкости.
     strength = damage or defense or 1
-    return BASE_PRICE[rarity] + strength - 1 + 2 * effects
+    surcharge = strength - 1 + 2 * (effects + bool(magic_effect)) - max(0, mana_cost - 1)
+    return BASE_PRICE[rarity] + max(0, surcharge)
 
 
 def equipment_weight(price: int) -> float:
@@ -28,6 +34,6 @@ def mimic_chance(item: ItemTemplate | None, *, effect_count: int | None = None) 
         return 0
     if effect_count is None:
         effect_count = item.effects.count()
-    price = equipment_price(item.rarity, item.damage, item.defense, effect_count)
+    price = equipment_price(item.rarity, item.damage, item.defense, effect_count, item.magic_effect, item.mana_cost)
     percent = 100 * BASE_PRICE[ItemRarity.COMMON] * equipment_weight(price)
     return min(100, max(1, int(percent + 0.5)))

@@ -8,27 +8,29 @@ from django.db import transaction
 from django.db.models import Count, QuerySet
 
 from catalog.models import ItemCategory, ItemTemplate, MonsterReward
-from catalog.pricing import EQUIPMENT, equipment_price, equipment_weight
+from catalog.pricing import EQUIPMENT, MERCHANDISE, equipment_price, equipment_weight
 from config.game_time import GAME_ZONE
 from core.management_api import StateConflict
 from expeditions.models import Assignment, DailyShop, Membership, Progress
 
 from .models import Inventory, InventoryItem, PendingLoot
-from .rules import free_slot, playable_snapshot
+from .rules import automatic_placement, playable_snapshot
 from .services import active_runs, ensure_weapon, get_inventory
-from .starter import LARGE_POTION, POTION, TENT
+from .starter import LARGE_MANA_POTION, LARGE_POTION, MANA_POTION, POTION, TENT
 
 # Неположительные номера существуют только на витрине. После покупки у каждой
 # вещи будет собственный положительный ID экземпляра в инвентаре.
 TENT_ID = -5
 POTIONS = {0: POTION, -4: LARGE_POTION}
-BASIC_GOODS = {**POTIONS, TENT_ID: TENT}
-BASIC_PRICES = {0: 4, -4: 8, TENT_ID: 10}
+MANA_POTIONS = {-6: MANA_POTION, -7: LARGE_MANA_POTION}
+BASIC_GOODS = {**POTIONS, **MANA_POTIONS, TENT_ID: TENT}
+BASIC_PRICES = {0: 4, -4: 8, -6: 4, -7: 8, TENT_ID: 10}
 OFFER_FIELDS = (
     "name", "category", "rarity", "size", "description", "damage", "defense", "action_type",
-    "allowed_stats",
+    "allowed_stats", "magic_effect", "mana_cost",
 )
 NO_SPACE = "Освободи место в рюкзаке. Большому предмету нужны две соседние ячейки."
+NO_BOOK_SPACE = "Освободи место в книге заклинаний. Большому свитку нужны две соседние ячейки."
 
 
 def _snapshot(template: ItemTemplate) -> dict[str, Any]:
@@ -46,7 +48,10 @@ def _snapshot(template: ItemTemplate) -> dict[str, Any]:
 def _price(item_id: int, snapshot: dict[str, Any]) -> int:
     if item_id in BASIC_PRICES:
         return BASIC_PRICES[item_id]
-    return equipment_price(snapshot["rarity"], snapshot["damage"], snapshot["defense"], len(snapshot["effects"]))
+    return equipment_price(
+        snapshot["rarity"], snapshot["damage"], snapshot["defense"], len(snapshot["effects"]),
+        snapshot["magic_effect"], snapshot["mana_cost"],
+    )
 
 
 def _offer(item_id: int, snapshot: dict[str, Any], *, has_image: bool = False, loot: bool = False) -> dict[str, Any]:
@@ -78,6 +83,18 @@ def loot_offer(loot: PendingLoot) -> dict[str, Any]:
     return _offer(loot.pk, loot.snapshot, has_image=bool(loot.image), loot=True)
 
 
+def _place(items: list[InventoryItem], incoming: InventoryItem) -> bool:
+    """Применяется под блокировкой инвентаря в общей транзакции выдачи."""
+    slot, shifts = automatic_placement(items, incoming)
+    if not slot:
+        return False
+    incoming.slot = slot
+    for entry, destination in shifts.items():
+        entry.slot = destination
+        entry.save(update_fields=["slot"])
+    return True
+
+
 @transaction.atomic
 def resolve_loot(
     user_id: int, loot: PendingLoot, action: str, discard_ids: list[int],
@@ -94,15 +111,16 @@ def resolve_loot(
     inventory, items = get_inventory(user_id)
     removed = [item for item in items if item.pk in discard_ids]
     if len(removed) != len(discard_ids):
-        raise StateConflict("Выбранных предметов уже нет в рюкзаке. Обнови инвентарь.")
+        raise StateConflict("Выбранных предметов уже нет. Обнови инвентарь.")
+    spell = loot.snapshot["category"] == ItemCategory.SPELL
+    if any((item.snapshot["category"] == ItemCategory.SPELL) != spell for item in removed):
+        raise StateConflict("Книга заклинаний и остальной инвентарь занимают разные ячейки.")
     kept = [item for item in items if item.pk not in discard_ids]
     incoming = InventoryItem(
         inventory=inventory, snapshot=playable_snapshot(loot.snapshot), image=loot.image.name,
     )
-    slot = free_slot(kept, incoming)
-    if not slot:
-        raise StateConflict(NO_SPACE)
-    incoming.slot = slot
+    if not _place(kept, incoming):
+        raise StateConflict(NO_BOOK_SPACE if spell else NO_SPACE)
     if any(item.snapshot["category"] == ItemCategory.WEAPON for item in removed):
         ensure_weapon([*kept, incoming])
     # Сначала проверяем всю раскладку. До этого момента ни одна вещь не удаляется.
@@ -116,19 +134,28 @@ def resolve_loot(
 def _stock() -> QuerySet[ItemTemplate]:
     return ItemTemplate.objects.filter(
         pk__gt=0, is_active=True, is_archived=False,
-        category__in=EQUIPMENT,
+        category__in=MERCHANDISE,
     )
 
 
-def _draw_equipment(count: int) -> list[int]:
+def _draw_equipment(count: int, *, spells: bool = False) -> list[int]:
     # Каждый слот разыгрывается заново из всего каталога, с возвращением.
     # Относительный вес обратно пропорционален цене.
-    candidates = _stock().values_list("pk", "rarity", "damage", "defense").annotate(Count("effects"))
+    candidates = _stock().filter(category__in=(ItemCategory.SPELL,) if spells else EQUIPMENT).values_list(
+        "pk", "rarity", "damage", "defense", "magic_effect", "mana_cost",
+    ).annotate(Count("effects"))
     ids, weights = [], []
-    for pk, rarity, damage, defense, effects in candidates:
+    for pk, rarity, damage, defense, magic_effect, mana_cost, effects in candidates:
         ids.append(pk)
-        weights.append(equipment_weight(equipment_price(rarity, damage, defense, effects)))
+        weights.append(equipment_weight(equipment_price(rarity, damage, defense, effects, magic_effect, mana_cost)))
     return choices(ids, weights=weights, k=count) if ids else []
+
+
+def _draw_magic() -> list[dict[str, int]]:
+    return [
+        {"id": choice(tuple(MANA_POTIONS)), "remaining": 2},
+        *({"id": pk, "remaining": 1} for pk in _draw_equipment(1, spells=True)),
+    ]
 
 
 def _draw() -> list[dict[str, int]]:
@@ -136,6 +163,7 @@ def _draw() -> list[dict[str, int]]:
     return [
         {"id": potion, "remaining": 2},
         *({"id": pk, "remaining": 1} for pk in _draw_equipment(3)),
+        *_draw_magic(),
         {"id": TENT_ID, "remaining": 1},
     ]
 
@@ -149,6 +177,10 @@ def _missing_tent(shop: DailyShop) -> bool:
     return all(row["id"] != TENT_ID for row in shop.offers)
 
 
+def _missing_mana(shop: DailyShop) -> bool:
+    return all(row["id"] not in MANA_POTIONS for row in shop.offers)
+
+
 def _shops(progress: Progress) -> QuerySet[DailyShop]:
     return DailyShop.objects.filter(assignment_id=progress.assignment_id, position=progress.position)
 
@@ -157,7 +189,7 @@ def _shops(progress: Progress) -> QuerySet[DailyShop]:
 def merchant(progress: Progress, now: datetime) -> dict[str, Any]:
     day = now.astimezone(GAME_ZONE).date()
     shop = _shops(progress).filter(day=day).first()
-    if shop is None or _legacy_slots(shop) or _missing_tent(shop):
+    if shop is None or _legacy_slots(shop) or _missing_tent(shop) or _missing_mana(shop):
         # Вход и первое чтение в новый день могут совпасть. Блокируем в том же
         # порядке, что и при покупке, и заново проверяем дату под блокировкой.
         Assignment.objects.select_for_update().only("pk").get(pk=progress.assignment_id)
@@ -176,9 +208,12 @@ def merchant(progress: Progress, now: datetime) -> dict[str, Any]:
             shop.offers = [row for row in shop.offers if row["id"] >= 0 or row["id"] in BASIC_GOODS]
             shop.save(update_fields=["offers"])
 
-        if _missing_tent(shop):
-            # Старая витрина сохраняет индексы и остатки уже купленных вещей.
-            shop.offers.append({"id": TENT_ID, "remaining": 1})
+        # Дополняем старые витрины в конце, сохраняя индексы и остатки покупок.
+        if _missing_mana(shop) or _missing_tent(shop):
+            if _missing_mana(shop):
+                shop.offers.extend(_draw_magic())
+            if _missing_tent(shop):
+                shop.offers.append({"id": TENT_ID, "remaining": 1})
             shop.save(update_fields=["offers"])
 
     ids = [row["id"] for row in shop.offers if row["id"] > 0]
@@ -252,10 +287,8 @@ def trade(
     if inventory.coins < price:
         raise StateConflict("Не хватает монет.")
     entry = InventoryItem(inventory=inventory, snapshot=snapshot)
-    slot = free_slot(items, entry)
-    if not slot:
-        raise StateConflict(NO_SPACE)
-    entry.slot = slot
+    if not _place(items, entry):
+        raise StateConflict(NO_BOOK_SPACE if snapshot["category"] == ItemCategory.SPELL else NO_SPACE)
     _save_copy(entry, template)
     inventory.coins -= price
     inventory.save(update_fields=["coins"])
@@ -284,9 +317,7 @@ def receive_reward(user_id: int, reward: MonsterReward, *, progress: Progress | 
     if template.category == ItemCategory.ACCESSORY:
         return message
     entry = InventoryItem(inventory=inventory, snapshot=_snapshot(template))
-    slot = free_slot(items, entry)
-    if slot:
-        entry.slot = slot
+    if _place(items, entry):
         _save_copy(entry, template)
         return f"{message} Получено «{template.name}»."
     if not progress or progress.student_id != user_id or not progress.pk:

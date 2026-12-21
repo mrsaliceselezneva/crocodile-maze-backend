@@ -14,8 +14,9 @@ def damage(face: int, bonus: int, target: int, value: int) -> int:
     return value if face + bonus > target else value // 2
 
 
-def strike(side: str, stat: str, bonus: int, defense: int, value: int) -> dict:
-    face = randint(1, 20)
+def strike(side: str, stat: str, bonus: int, defense: int, value: int, *, face: int | None = None) -> dict:
+    if face is None:
+        face = randint(1, 20)
     target = BASE_DEFENSE + defense
     return {
         "side": side, "face": face, "stat": stat, "bonus": bonus, "target": target,
@@ -35,4 +36,4 @@ def describe(roll: dict) -> str:
         result = "ты уклонился от удара"
     elif not roll["damage"]:
         result = "промах"
-    return f"d20 · {face} + {bonus} ({stat}) против {target}, {result}"
+    return f"d20 · {face} {bonus:+d} ({stat}) против {target}, {result}"

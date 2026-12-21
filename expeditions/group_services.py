@@ -10,6 +10,7 @@ from rest_framework.exceptions import NotFound, ValidationError
 
 from catalog.models import MonsterKind, MonsterTemplate
 from core.management_api import StateConflict
+from inventory.services import get_inventory
 from maze.models import Maze, MazeStatus, ObjectType
 from users.models import Role, User
 
@@ -17,8 +18,10 @@ from .game_rules import earlier_open, midnight
 from .invitations import pending_invitations
 from .models import Assignment, Membership, Progress, StepBalance, StepGrant, StudyGroup
 from .patrol import location, prepare_day
+from .stats import credit_points
 
 MAX_STEPS = 2_147_483_647
+MAX_BALANCE = 2**53 - 1  # Максимальное точное целое на клиенте для полей PositiveBigIntegerField.
 
 
 def _monsters(assignment: Assignment) -> list[dict[str, Any]]:
@@ -39,7 +42,9 @@ def _monsters(assignment: Assignment) -> list[dict[str, Any]]:
     return objects
 
 
-def describe_positions(assignment: Assignment, *, student_id: int | None = None) -> dict[str, Any]:
+def describe_positions(
+    assignment: Assignment, *, student_id: int | None = None, students_only: bool = False,
+) -> dict[str, Any]:
     """Позиции группы и её монстров. Только обычные сундуки зависят от ученика."""
     today = midnight(timezone.now())
     prepare_day(assignment, today)
@@ -63,6 +68,8 @@ def describe_positions(assignment: Assignment, *, student_id: int | None = None)
         )
         .order_by("last_name", "first_name", "username")
     )
+    if students_only:
+        students = students.filter(role__code=Role.Code.STUDENT)
     if student_id is not None:
         students = students.annotate(cleared=Case(When(pk=student_id, then=F("run__cleared"))))
     result = {
@@ -87,21 +94,33 @@ def describe_positions(assignment: Assignment, *, student_id: int | None = None)
     return result
 
 
-def describe_group(group: StudyGroup) -> dict[str, Any]:
+def _points(student: User) -> int:
+    # Как в stats_state до первого изменения баланса. Нулевой остаток уже мог быть потрачен.
+    return student.points if student.points is not None else (student.legacy_points or 0) // 10
+
+
+def describe_group(group: StudyGroup, *, students_only: bool = False) -> dict[str, Any]:
     """Состав, ожидающие приглашения, очередь лабиринтов и прогресс участников."""
-    students = list(
-        User.objects.filter(memberships__group=group)
-        .select_related("avatar")
-        .annotate(steps=Coalesce("step_balance__steps", 0))
-        .order_by("last_name", "first_name", "username")
-    )
-    progress = Progress.objects.filter(student__memberships__group=group).only(
+    members = User.objects.filter(memberships__group=group)
+    winner = F("winner__username")
+    if students_only:
+        # При смене роли исторические прохождения сохраняются, но доступны только администратору.
+        members = members.filter(role__code=Role.Code.STUDENT)
+        winner = Case(When(winner__role__code=Role.Code.STUDENT, then=winner))
+    students = list(members.select_related("avatar").annotate(
+        steps=Coalesce("step_balance__steps", 0),
+        coins=Coalesce("inventory__coins", 0, output_field=BigIntegerField()),
+        points=F("student_stats__points"), legacy_points=F("codeforces_sync__bonus__points"),
+    ).order_by("last_name", "first_name", "username"))
+    for student in students:
+        student.points = _points(student)
+    progress = Progress.objects.filter(student_id__in=[student.pk for student in students]).only(
         "assignment_id", "student_id", "moves", "finished_at"
     ).order_by("student_id")
     assignments = list(
         group.assignments.filter(ended_at=None)
-        .select_related("maze", "winner")
-        .only("group_id", "won_at", "winner__username", "maze__width", "maze__height", "maze__path_length")
+        .select_related("maze").annotate(winner_name=winner)
+        .only("group_id", "won_at", "maze__width", "maze__height", "maze__path_length")
         .prefetch_related(Prefetch("progress", queryset=progress))
         .order_by("id")
     )
@@ -147,8 +166,11 @@ def add_students(group: StudyGroup, student_ids: list[int]) -> None:
     group.invitations.filter(student_id__in=ids).delete()
 
 
-def remove_student(group: StudyGroup, student_id: int) -> None:
-    membership = get_object_or_404(group.memberships.select_for_update(), student_id=student_id)
+def remove_student(group: StudyGroup, student_id: int, *, students_only: bool = False) -> None:
+    members = group.memberships.select_for_update(of=("self",))
+    if students_only:
+        members = members.filter(student__role__code=Role.Code.STUDENT)
+    membership = get_object_or_404(members, student_id=student_id)
     # После возвращения в группу нельзя возобновить уже отданный другому ученику бой.
     Progress.objects.filter(
         assignment__group=group, assignment__ended_at__isnull=True, student_id=student_id,
@@ -214,8 +236,14 @@ def credit_steps(student: User, amount: int) -> int:
 
 
 def grant_steps(
-    group: StudyGroup, administrator: User, student_id: int, amount: int, request_id: UUID
+    group: StudyGroup, administrator: User, student_id: int, amount: int, request_id: UUID,
+    resource: str = StepGrant.Resource.STEPS,
 ) -> None:
+    """В рамках общей транзакции начислить ресурс, по умолчанию шаги."""
+    if resource not in StepGrant.Resource.values:
+        raise ValidationError({"resource": ["Выберите шаги, золото или баллы развития."]})
+    if type(amount) is not int or not 1 <= amount <= MAX_STEPS:
+        raise ValidationError({"amount": ["Укажите целое число от 1 до 2 147 483 647."]})
     # Такой же порядок блокировок, как при ходе ученика: участие, аккаунт, баланс.
     get_object_or_404(group.memberships.select_for_update(), student_id=student_id)
     student = get_object_or_404(
@@ -224,11 +252,29 @@ def grant_steps(
     )
     grant, created = StepGrant.objects.get_or_create(
         request_id=request_id,
-        defaults={"group": group, "administrator": administrator, "student": student, "amount": amount},
+        defaults={
+            "group": group, "administrator": administrator, "student": student, "amount": amount, "resource": resource,
+        },
     )
-    if created:
+    if not created:
+        if (grant.group_id, grant.administrator_id, grant.student_id, grant.resource, grant.amount) != (
+            group.pk, administrator.pk, student_id, resource, amount,
+        ):
+            raise StateConflict("Этот идентификатор уже использован для другого начисления.")
+        return
+    if resource == StepGrant.Resource.STEPS:
         credit_steps(student, amount)
-    elif (grant.group_id, grant.administrator_id, grant.student_id, grant.amount) != (
-        group.pk, administrator.pk, student_id, amount
-    ):
-        raise StateConflict("Этот идентификатор уже использован для другого начисления.")
+    elif resource == StepGrant.Resource.COINS:
+        inventory, _ = get_inventory(student_id)
+        if inventory.coins + amount > MAX_BALANCE:
+            raise StateConflict("Превышен максимальный баланс золота.")
+        inventory.coins += amount
+        inventory.save(update_fields=["coins"])
+    elif resource == StepGrant.Resource.POINTS:
+        balance = User.objects.only("pk").annotate(
+            points=F("student_stats__points"), legacy_points=F("codeforces_sync__bonus__points"),
+        ).get(pk=student_id)
+        total = _points(balance) + amount
+        if total > MAX_BALANCE:
+            raise StateConflict("Превышен максимальный баланс баллов развития.")
+        credit_points(student_id, amount, total=total)

@@ -124,11 +124,13 @@ class StudentStats(models.Model):
     dexterity = models.PositiveIntegerField("Ловкость", default=1)
     intellect = models.PositiveIntegerField("Интеллект", default=1)
     max_health = models.PositiveIntegerField("Максимум здоровья", default=5)
+    max_mana = models.PositiveIntegerField("Максимум маны", default=5)
     points = models.PositiveBigIntegerField("Баллы развития", default=0)
     revision = models.PositiveBigIntegerField("Версия характеристик", default=0)
 
     class Meta:
         constraints = [
+            models.CheckConstraint(condition=models.Q(max_mana__gte=5), name="student_min_mana"),
             models.CheckConstraint(
                 condition=models.Q(
                     strength__gte=1, dexterity__gte=1, intellect__gte=1, max_health__gte=5,
@@ -139,6 +141,11 @@ class StudentStats(models.Model):
 
 
 class StepGrant(models.Model):
+    class Resource(models.TextChoices):
+        STEPS = "STEPS", "Шаги"
+        COINS = "COINS", "Золото"
+        POINTS = "POINTS", "Баллы развития"
+
     request_id = models.UUIDField("Идентификатор начисления", primary_key=True)
     group = models.ForeignKey(StudyGroup, on_delete=models.SET_NULL, null=True)
     student = models.ForeignKey(
@@ -147,12 +154,16 @@ class StepGrant(models.Model):
     administrator = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="issued_step_grants"
     )
+    resource = models.CharField("Ресурс", max_length=6, choices=Resource.choices, default=Resource.STEPS)
     amount = models.PositiveIntegerField("Начислено")
     created_at = models.DateTimeField("Время начисления", auto_now_add=True)
 
     class Meta:
         constraints = [
             models.CheckConstraint(condition=models.Q(amount__gt=0), name="step_grant_positive"),
+            models.CheckConstraint(
+                condition=models.Q(resource__in=["STEPS", "COINS", "POINTS"]), name="step_grant_valid_resource",
+            ),
         ]
 
 

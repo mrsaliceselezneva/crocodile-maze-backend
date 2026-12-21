@@ -23,7 +23,7 @@ class GameMoveSerializer(StrictSerializer):
 
 
 ACTIONS = [
-    "OPEN", "ATTACK", "GUARD", "DODGE", "FLEE", "SWAP", "END_TURN", "USE", "PITCH", "BUY", "TAKE", "LEAVE", "RESPAWN", *CAMP_ACTIONS,
+    "OPEN", "ATTACK", "CAST", "GUARD", "DODGE", "FLEE", "SWAP", "END_TURN", "USE", "PITCH", "BUY", "TAKE", "LEAVE", "RESPAWN", *CAMP_ACTIONS,
 ]
 
 
@@ -35,7 +35,7 @@ class GameActionSerializer(StrictSerializer):
         help_text="Для BUY передайте ID из shop.buy. Отрицательные номера допустимы только при покупке.",
     )
     offer_index = JsonInteger(
-        min_value=0, max_value=4, required=False,
+        min_value=0, max_value=6, required=False,
         help_text="Для BUY номер конкретной позиции из shop.buy, в том числе при одинаковых предметах.",
     )
     hand_id = JsonInteger(min_value=1, max_value=2**63 - 1, required=False)
@@ -115,6 +115,8 @@ class EncounterSerializer(MonsterSerializer):
 
 
 class BattleSerializer(serializers.Serializer):
+    hero_effects = serializers.ListField(child=serializers.CharField())
+    enemy_effects = serializers.ListField(child=serializers.CharField())
     health = serializers.IntegerField()
     defense = serializers.IntegerField()
     dodge_chance = serializers.IntegerField(min_value=0, max_value=100, help_text="Шанс уклонения в процентах.")
@@ -139,22 +141,32 @@ class CombatOptionSerializer(LootSerializer):
     speed = serializers.IntegerField()
 
 
-class WeaponOptionSerializer(CombatOptionSerializer):
+class EnchantedOptionSerializer(CombatOptionSerializer):
+    magic_effect = serializers.CharField(allow_blank=True)
+    mana_cost = serializers.IntegerField(min_value=0)
+
+
+class WeaponOptionSerializer(EnchantedOptionSerializer):
     stat = serializers.CharField()
-    bonus = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
+    bonus = serializers.IntegerField(min_value=0, max_value=MAX_STAT)
+
+
+class SpellOptionSerializer(WeaponOptionSerializer):
+    slot = serializers.CharField()
 
 
 class RollSerializer(serializers.Serializer):
     side = serializers.ChoiceField(choices=["HERO", "MONSTER"])
     face = serializers.IntegerField(min_value=1, max_value=20)
     stat = serializers.CharField()
-    bonus = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
+    bonus = serializers.IntegerField(min_value=-4, max_value=MAX_STAT + 4)
     target = serializers.IntegerField()
     damage = serializers.IntegerField(min_value=0)
     dodged = serializers.BooleanField()
 
 
 class PotionOptionSerializer(CombatOptionSerializer):
+    resource = serializers.ChoiceField(choices=["health", "mana"])
     slot = serializers.CharField(help_text="Ячейка зелья в кармане или рюкзаке.")
 
 
@@ -167,6 +179,8 @@ class SwapSerializer(serializers.Serializer):
 
 
 class OfferSerializer(LootSerializer):
+    mana_cost = serializers.IntegerField(min_value=0, default=0)
+    magic_effect = serializers.CharField(allow_blank=True, default="")
     illustration = serializers.CharField(allow_null=True)
     has_image = serializers.BooleanField()
     slot = serializers.CharField(allow_blank=True)
@@ -184,8 +198,11 @@ class OfferSerializer(LootSerializer):
 
 
 class HeroSerializer(serializers.Serializer):
+    mana = serializers.IntegerField(min_value=0)
+    max_mana = serializers.IntegerField(min_value=1)
+    spells = SpellOptionSerializer(many=True)
     strength = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
-    dexterity = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
+    dexterity = serializers.IntegerField(min_value=0, max_value=MAX_STAT)
     intellect = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
     health = serializers.IntegerField(min_value=0)
     max_health = serializers.IntegerField(min_value=1, help_text="Максимум с учётом экипировки.")
@@ -193,14 +210,14 @@ class HeroSerializer(serializers.Serializer):
     coins = serializers.IntegerField()
     loot = OfferSerializer(allow_null=True)
     weapons = WeaponOptionSerializer(many=True)
-    shields = CombatOptionSerializer(many=True)
+    shields = EnchantedOptionSerializer(many=True)
     swaps = SwapSerializer(many=True)
     potions = PotionOptionSerializer(many=True)
     tent_id = serializers.IntegerField(allow_null=True, help_text="Доступная палатка в рюкзаке.")
 
 
 class ShopOfferSerializer(OfferSerializer):
-    offer_index = serializers.IntegerField(min_value=0, max_value=4)
+    offer_index = serializers.IntegerField(min_value=0, max_value=6)
     remaining = serializers.IntegerField(min_value=0, max_value=2, help_text="Общий остаток до полуночи.")
 
 

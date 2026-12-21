@@ -7,18 +7,18 @@ from django.db import connections, transaction
 from django.test import TestCase, skipUnlessDBFeature
 from django.utils.timezone import now
 
-from catalog.models import ItemTemplate, MonsterTemplate
+from catalog.models import ItemTemplate, MonsterReward, MonsterTemplate
 from catalog.rewards import award_victory
 from core.management_api import StateConflict
-from expeditions.models import Progress, StudyGroup
+from expeditions.models import Membership, Progress, StudyGroup
 from expeditions.test_game import assign
 from users.models import Role, User
 from users.testing import RoleTransactionTestCase
 
 from .models import Inventory, InventoryItem
 from .services import get_items, move_item
-from .starter import POTION
-from .trade import loot_offer, merchant, receive_reward, trade, wallet
+from .starter import POTION, item
+from .trade import loot_offer, merchant, receive_reward, resolve_loot, trade, wallet
 
 
 def student(name: str) -> User:
@@ -40,13 +40,13 @@ class TradeTests(TestCase):
     def setUp(self) -> None:
         self.owner = self.player.pk
         self.time = now()
-        self.enterContext(patch("inventory.trade.choice", return_value=0))
+        self.enterContext(patch("inventory.trade.choice", side_effect=lambda values: values[0]))
 
     def test_empty_catalog_offers_potions_and_tents_without_creating_templates(self) -> None:
         self.assertEqual(wallet(self.owner), {"coins": 0})
         shop = merchant(self.progress, self.time)
         self.assertEqual(set(shop), {"buy", "resets_at"})
-        self.assertCountEqual([row["id"] for row in shop["buy"]], [0, -5])
+        self.assertCountEqual([row["id"] for row in shop["buy"]], [0, -6, -5])
         self.assertEqual(shop["buy"][0]["id"], 0)
         self.assertEqual(shop["buy"][0]["effects"], POTION["effects"])
         self.assertEqual(shop["buy"][0]["action_type"], "QUICK")
@@ -86,11 +86,11 @@ class TradeTests(TestCase):
         )
         item.effects.create(code="luck", value=1.5)
         goods = merchant(self.progress, self.time)["buy"]
-        self.assertEqual([offer["id"] for offer in goods], [0, item.pk, item.pk, item.pk, -5])
+        self.assertEqual([offer["id"] for offer in goods], [0, item.pk, item.pk, item.pk, -6, -5])
         self.assertEqual(goods[1], {
             "offer_index": 1,
             "id": item.pk, "name": "Панцирь", "category": "ARMOR", "description": "Чешуя",
-            "armor_part": "BODY",
+            "armor_part": "BODY", "magic_effect": "", "mana_cost": 0,
             "price": 15, "rarity": "RARE", "effects": [{"code": "luck", "value": 1.5}],
             "size": "SMALL", "damage": None, "defense": 2, "action_type": "FULL", "slot": "",
             "illustration": None, "has_image": False, "remaining": 1, "allowed_stats": [],
@@ -165,13 +165,48 @@ class TradeTests(TestCase):
         pending = self.player.inventory.pending.create(snapshot=snapshot)
         self.assertEqual(wallet(self.owner), {"coins": 10})
         self.assertCountEqual(
-            [offer["id"] for offer in merchant(self.progress, self.time)["buy"]], [0, -5],
+            [offer["id"] for offer in merchant(self.progress, self.time)["buy"]], [0, -6, -5],
         )
         for action, pk in (("BUY", ring.pk), ("CLAIM", pending.pk)):
             with self.assertRaises(StateConflict):
                 trade(self.progress, action, pk, self.time)
         self.assertEqual(self.player.inventory.pending.get().snapshot, snapshot)
         self.assertEqual(wallet(self.owner)["coins"], 10)
+
+    def test_purchase_can_shift_heavy_armor_without_replacing_equipment(self) -> None:
+        get_items(self.owner)
+        inventory = self.player.inventory
+        inventory.coins = 30
+        inventory.save(update_fields=["coins"])
+        for slot in ("bag_1", "bag_2", "bag_3"):
+            inventory.items.create(slot=slot, snapshot=POTION)
+        armor = item("plate", "Доспех", "", "ARMOR", "FULL", size="LARGE", defense=2)
+        plate = inventory.items.create(slot="armor_1", snapshot={**armor, "armor_part": "BODY"})
+        boots = ItemTemplate.objects.create(name="Сапоги", category="ARMOR", armor_part="BOOTS", defense=1)
+        merchant(self.progress, self.time)
+        trade(self.progress, "BUY", boots.pk, self.time)
+        plate.refresh_from_db()
+        self.assertEqual(plate.slot, "armor_3")
+        self.assertEqual(inventory.items.get(slot="armor_2").snapshot["id"], boots.pk)
+        with self.assertRaises(StateConflict):
+            trade(self.progress, "BUY", boots.pk, self.time)
+        self.assertEqual(wallet(self.owner), {"coins": 26})
+
+        Membership.objects.create(student=self.player, group=self.progress.assignment.group)
+        helmet = ItemTemplate.objects.create(name="Шлем", category="ARMOR", armor_part="HELMET", defense=2)
+        reward = MonsterReward.objects.create(
+            victory_id=uuid4(), player=self.player, monster_id=1, monster_name="Феникс",
+            coins=2, item_id=helmet.pk, item_name=helmet.name,
+        )
+        receive_reward(self.owner, reward, progress=self.progress)
+        pending = inventory.pending.get()
+        with self.assertRaises(StateConflict):
+            resolve_loot(self.owner, pending, "TAKE", [])
+        resolve_loot(self.owner, pending, "TAKE", [inventory.items.get(slot="armor_2").pk])
+        plate.refresh_from_db()
+        self.assertEqual(plate.slot, "armor_1")
+        self.assertEqual(inventory.items.get(slot="armor_3").snapshot["id"], helmet.pk)
+        self.assertEqual(wallet(self.owner), {"coins": 28})
 
     def test_reward_coin_only_and_immediate_item(self) -> None:
         wolf = MonsterTemplate.objects.create(name="Волк", health=5, coins=3)
@@ -211,7 +246,7 @@ class ConcurrentTradeTests(RoleTransactionTestCase):
     def test_parallel_purchases_spend_the_same_coins_only_once(self) -> None:
         user = student("alice")
         progress, moment = visit(user), now()
-        with patch("inventory.trade.choice", return_value=0):
+        with patch("inventory.trade.choice", side_effect=lambda values: values[0]):
             merchant(progress, moment)
         get_items(user.pk)
         InventoryItem.objects.filter(inventory_id=user.pk, slot="pocket_2").delete()

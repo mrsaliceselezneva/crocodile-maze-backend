@@ -14,9 +14,33 @@ class ItemCategory(models.TextChoices):
     ARMOR = "ARMOR", "Броня"
     ACCESSORY = "ACCESSORY", "Аксессуар"
     CONSUMABLE = "CONSUMABLE", "Зелье"
+    SPELL = "SPELL", "Свиток"
 
 
-PLAYABLE_CATEGORIES = [c for c in ItemCategory if c != ItemCategory.ACCESSORY]
+PLAYABLE_CATEGORIES = [ItemCategory.WEAPON, ItemCategory.SHIELD, ItemCategory.ARMOR, ItemCategory.SPELL]
+
+
+class MagicEffect(models.TextChoices):
+    FIRE = "FIRE", "Огонь"
+    COLD = "COLD", "Холод"
+    POISON = "POISON", "Яд"
+    THUNDER = "THUNDER", "Гром"
+    ECHO = "ECHO", "Повтор удара"
+    WEAKNESS = "WEAKNESS", "Слабость"
+    SILENCE = "SILENCE", "Безмолвие"
+    CURSE = "CURSE", "Проклятие"
+    LUCK = "LUCK", "Удача"
+    CRIT = "CRIT", "Критическая удача"
+    FUMBLE = "FUMBLE", "Критическая неудача"
+    JINX = "JINX", "Неудача"
+    FEAR = "FEAR", "Страх"
+
+
+ELEMENTS = (MagicEffect.FIRE, MagicEffect.COLD, MagicEffect.POISON, MagicEffect.THUNDER)
+UTILITY_SPELLS = (
+    MagicEffect.ECHO, MagicEffect.WEAKNESS, MagicEffect.SILENCE, MagicEffect.CURSE,
+    MagicEffect.LUCK, MagicEffect.CRIT, MagicEffect.FUMBLE, MagicEffect.JINX, MagicEffect.FEAR,
+)
 
 
 class ItemSize(models.TextChoices):
@@ -59,10 +83,10 @@ class ItemTemplate(models.Model):
     action_type = models.CharField(
         "Тип действия", max_length=5, choices=ActionType.choices, default=ActionType.QUICK
     )
-    damage = models.PositiveIntegerField(
-        "Урон", null=True, blank=True, validators=[MinValueValidator(1)]
-    )
+    damage = models.PositiveIntegerField("Урон", null=True, blank=True)
     allowed_stats = models.JSONField("Характеристики оружия", default=list, blank=True)
+    mana_cost = models.PositiveIntegerField("Расход маны", default=0)
+    magic_effect = models.CharField("Магический эффект", max_length=8, choices=MagicEffect.choices, blank=True, default="")
     defense = models.PositiveIntegerField(
         "Защита", null=True, blank=True, validators=[MinValueValidator(1)]
     )
@@ -106,6 +130,23 @@ class ItemTemplate(models.Model):
                 name="catalog_quick_potion",
             ),
             models.CheckConstraint(
+                condition=(
+                    ~models.Q(category=ItemCategory.SPELL) & models.Q(magic_effect="", mana_cost=0)
+                    | models.Q(category=ItemCategory.SPELL, magic_effect__in=["", *MagicEffect.values], mana_cost__gte=1)
+                    | models.Q(
+                        category__in=[ItemCategory.WEAPON, ItemCategory.SHIELD, ItemCategory.ARMOR],
+                        magic_effect__in=ELEMENTS, mana_cost__gte=1,
+                    )
+                ),
+                name="catalog_item_magic",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(category=ItemCategory.SPELL) | models.Q(
+                    action_type=ActionType.QUICK, is_usable=True, is_equippable=False, allowed_stats=["intellect"],
+                ),
+                name="catalog_spell_stats",
+            ),
+            models.CheckConstraint(
                 condition=~models.Q(category__in=[ItemCategory.WEAPON, ItemCategory.SHIELD])
                 | models.Q(equipment_slot="hands"),
                 name="catalog_weapon_hands",
@@ -113,10 +154,17 @@ class ItemTemplate(models.Model):
             models.CheckConstraint(
                 condition=(
                     models.Q(category="WEAPON", damage__isnull=False, damage__gte=1, defense=None)
+                    | (
+                        models.Q(category="SPELL", damage__isnull=False, defense=None)
+                        & (
+                            models.Q(magic_effect__in=UTILITY_SPELLS, damage=0)
+                            | models.Q(magic_effect__in=["", *ELEMENTS], damage__gte=1)
+                        )
+                    )
                     | models.Q(
                         category__in=["ARMOR", "SHIELD"], defense__isnull=False, defense__gte=1, damage=None
                     )
-                    | (~models.Q(category__in=["WEAPON", "ARMOR", "SHIELD"]) & models.Q(damage=None, defense=None))
+                    | (~models.Q(category__in=PLAYABLE_CATEGORIES) & models.Q(damage=None, defense=None))
                 ),
                 name="catalog_item_combat_stats",
             ),
@@ -140,10 +188,14 @@ class ItemTemplate(models.Model):
             if fields:
                 kwargs["update_fields"] = {*fields, "allowed_stats"}
         if fields is None or {"category", "action_type"}.intersection(fields):
-            if self.category == ItemCategory.CONSUMABLE:
+            if self.category in (ItemCategory.CONSUMABLE, ItemCategory.SPELL):
                 self.action_type = ActionType.QUICK
                 if fields:
                     kwargs["update_fields"] = {*kwargs["update_fields"], "action_type"}
+        if self.category == ItemCategory.SPELL and (fields is None or "category" in fields):
+            self.is_usable = True
+            if fields:
+                kwargs["update_fields"] = {*kwargs["update_fields"], "is_usable"}
         super().save(**kwargs)
 
     @property
@@ -154,7 +206,7 @@ class ItemTemplate(models.Model):
 
     @property
     def fits_in_pocket(self) -> bool:
-        return self.size == ItemSize.SMALL
+        return self.size == ItemSize.SMALL and self.category != ItemCategory.SPELL
 
     def __str__(self) -> str:
         return self.name
@@ -308,7 +360,7 @@ class MonsterTemplate(models.Model):
     def drop_item_available(self) -> bool:
         return bool(
             self.drop_item and self.drop_item.is_active and not self.drop_item.is_archived
-            and (self.drop_item.category in PLAYABLE_CATEGORIES if self.is_boss
+            and (self.drop_item.category in (*PLAYABLE_CATEGORIES, ItemCategory.CONSUMABLE) if self.is_boss
                  else self.drop_item.category == ItemCategory.WEAPON)
         )
 

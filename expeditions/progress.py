@@ -26,6 +26,7 @@ class Progress(models.Model):
     moves = models.PositiveBigIntegerField("Сделано ходов", default=0)
     actions = models.PositiveBigIntegerField("Действия без перемещения", default=0)
     wounds = models.PositiveBigIntegerField("Потерянное здоровье", default=0)
+    mana_spent = models.PositiveBigIntegerField("Потраченная мана", default=0)
     tent_day = models.DateField("Дата установки палатки", null=True)
     # Историческая отметка прежних выпадений. В игре используется Assignment.looted_mimics.
     mimic_looted = models.BooleanField(default=False)
@@ -41,6 +42,7 @@ class Progress(models.Model):
         # после ночёвки нулевой урон сохранится вместе с результатом хода.
         if self.tent_day and self.tent_day < midnight(now).date():
             self.wounds = 0
+            self.mana_spent = 0
 
     @property
     def respawn_pending(self) -> bool:

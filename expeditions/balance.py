@@ -26,6 +26,8 @@ class Profile:
     dexterity: int
     intellect: int
     gear: tuple[str, ...] = ()
+    spell: str = "Падающая звезда"
+    mana: int = 5
 
     def inventory(self, catalog: list[ItemTemplate]) -> list[InventoryItem]:
         slots = dict(STARTER)
@@ -42,8 +44,9 @@ class Profile:
 
 PROFILES = (
     Profile("novice", "Новичок", 5, 1, 1, 1),
-    Profile("trained", "Опытный", 7, 3, 2, 1, ("Каменный молот", "Кожаная куртка")),
-    Profile("veteran", "Ветеран", 9, 2, 5, 3, ("Сабля следопыта", "Медный шлем", "Кираса стража")),
+    Profile("trained", "Опытный", 7, 3, 2, 1, ("Каменный молот", "Кожаная куртка"), "Эхо удара", 6),
+    Profile("veteran", "Ветеран", 9, 2, 5, 3, ("Сабля следопыта", "Медный шлем", "Кираса стража"),
+            "Грозовой фронт", 8),
 )
 
 
@@ -73,14 +76,18 @@ def _victory(progress: Progress, monster: MonsterTemplate) -> str:
 
 def _duel(
     progress: Progress, monster: MonsterTemplate, monster_first: bool,
-    weapon: dict, potion: dict | None,
+    weapon: dict, potion: dict | None, spell: dict | None, mana: int,
 ) -> tuple[str, int]:
     if combat.engage(progress, monster, 0, monster_first=monster_first):
         return "DEATH", 1
     while (number := progress.battle["round"]) <= ROUND_LIMIT:
         # Зелье используем, когда весь эффект пойдёт на лечение. Для двуручного
         # оружия после этого не хватит времени на удар, поэтому уклоняемся.
-        if potion and progress.wounds >= potion["value"]:
+        if (spell and mana - progress.mana_spent >= spell["mana_cost"]
+                and spell["magic_effect"] not in progress.battle.get("hero_effects", [])
+                and spell["magic_effect"] not in progress.battle.get("enemy_effects", [])):
+            action, item_id = "CAST", spell["id"]
+        elif potion and progress.wounds >= potion["value"]:
             action, item_id = "USE", potion["id"]
             potion = None
         elif weapon["speed"] <= progress.battle["remaining"]:
@@ -101,7 +108,7 @@ def _duel(
 
 def simulate(
     monster: MonsterTemplate, profile: Profile, catalog: list[ItemTemplate], *,
-    monster_first: bool, use_potion: bool, runs: int, seed: int, learned_after: int = 0,
+    monster_first: bool, use_potion: bool, runs: int, seed: int, learned_after: int = 0, use_magic: bool = False,
 ) -> Result:
     """Один сценарий. Только для отдельного процесса команды, без запросов к БД."""
     if runs < 1:
@@ -110,10 +117,13 @@ def simulate(
         raise ValueError("Число тренировочных боёв не может быть отрицательным.")
     rng = Random(seed)
     stats = {
-        "max_health": profile.health, "strength": profile.strength,
+        "max_health": profile.health, "max_mana": profile.mana, "strength": profile.strength,
         "dexterity": profile.dexterity, "intellect": profile.intellect,
     }
     initial = profile.inventory(catalog)
+    if use_magic:
+        scroll = next(entry for entry in catalog if entry.name == profile.spell)
+        initial.append(InventoryItem(pk=len(initial) + 1, slot="spell_1", snapshot=_snapshot(scroll)))
     carried = initial.copy()
     progress = Progress(student_id=1, position=0)
     progress.turn_rolls = []
@@ -134,6 +144,7 @@ def simulate(
     ):
         player = combat.equipment(initial, progress)
         weapon, potion = player["weapons"][0], player["potions"][0]
+        spell = player["spells"][0] if use_magic else None
         bottle = next(item for item in initial if item.pk == potion["id"])
         bottle.delete = lambda: carried.remove(bottle)
 
@@ -141,10 +152,11 @@ def simulate(
             rng.seed(roll_seed)
             carried[:] = initial
             progress.wounds = 0
+            progress.mana_spent = 0
             progress.battle = {}
             progress.log.clear()
             progress.turn_rolls.clear()
-            return _duel(progress, monster, monster_first, weapon, potion if use_potion else None)
+            return _duel(progress, monster, monster_first, weapon, potion if use_potion else None, spell, player["max_mana"])
 
         # Умный противник запоминает результаты только во время подготовки.
         # В зачётных боях он обучается дальше, каждый раз начиная с одной и той же копии.
@@ -163,7 +175,7 @@ def simulate(
     wins = len(health)
     return Result(
         monster.name, monster.kind, monster.intelligence, profile.key, "monster" if monster_first else "hero",
-        "potion" if use_potion else "attack", wins, runs - wins - timeouts, timeouts,
+        "magic" if use_magic else "potion" if use_potion else "attack", wins, runs - wins - timeouts, timeouts,
         round(100 * wins / runs, 2), median(durations),
         round(100 * sum(n > 10 for n in durations) / runs, 2),
         median(health) if health else None, potions,

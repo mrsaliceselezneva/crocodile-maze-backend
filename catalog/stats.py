@@ -23,6 +23,8 @@ def _configured(value: Any) -> list[str]:
 
 
 def weapon_stats(snapshot: dict) -> list[str]:
+    if snapshot.get("category") == "SPELL":
+        return ["intellect"]
     if snapshot.get("category") != "WEAPON":
         return []
     if selected := _configured(snapshot.get("allowed_stats")):

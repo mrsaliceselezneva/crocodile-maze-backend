@@ -3,14 +3,24 @@ from .models import ItemEffect, ItemTemplate, MonsterAttack, MonsterTemplate
 from .stats import attack_stats
 
 
-def _item(name, description, category, rarity, power, *, stats=(), part="", large=False, health=0):
+def _item(name, description, category, rarity, power, *, stats=(), part="", large=False, health=0,
+          mana=0, magic="", cost=0):
     return dict(
         name=name, description=description, category=category, rarity=rarity,
         damage=power if category == "WEAPON" else None,
         defense=power if category != "WEAPON" else None,
         allowed_stats=list(stats), armor_part=part,
         size="LARGE" if large else "SMALL", action_type="FULL" if large else "QUICK",
-        effects=[{"code": "health", "value": health}] if health else [],
+        effects=[{"code": key, "value": n} for key, n in (("health", health), ("mana", mana)) if n],
+        magic_effect=magic, mana_cost=cost,
+    )
+
+
+def _spell(name, description, rarity, damage, cost, magic="", *, large=False):
+    return dict(
+        name=name, description=description, category="SPELL", rarity=rarity, damage=damage,
+        defense=None, allowed_stats=["intellect"], armor_part="", effects=[],
+        size="LARGE" if large else "SMALL", action_type="QUICK", magic_effect=magic, mana_cost=cost,
     )
 
 
@@ -22,7 +32,7 @@ ITEMS = {
     "sabre": _item("Сабля следопыта", "Зелёная лента на эфесе помнит тропы лесной стражи.", "WEAPON", "RARE", 2,
                    stats=("dexterity", "strength")),
     "storm": _item("Посох грозы", "В синем кристалле грохочет далёкий гром.", "WEAPON", "RARE", 4,
-                   stats=("intellect",), large=True),
+                   stats=("intellect",), large=True, magic="THUNDER", cost=2),
     "wicker": _item("Плетёный щит", "Прутья гнутся под ударом и пружинят.", "SHIELD", "COMMON", 2),
     "oak": _item("Дубовый щит", "Доски из старого дуба скреплены железным ободом.", "SHIELD", "UNCOMMON", 3),
     "helmet": _item("Медный шлем", "Лист на виске выдаёт работу лесного кузнеца.", "ARMOR", "COMMON", 1, part="HELMET"),
@@ -31,6 +41,43 @@ ITEMS = {
                    part="BOOTS", health=1),
     "cuirass": _item("Кираса стража", "Пластины синей стали защищают от плеч до колен.", "ARMOR", "RARE", 3,
                      part="BODY", large=True, health=1),
+    "fang": _item("Змеиный клык", "На лезвии выступает капля яда.", "WEAPON", "UNCOMMON", 1,
+                  stats=("dexterity",), magic="POISON", cost=1),
+    "axe": _item("Секира вулкана", "Жар раскалённой кромки ослабляет защиту.", "WEAPON", "RARE", 4,
+                 stats=("strength",), large=True, magic="FIRE", cost=1),
+    "iceguard": _item("Щит стужи", "По краю щита бежит изморозь.", "SHIELD", "RARE", 3,
+                      magic="COLD", cost=1),
+    "stormplate": _item("Латы грозы", "При получении урона кристалл отвечает раскатом грома.", "ARMOR",
+                        "EPIC", 3, part="BODY", large=True, magic="THUNDER", cost=2),
+    "hat": _item("Шляпа звездочёта", "Под полями спрятан запас маны.", "ARMOR", "UNCOMMON", 1,
+                 part="HELMET", mana=1),
+    "ember": _spell("Искра", "Огонёк выжигает брешь в защите.", "COMMON", 1, 1, "FIRE"),
+    "rime": _spell("Иней", "Лёгкая изморозь сковывает движения.", "COMMON", 1, 1, "COLD"),
+    "venom": _spell("Капля яда", "Кислая капля разъедает плоть.", "COMMON", 1, 2, "POISON"),
+    "spark": _spell("Разряд", "Резкий треск может оглушить цель.", "UNCOMMON", 1, 2, "THUNDER"),
+    "star": _spell("Падающая звезда", "Звёздный осколок бьёт точно в цель.", "UNCOMMON", 2, 2),
+    "phoenix": _spell("Крыло феникса", "Огненная волна обжигает броню.", "RARE", 3, 4, "FIRE", large=True),
+    "glacier": _spell("Ледяные пики", "Осколки льда замедляют цель.", "RARE", 3, 4, "COLD", large=True),
+    "viper": _spell("Укус гадюки", "Призрачная змея оставляет ядовитую рану.", "RARE", 2, 3,
+                    "POISON", large=True),
+    "tempest": _spell("Грозовой фронт", "Удар молнии может лишить противника хода.", "EPIC", 3, 4,
+                      "THUNDER", large=True),
+    "moon": _spell("Лунный серп", "Вспышка лунного света наносит прямой урон.", "EPIC", 5, 5, large=True),
+    "echo": _spell("Эхо удара", "Следующий удар оружием повторяется с новым броском d20.",
+                   "EPIC", 0, 4, "ECHO", large=True),
+    "weakness": _spell("Слабость", "До конца следующего хода враг теряет 2 силы.",
+                       "COMMON", 0, 1, "WEAKNESS"),
+    "silence": _spell("Туман разума", "До конца следующего хода враг теряет 3 интеллекта.",
+                      "UNCOMMON", 0, 2, "SILENCE"),
+    "curse": _spell("Проклятие", "До конца следующего хода враг теряет по 3 силы, ловкости и интеллекта.",
+                    "LEGENDARY", 0, 3, "CURSE", large=True),
+    "luck": _spell("Удача", "Следующий бросок героя получает +4.", "COMMON", 0, 1, "LUCK"),
+    "crit": _spell("Критическая удача", "На следующем броске героя выпадет 20.",
+                   "LEGENDARY", 0, 5, "CRIT", large=True),
+    "fumble": _spell("Критическая неудача", "На следующем броске противника выпадет 1.",
+                     "EPIC", 0, 3, "FUMBLE", large=True),
+    "jinx": _spell("Неудача", "Следующий бросок врага получает −4.", "UNCOMMON", 0, 1, "JINX"),
+    "fear": _spell("Страх", "Следующим действием враг не может атаковать.", "RARE", 0, 2, "FEAR"),
 }
 
 
@@ -72,6 +119,20 @@ MONSTERS = {
     "frost": _enemy("Королева инея", "Её ледяная корона звенит с каждым шагом.",
                     "BOSS", 3, 14, 3, (2, 4, 12), 10, [("COLD_DAMAGE", 2, 2), ("DAMAGE", 1, 1), ("HEAL", 1, 2)],
                     drop="storm", points=3),
+    "imp": _enemy("Огонёк", "Хранит жар забытого костра.", "MOBILE", 2, 4, 0, (1, 2, 2), 3,
+                  [("FIRE", 1, 2), ("DAMAGE", 1, 1)]),
+    "scorpion": _enemy("Изумрудный скорпион", "Раскрывает клешни, пряча ядовитое жало.",
+                       "MOBILE", 2, 6, 1, (2, 3, 1), 5, [("POISON", 1, 2), ("DAMAGE", 2, 2)]),
+    "wraith": _enemy("Призрак стужи", "Выслеживает путников по тёплому дыханию.", "SMART", 3, 8, 2,
+                     (1, 3, 4), 6, [("COLD_DAMAGE", 2, 2), ("DAMAGE", 1, 1)]),
+    "grimoire": _enemy("Голодный гримуар", "Из сундука слышен шелест страниц.", "MIMIC", 0, 7, 2,
+                       (3, 2, 3), 5, [("POISON", 1, 2), ("FIRE", 2, 2)], drop="fang"),
+    "thunderlord": _enemy("Владыка бури", "Собирает молнии в тяжёлом навершии булавы.",
+                          "BOSS", 3, 19, 4, (5, 4, 13), 14,
+                          [("FIRE", 2, 2), ("DAMAGE", 2, 2), ("DEFENSE", 3, 2), ("COLD_DAMAGE", 1, 1)],
+                          drop="tempest", points=5),
+    "ranger": _enemy("Лисий стрелок", "Чуткий охотник в зелёном плаще следит за развилкой.",
+                     "SMART", 3, 10, 3, (3, 5, 2), 7, [("POISON", 2, 2), ("DEFENSE", 2, 1), ("DAMAGE", 1, 1)]),
 }
 
 
@@ -80,8 +141,9 @@ def build_items() -> list[ItemTemplate]:
     for pk, data in enumerate(ITEMS.values(), 1):
         fields = data.copy()
         effects = fields.pop("effects")
-        item = ItemTemplate(pk=pk, **fields, is_equippable=True,
-                            equipment_slot="body" if fields["armor_part"] else "hands")
+        spell = fields["category"] == "SPELL"
+        item = ItemTemplate(pk=pk, **fields, is_equippable=not spell, is_usable=spell,
+                            equipment_slot="" if spell else "body" if fields["armor_part"] else "hands")
         item._prefetched_objects_cache = {"effects": [ItemEffect(item=item, **e) for e in effects]}
         items.append(item)
     return items

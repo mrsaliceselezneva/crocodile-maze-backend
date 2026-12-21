@@ -9,12 +9,12 @@ from rest_framework import serializers
 from core.management_api import AdminPageSerializer, StrictSerializer
 from maze.models import ObjectType
 from maze.serializers import JsonInteger
-from users.models import User, codeforces_handle
+from users.models import Role, User, codeforces_handle
 from users.serializers import AvatarSerializer, PositivePageField
 
 from .game_rules import midnight
 from .group_services import MAX_STEPS, describe_group
-from .models import Assignment, StudyGroup
+from .models import Assignment, StepGrant, StudyGroup
 
 
 class GroupListQuerySerializer(StrictSerializer):
@@ -48,6 +48,8 @@ class StudentIdentitySerializer(GroupPersonSerializer):
 
 class GroupStudentSerializer(StudentIdentitySerializer):
     steps = serializers.IntegerField(min_value=0)
+    coins = serializers.IntegerField(min_value=0)
+    points = serializers.IntegerField(min_value=0)
 
 
 class PositionsQuerySerializer(StrictSerializer):
@@ -104,7 +106,7 @@ class GroupAssignmentSerializer(serializers.Serializer):
     width = serializers.IntegerField(source="maze.width")
     height = serializers.IntegerField(source="maze.height")
     path_length = serializers.IntegerField(source="maze.path_length")
-    winner = serializers.CharField(source="winner.username", allow_null=True)
+    winner = serializers.CharField(source="winner_name", allow_null=True)
     won_at = serializers.DateTimeField(allow_null=True)
     closes_at = serializers.SerializerMethodField(help_text="Полночь после первой победы.")
     closed = serializers.SerializerMethodField()
@@ -133,7 +135,8 @@ class GroupDetailSerializer(GroupRowSerializer):
     assignments = GroupAssignmentSerializer(many=True)
 
     def to_representation(self, instance: StudyGroup) -> dict[str, Any]:
-        return super().to_representation(describe_group(instance))
+        teacher = self.context["request"].user.role.code == Role.Code.TEACHER
+        return super().to_representation(describe_group(instance, students_only=teacher))
 
 
 class GroupWriteSerializer(StrictSerializer):
@@ -187,5 +190,6 @@ class RequestIdField(serializers.UUIDField):
 
 class GroupGrantSerializer(StrictSerializer):
     student_id = JsonInteger(min_value=1, max_value=2**63 - 1)
+    resource = serializers.ChoiceField(choices=StepGrant.Resource.choices, default=StepGrant.Resource.STEPS)
     amount = JsonInteger(min_value=1, max_value=MAX_STEPS)
     request_id = RequestIdField(help_text="Повтор запроса требует того же UUID.")

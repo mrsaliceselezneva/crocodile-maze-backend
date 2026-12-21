@@ -75,8 +75,8 @@ class BossCatalogTests(TestCase):
         armor = ItemTemplate.objects.create(
             name="Доспех", category="ARMOR", armor_part="BODY", defense=5, is_equippable=True, equipment_slot="body",
         )
-        potion = ItemTemplate.objects.create(name="Зелье", category="CONSUMABLE")
-        for item in (self.weapon, armor, potion, self.shield):
+        spell = ItemTemplate.objects.create(name="Свиток", category="SPELL", damage=2, mana_cost=1)
+        for item in (self.weapon, armor, spell, self.shield):
             change = self.client.patch(url, {"drop_item_id": item.pk}, content_type=JSON)
             self.assertEqual(change.status_code, 200, change.content)
             result = change.json()
@@ -90,15 +90,28 @@ class BossCatalogTests(TestCase):
         self.assertEqual([(r["intelligence"], r["points"]) for r in rows], [("SMART", 0), ("BOSS", 2**31 - 1)])
 
     def test_picker_excludes_legacy_and_inactive_items_before_pagination(self):
-        for category in ("KEY", "OTHER", "ACCESSORY"):
+        for category in ("KEY", "OTHER", "ACCESSORY", "CONSUMABLE"):
             ItemTemplate.objects.create(name=category, category=category)
-        ItemTemplate.objects.create(name="Снято", category="CONSUMABLE", is_active=False)
+        ItemTemplate.objects.create(name="Снято", category="ARMOR", defense=1, is_active=False)
         page = self.client.get(ITEMS, {"boss_reward": "true", "page_size": 1, "ordering": "-id"}).json()
         self.assertEqual((page["count"], page["results"][0]["id"]), (2, self.weapon.pk))
 
+    def test_existing_boss_keeps_a_legacy_potion_but_cannot_assign_it_again(self):
+        potion = ItemTemplate.objects.create(name="Старый настой", category="CONSUMABLE")
+        url = self.create()
+        boss = MonsterTemplate.objects.get()
+        MonsterTemplate.objects.filter(pk=boss.pk).update(drop_item=potion)
+        patch = self.client.patch(url, {"name": "Страж", "drop_item_id": potion.pk}, content_type=JSON)
+        self.assertEqual(patch.status_code, 200, patch.content)
+        self.assertEqual((patch.json()["drop_chance"], patch.json()["drop_item_name"]), (100, potion.name))
+        reward = award_victory(victory_id=uuid4(), player_id=self.admin.pk, monster_id=boss.pk)
+        self.assertEqual(reward.item_id, potion.pk)
+        self.assertEqual(self.client.patch(url, {"drop_item_id": self.shield.pk}, content_type=JSON).status_code, 200)
+        self.assertEqual(self.client.patch(url, {"drop_item_id": potion.pk}, content_type=JSON).status_code, 400)
+
     def test_invalid_or_missing_points_and_unavailable_items_are_rejected(self):
-        hidden = ItemTemplate.objects.create(name="Снято", category="CONSUMABLE", is_active=False)
-        archived = ItemTemplate.objects.create(name="Архив", category="CONSUMABLE", is_active=False, is_archived=True)
+        hidden = ItemTemplate.objects.create(name="Снято", category="ARMOR", defense=1, is_active=False)
+        archived = ItemTemplate.objects.create(name="Архив", category="ARMOR", defense=1, is_active=False, is_archived=True)
         legacy = ItemTemplate.objects.create(name="Кольцо", category="ACCESSORY")
         for invalid in (
             {"radius": 0}, {"kind": "MIMIC"}, {"drop_chance": 100}, {"drop_item_id": None},
@@ -134,7 +147,7 @@ class BossCatalogTests(TestCase):
         url = f"{ITEMS}{self.shield.pk}/"
         for reply in (
             self.client.patch(url, {"is_active": False}, content_type=JSON),
-            self.client.patch(url, {"category": "CONSUMABLE"}, content_type=JSON),
+            self.client.patch(url, {"category": "ARMOR"}, content_type=JSON),
             self.client.delete(url), self.client.post(url + "archive/"), self.client.delete(url + "permanent/"),
         ):
             self.assertEqual(reply.status_code, 409, reply.content)

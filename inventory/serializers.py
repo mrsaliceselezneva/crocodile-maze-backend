@@ -11,7 +11,7 @@ from .models import SLOTS, InventoryItem
 from .rules import destinations, playable_snapshot
 
 
-SNAPSHOT_CATEGORIES = [*PLAYABLE_CATEGORIES, "TENT"]
+SNAPSHOT_CATEGORIES = [*PLAYABLE_CATEGORIES, "CONSUMABLE", "TENT"]
 
 
 class SnapshotSerializer(ItemSerializer):
@@ -23,7 +23,7 @@ class SnapshotSerializer(ItemSerializer):
         fields = (
             "id", "name", "description", "image", "illustration", "category", "size",
             "rarity", "action_type", "damage", "defense", "effects", "hands_required",
-            "fits_in_pocket", "allowed_stats", "armor_part",
+            "fits_in_pocket", "allowed_stats", "armor_part", "magic_effect", "mana_cost",
         )
         read_only_fields = fields
 

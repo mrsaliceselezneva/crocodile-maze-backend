@@ -28,6 +28,7 @@ class UpgradeCostsSerializer(serializers.Serializer):
     dexterity = serializers.IntegerField(min_value=5)
     intellect = serializers.IntegerField(min_value=5)
     max_health = serializers.IntegerField(min_value=6)
+    max_mana = serializers.IntegerField(min_value=6)
 
 
 class StudentStatsSerializer(serializers.Serializer):
@@ -35,6 +36,9 @@ class StudentStatsSerializer(serializers.Serializer):
     dexterity = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
     intellect = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
     max_health = serializers.IntegerField(min_value=5, max_value=MAX_STAT, help_text="Без бонусов экипировки.")
+    max_mana = serializers.IntegerField(min_value=5, max_value=MAX_STAT)
+    mana = serializers.IntegerField(min_value=0, allow_null=True)
+    mana_limit = serializers.IntegerField(min_value=1)
     costs = UpgradeCostsSerializer(help_text="Цена следующего улучшения каждой характеристики в баллах развития.")
     health = serializers.IntegerField(min_value=0, allow_null=True, help_text="Остаток здоровья на выбранной карте.")
     health_limit = serializers.IntegerField(min_value=1, help_text="Максимум с учётом экипировки.")
@@ -61,7 +65,7 @@ class StudentStatsView(GameView):
         summary="Улучшить характеристику за баллы развития",
         description=(
             "Цена равна 5 + целой части от деления базовой характеристики на 5. "
-            "Любая характеристика, включая здоровье, растёт на 1."
+            "Любая характеристика, включая здоровье и ману, растёт на 1."
         ),
         request=UpgradeStatSerializer,
         parameters=[StatsQuerySerializer],

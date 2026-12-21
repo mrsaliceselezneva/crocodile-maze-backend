@@ -249,6 +249,31 @@ class InventoryTests(TestCase):
         self.assertFalse(entries.filter(pk=helm.pk).exists())
         self.assertEqual(entries.get(slot="armor_1").snapshot["armor_part"], "BODY")
 
+    def test_heavy_armor_can_leave_room_for_either_helmet_or_boots(self) -> None:
+        self.contents()
+        entries = self.student.inventory.items
+        for key, slot, part, size in (
+            ("plate", "bag_1", "BODY", ItemSize.LARGE),
+            ("helm", "bag_3", "HELMET", ItemSize.SMALL),
+            ("boots", "armor_2", "BOOTS", ItemSize.SMALL),
+        ):
+            snapshot = item(key, key, "", ItemCategory.ARMOR, ActionType.FULL, size=size, defense=2)
+            entries.create(slot=slot, snapshot={**snapshot, "armor_part": part})
+        slots = self.move("plate", "armor_3")
+        self.assertEqual((slots["plate"], slots["boots"]), ("armor_3", "armor_2"))
+        slots = self.move("helm", "armor_3")
+        self.assertEqual((slots["plate"], slots["boots"], slots["helm"]), ("armor_1", "bag_3", "armor_3"))
+        slots = self.move("boots", "armor_2")
+        self.assertEqual((slots["plate"], slots["boots"], slots["helm"]), ("armor_3", "armor_2", "bag_3"))
+        self.move("boots", "bag_1")
+        self.move("plate", "armor_1")
+        self.move("plate", "armor_3")
+        slots = self.move("helm", "armor_3")
+        self.assertEqual((slots["plate"], slots["helm"]), ("armor_1", "armor_3"))
+        self.move("helm", "bag_2")
+        slots = self.move("boots", "armor_2")
+        self.assertEqual((slots["plate"], slots["boots"]), ("armor_3", "armor_2"))
+
     def test_tent_requires_adjacent_bag_space(self) -> None:
         items = get_items(self.student.pk)
         tent = InventoryItem(snapshot=TENT)

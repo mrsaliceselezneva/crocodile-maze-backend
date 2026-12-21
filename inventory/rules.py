@@ -5,7 +5,7 @@ from catalog.models import ActionType, ArmorPart, ItemCategory, ItemSize
 from catalog.stats import weapon_stats
 from core.management_api import StateConflict
 
-from .models import ARMOR, BAG, HANDS, POCKETS, SLOTS, InventoryItem
+from .models import ARMOR, BAG, HANDS, POCKETS, SLOTS, SPELLBOOK, InventoryItem
 from .starter import POTION
 
 ARMOR_SLOTS = {ArmorPart.HELMET: ARMOR[2], ArmorPart.BODY: ARMOR[0], ArmorPart.BOOTS: ARMOR[1]}
@@ -13,7 +13,7 @@ ARMOR_SLOTS = {ArmorPart.HELMET: ARMOR[2], ArmorPart.BODY: ARMOR[0], ArmorPart.B
 
 def playable_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Дополняем старые снимки без обращения к изменяемому каталогу."""
-    data = {**snapshot, "allowed_stats": weapon_stats(snapshot)}
+    data = {"magic_effect": "", "mana_cost": 0, **snapshot, "allowed_stats": weapon_stats(snapshot)}
     if data.get("category") == ItemCategory.ARMOR:
         data.setdefault("armor_part", "")
     if data.get("category") == ItemCategory.CONSUMABLE:
@@ -33,6 +33,15 @@ def footprint(entry: InventoryItem, slot: str) -> tuple[str, ...]:
     large = entry.snapshot["size"] == ItemSize.LARGE
     if category == ItemCategory.ACCESSORY:
         raise StateConflict("Аксессуары недоступны.")
+    if category == ItemCategory.SPELL or slot in SPELLBOOK:
+        if category != ItemCategory.SPELL or slot not in SPELLBOOK:
+            raise StateConflict("Свитки хранятся отдельно в книге заклинаний.")
+        if not large:
+            return (slot,)
+        index = SPELLBOOK.index(slot)
+        if index + 1 >= len(SPELLBOOK):
+            raise StateConflict("Большому свитку нужны две соседние ячейки книги.")
+        return SPELLBOOK[index:index + 2]
     if category == "TENT" and (slot not in BAG or not large):
         raise StateConflict("Палатке нужны две соседние ячейки рюкзака.")
     if slot in BAG:
@@ -50,13 +59,13 @@ def footprint(entry: InventoryItem, slot: str) -> tuple[str, ...]:
         if category != ItemCategory.ARMOR:
             raise StateConflict("Здесь можно надеть только броню.")
         part = entry.snapshot.get("armor_part")
+        if large:
+            if part and (part != ArmorPart.BODY or slot == ARMOR[1]):
+                raise StateConflict("Большой доспех занимает место для доспеха и для ботинок или шлема.")
+            # Первые два старых слота по-прежнему обозначают одну и ту же пару.
+            return (ARMOR[0], ARMOR[2]) if slot == ARMOR[2] else ARMOR[:2]
         if part and ARMOR_SLOTS.get(part) != slot:
             raise StateConflict("Эта броня надевается в другую ячейку.")
-        if large:
-            # У прежнего доспеха основная ячейка могла быть любой из первых двух.
-            if slot not in ARMOR[:2] or (part and part != ArmorPart.BODY):
-                raise StateConflict("Большой доспех занимает ячейки доспеха и ботинок.")
-            return ARMOR[:2]
         return (slot,)
     if slot in POCKETS:
         if large:
@@ -68,7 +77,8 @@ def footprint(entry: InventoryItem, slot: str) -> tuple[str, ...]:
 def free_slot(items: list[InventoryItem], incoming: InventoryItem) -> str | None:
     """Сначала ищем место в рюкзаке, затем в карманах. Экипировку не переставляем."""
     occupied = {cell for entry in items for cell in footprint(entry, entry.slot)}
-    for slot in (*BAG, *POCKETS, *HANDS, *ARMOR):
+    slots = SPELLBOOK if incoming.snapshot["category"] == ItemCategory.SPELL else (*BAG, *POCKETS, *HANDS, *ARMOR)
+    for slot in slots:
         try:
             target = footprint(incoming, slot)
         except StateConflict:
@@ -76,6 +86,40 @@ def free_slot(items: list[InventoryItem], incoming: InventoryItem) -> str | None
         if occupied.isdisjoint(target):
             return slot
     return None
+
+
+def _shift_armor(
+    items: list[InventoryItem], incoming: InventoryItem, slot: str,
+) -> dict[InventoryItem, str]:
+    """Освободить место для ботинок или шлема, оставив большой доспех надетым."""
+    if slot not in ARMOR[1:] or incoming.snapshot.get("armor_part") not in (ArmorPart.BOOTS, ArmorPart.HELMET):
+        return {}
+    equipped = {
+        cell: entry for entry in items if entry != incoming and entry.slot in ARMOR
+        for cell in footprint(entry, entry.slot)
+    }
+    heavy = equipped.get(slot)
+    if not heavy or heavy != equipped.get(ARMOR[0]):
+        return {}
+    alternate = ARMOR[2] if slot == ARMOR[1] else ARMOR[1]
+    plan = {heavy: ARMOR[2] if alternate == ARMOR[2] else ARMOR[0]}
+    if other := equipped.get(alternate):
+        # Вручную можно поменять ботинки на шлем. При выдаче новой вещи
+        # исходной ячейки нет, поэтому ничего из надетого не вытесняем.
+        if incoming.slot not in (*BAG, *POCKETS):
+            return {}
+        plan[other] = incoming.slot
+    return plan
+
+
+def automatic_placement(
+    items: list[InventoryItem], incoming: InventoryItem,
+) -> tuple[str | None, dict[InventoryItem, str]]:
+    slot = free_slot(items, incoming)
+    if not slot and (target := ARMOR_SLOTS.get(incoming.snapshot.get("armor_part"))):
+        if shift := _shift_armor(items, incoming, target):
+            return target, shift
+    return slot, {}
 
 
 def move_plan(
@@ -90,11 +134,15 @@ def move_plan(
     plan = {moving: slot}
     if not displaced:
         return plan
+    if shift := _shift_armor(items, moving, slot):
+        return {**plan, **shift}
 
     released = [cell for cell in footprint(moving, moving.slot) if cell not in target]
     if len(displaced) > len(released):
         raise StateConflict("Сначала освободи место для предмета.")
-    if (
+    if moving.slot in SPELLBOOK and len(displaced) == 1 and displaced[0].snapshot["size"] == ItemSize.LARGE:
+        released = list(SPELLBOOK[:-1])
+    elif (
         len(displaced) == 1 and (moving.slot in BAG or moving.slot in POCKETS and slot not in BAG)
         and displaced[0].snapshot["size"] == ItemSize.LARGE
     ):

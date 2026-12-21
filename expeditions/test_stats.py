@@ -19,10 +19,10 @@ from .stats import MAX_STAT, stats_for
 from .test_game import assign, path, student
 
 URL = "/api/game/stats/"
-BASE = {"strength": 1, "dexterity": 1, "intellect": 1, "max_health": 5}
+BASE = {"strength": 1, "dexterity": 1, "intellect": 1, "max_health": 5, "max_mana": 5}
 INITIAL = {
-    **BASE, "health": 5, "health_limit": 5, "points": 0, "revision": 0, "in_battle": False,
-    "costs": {"strength": 5, "dexterity": 5, "intellect": 5, "max_health": 6},
+    **BASE, "mana": 5, "mana_limit": 5, "health": 5, "health_limit": 5, "points": 0, "revision": 0, "in_battle": False,
+    "costs": {"strength": 5, "dexterity": 5, "intellect": 5, "max_health": 6, "max_mana": 6},
 }
 
 
@@ -103,13 +103,14 @@ class StudentStatsTests(TestCase):
                 expected[stat] += 1
                 expected["costs"][stat] = 5 + expected[stat] // 5
                 expected["health"] = expected["health_limit"] = expected["max_health"]
+                expected["mana"] = expected["mana_limit"] = expected["max_mana"]
                 expected["revision"] += 1
                 self.assertEqual(improve(self.client, stat, revision).json(), expected)
                 self.assertEqual(improve(self.client, stat, revision).status_code, 409)
         self.assertEqual(self.client.get(URL).json(), expected)
         with self.assertNumQueries(1):
             self.assertEqual(stats_for(self.player.pk), {
-                "strength": 12, "dexterity": 12, "intellect": 12, "max_health": 16,
+                "strength": 12, "dexterity": 12, "intellect": 12, "max_health": 16, "max_mana": 16,
             })
 
     def test_health_advances_one_at_a_time_and_price_changes_at_ten(self):
@@ -126,11 +127,11 @@ class StudentStatsTests(TestCase):
             self.assertEqual(improve(self.client, stat).status_code, 409)
         result = improve(self.client, "strength").json()
         self.assertEqual((result["strength"], result["points"], result["revision"]), (5, 0, 1))
-        self.assertEqual(result["costs"], {"strength": 6, "dexterity": 5, "intellect": 6, "max_health": 6})
+        self.assertEqual(result["costs"], {"strength": 6, "dexterity": 5, "intellect": 6, "max_health": 6, "max_mana": 6})
 
     def test_storage_limit_rejects_overflow_without_spending(self):
         StudentStats.objects.create(
-            student=self.player, points=5_000_000_000, max_health=MAX_STAT - 1,
+            student=self.player, points=5_000_000_000, max_health=MAX_STAT - 1, max_mana=MAX_STAT - 1,
             strength=MAX_STAT - 1, dexterity=MAX_STAT - 1, intellect=MAX_STAT - 1,
         )
         for revision, stat in enumerate(BASE):
@@ -208,7 +209,7 @@ class StudentStatsTests(TestCase):
         StudentStats.objects.create(student=self.player)
         for data in (
             {"strength": 0}, {"dexterity": 0}, {"intellect": 0},
-            {"max_health": 3}, {"max_health": 4}, {"points": -1},
+            {"max_mana": 4}, {"max_health": 3}, {"max_health": 4}, {"points": -1},
         ):
             with self.assertRaises(IntegrityError), transaction.atomic():
                 StudentStats.objects.update(**data)

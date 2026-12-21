@@ -8,28 +8,32 @@ from catalog.models import ActionType, AttackEffect, ItemCategory, MonsterKind, 
 from catalog.rewards import award_victory
 from catalog.stats import attack_stats
 from core.management_api import StateConflict
-from inventory.models import ARMOR, BAG, HANDS, POCKETS, InventoryItem
+from inventory.models import ARMOR, BAG, HANDS, POCKETS, SPELLBOOK, InventoryItem
 from inventory.rules import move_plan, playable_snapshot
 from inventory.services import get_items
 from inventory.trade import receive_reward, wallet
 
-from . import dice, tactics
-from .equipment import current_health, effect, health_limit
+from . import dice, magic, tactics
+from .equipment import current_health, current_mana, effect, health_limit, mana_limit
 from .models import MonsterExperience, Progress
 from .stats import credit_points, stats_for
 
 DODGE_CHANCE = 60
 FLEE_CHANCE = 35
+SAFE_ACTIONS = (AttackEffect.HEAL, AttackEffect.DEFENSE)
 DAMAGE_EFFECTS = ("attack", "fire", "cold_damage", "poison")
 
 
 def equipment(items: list[InventoryItem], progress: Progress) -> dict[str, Any]:
     stats = stats_for(progress.student_id)
+    active = progress.battle.get("hero_effects", [])
+    stats = {**stats, "dexterity": magic.adjusted("dexterity", stats["dexterity"], active)}
     armor = [entry.snapshot for entry in items if entry.slot in ARMOR]
     maximum = health_limit(stats["max_health"], armor)
+    capacity = mana_limit(stats["max_mana"], armor)
     defense = sum((item.get("defense") or 0) + effect(item, "defense") for item in armor)
     bonus = sum(effect(item, *DAMAGE_EFFECTS) for item in armor)
-    weapons, shields, potions = [], [], []
+    weapons, shields, potions, spells = [], [], [], []
     for entry in items:
         item = playable_snapshot(entry.snapshot)
         option = {
@@ -40,18 +44,30 @@ def equipment(items: list[InventoryItem], progress: Progress) -> dict[str, Any]:
         if entry.slot in HANDS and item["category"] == ItemCategory.WEAPON:
             damage = (item["damage"] or 0) + bonus + effect(item, *DAMAGE_EFFECTS)
             stat = max(item["allowed_stats"], key=stats.__getitem__)
-            weapons.append({**option, "value": max(1, damage), "stat": stat, "bonus": stats[stat]})
+            weapons.append({**option, **magic.traits(item), "value": max(1, damage), "stat": stat, "bonus": stats[stat]})
         if entry.slot in HANDS and item["category"] == ItemCategory.SHIELD:
             protection = (item["defense"] or 0) + effect(item, "defense")
-            shields.append({**option, "value": max(1, protection) + (stats["strength"] - 1) // 2})
+            shields.append({**option, **magic.traits(item), "value": max(1, protection) + (stats["strength"] - 1) // 2})
+        if entry.slot in SPELLBOOK and item["category"] == ItemCategory.SPELL:
+            spells.append({
+                **option, **magic.traits(item), "slot": entry.slot, "speed": 0, "value": item["damage"],
+                "stat": "intellect", "bonus": stats["intellect"],
+            })
         if entry.slot in (*POCKETS, *BAG) and item["category"] == ItemCategory.CONSUMABLE:
-            healing = effect(item, "health")
-            if healing > 0:
-                healing += (stats["intellect"] - 1) // 2
-                potions.append({**option, "value": healing, "slot": entry.slot})
+            resource = "mana" if effect(item, "mana") > 0 else "health"
+            amount = effect(item, resource)
+            if amount > 0:
+                potions.append({
+                    **option, "speed": 1, "value": amount + (stats["intellect"] - 1) // 2,
+                    "slot": entry.slot, "resource": resource,
+                })
     return {
-        **stats, "health": current_health(maximum, progress), "max_health": maximum, "defense": max(0, defense),
+        **stats, "health": current_health(maximum, progress), "max_health": maximum,
+        "mana": current_mana(capacity, progress), "max_mana": capacity,
+        "defense": magic.defense(max(0, defense), active),
         "weapons": weapons, "shields": shields, "potions": potions,
+        "spells": sorted(spells, key=lambda spell: spell["slot"]),
+        "enchanted_armor": [item for item in armor if item.get("magic_effect")],
     }
 
 
@@ -153,11 +169,14 @@ def _current_battle(monster: MonsterTemplate, progress: Progress) -> dict[str, A
         "health": min(saved.get("health", monster.health), monster.health),
         "defense": saved.get("defense", monster.defense),
         "shield": saved.get("shield") if unchanged else None,
+        "hero_effects": saved.get("hero_effects", []),
+        "enemy_effects": saved.get("enemy_effects", []),
     }
 
 
-def maneuver_chance(base: int, player: dict, monster: MonsterTemplate) -> int:
-    return max(5, min(95, base + 5 * (player["dexterity"] - monster.dexterity)))
+def maneuver_chance(base: int, player: dict, monster: MonsterTemplate, battle: dict | None = None) -> int:
+    dexterity = magic.adjusted("dexterity", monster.dexterity, (battle or {}).get("enemy_effects", []))
+    return max(5, min(95, base + 5 * (player["dexterity"] - dexterity)))
 
 
 def battle_state(
@@ -165,13 +184,28 @@ def battle_state(
 ) -> dict[str, Any]:
     state = _current_battle(monster, progress)
     memory = _memory(monster, progress)
+    effects = state["enemy_effects"]
+    index = state["attack_index"]
+    # Скрываем отменённый приём, не перебрасывая намерение при чтении.
+    if "THUNDER" in effects or (
+        "FEAR" in effects and index >= 0 and list(monster.attacks.all())[index].effect not in SAFE_ACTIONS
+    ):
+        state["attack_index"] = -1
     return {
-        **state,
-        "dodge_chance": maneuver_chance(DODGE_CHANCE, player, monster),
-        "flee_chance": maneuver_chance(FLEE_CHANCE, player, monster),
+        **state, "defense": magic.defense(state["defense"], state["enemy_effects"]),
+        "dodge_chance": maneuver_chance(DODGE_CHANCE, player, monster, state),
+        "flee_chance": maneuver_chance(FLEE_CHANCE, player, monster, state),
         "chances": tactics.probabilities(monster, memory, player, state),
         "learned": bool(memory),
     }
+
+
+def _enchant(progress: Progress, effects: list[str], item: dict) -> None:
+    code = item.get("magic_effect", "")
+    if code == "THUNDER" and randrange(100) >= 25:
+        progress.log.append("Гром не оглушил противника.")
+        return
+    magic.inflict(progress, effects, code, target="Противник")
 
 
 def _enemy_turn(
@@ -182,8 +216,29 @@ def _enemy_turn(
     battle = progress.battle
     # Уклонение действует только в этот ход, до первого приёма с уроном.
     dodging = battle.pop("dodging", False)
+    # Чары брони от ответного удара действуют в следующем раунде.
+    incoming = [c for c in battle["hero_effects"] if c == "ECHO" or c in magic.HERO_LUCK]
+    reflected: list[str] = []
+    active = battle["enemy_effects"]
     budget = tactics.turn_budget(monster)
+    if "THUNDER" in active:
+        if "FEAR" in active:
+            reflected.append("FEAR")
+        budget = 0
+        progress.log.append(f"{monster.name} пропускает ход из-за грома.")
+
+    def bonus(code: str) -> int:
+        return magic.adjusted(code, getattr(monster, code), active)
+
     index = battle["attack_index"]
+    if budget and "FEAR" in active and index >= 0:
+        if attacks[index].effect not in SAFE_ACTIONS:
+            chances = tactics.probabilities(monster, memory, player, battle, budget)
+            index = tactics.choose([w if a.effect in SAFE_ACTIONS else 0 for w, a in zip(chances, attacks)])
+        if index < 0:
+            progress.log.append(f"{monster.name} теряет одно действие из-за страха.")
+            budget -= 1
+            index = tactics.choose(tactics.probabilities(monster, memory, player, battle, budget))
     while budget and index >= 0:
         attack = attacks[index]
         budget -= attack.speed
@@ -202,10 +257,10 @@ def _enemy_turn(
             battle["defense"] = monster.defense + attack.value
             progress.log.append(f"{monster.name} усиливает защиту до {battle['defense']} на один удар.")
         else:
-            stat = max(attack_stats(attack), key=lambda code: getattr(monster, code))
-            roll = dice.strike("MONSTER", stat, getattr(monster, stat), player["defense"], attack.value)
+            stat = max(attack_stats(attack), key=bonus)
+            roll = magic.strike(active, "MONSTER", stat, bonus(stat), player["defense"], attack.value)
             if dodging and roll["face"] not in (1, 20) and roll["damage"]:
-                if randrange(100) < maneuver_chance(DODGE_CHANCE, player, monster):
+                if randrange(100) < maneuver_chance(DODGE_CHANCE, player, monster, battle):
                     roll.update(damage=0, dodged=True)
                 else:
                     progress.log.append("Не удалось уклониться.")
@@ -215,6 +270,14 @@ def _enemy_turn(
             progress.log.append(
                 f"{monster.name} · {attack.get_effect_display()} · {dice.describe(roll)}. Потеряно {benefit} ед. здоровья."
             )
+            if benefit:
+                status = magic.MONSTER_EFFECTS.get(attack.effect, "")
+                if status == "FIRE" and status not in incoming and status not in battle["hero_effects"]:
+                    player["defense"] -= 2
+                magic.inflict(progress, incoming, status, target="Герой")
+                for armor in player["enchanted_armor"]:
+                    if magic.pay(progress, player, armor):
+                        _enchant(progress, reflected, armor)
             dodging = False
         if attack.effect != AttackEffect.DEFENSE:
             tactics.learn(monster, memory, player, index, benefit)
@@ -225,6 +288,10 @@ def _enemy_turn(
         if budget:
             index = tactics.choose(tactics.probabilities(monster, memory, player, battle, budget))
 
+    # Яд срабатывает на границе хода даже при оглушении.
+    magic.poison(progress)
+    battle["hero_effects"] = incoming
+    battle["enemy_effects"] = reflected + [c for c in active if c in magic.ENEMY_LUCK]
     if not battle["monster_first"]:
         battle["round"] += 1
     battle["remaining"] = 2
@@ -264,10 +331,34 @@ def _defeat(progress: Progress) -> None:
 def respawn(progress: Progress) -> None:
     progress.battle = {}
     progress.wounds = 0
+    progress.mana_spent = 0
     progress.position = progress.checkpoint if progress.checkpoint is not None else progress.visited[0]
     progress.facing = "UP"
     place = "к сохранённому костру" if progress.checkpoint is not None else "на старт"
     progress.log = [f"Ты вернулся {place} с полным здоровьем."]
+
+
+def _hit(progress: Progress, monster: MonsterTemplate, player: dict, weapon: dict, memory: dict, charged: bool) -> bool:
+    """Один d20. Эхо повторяет удар по уже изменённой защите, пока цель жива."""
+    battle = progress.battle
+    effects = battle["enemy_effects"]
+    defense = magic.defense(battle["defense"], effects)
+    roll = magic.strike(battle["hero_effects"], "HERO", weapon["stat"], weapon["bonus"], defense, weapon["value"])
+    progress.turn_rolls.append(roll)
+    damage = roll["damage"]
+    if battle["shield"] is not None:
+        prevented = dice.damage(
+            roll["face"], roll["bonus"], magic.defense(monster.defense, effects) + dice.BASE_DEFENSE,
+            weapon["value"],
+        ) - damage
+        tactics.learn(monster, memory, player, battle["shield"], max(0, prevented))
+        battle["shield"] = None
+    battle["health"] -= damage
+    battle["defense"] = monster.defense
+    progress.log.append(f"{weapon['name']} · {dice.describe(roll)}. Нанесено {damage} ед. урона.")
+    if charged and damage and battle["health"] > 0:
+        _enchant(progress, effects, weapon)
+    return battle["health"] <= 0
 
 
 def fight(
@@ -276,7 +367,7 @@ def fight(
 ) -> str:
     if action != "USE" and not monster:
         raise StateConflict("На этой клетке нет противника.")
-    if action in ("DODGE", "FLEE") and not progress.battle:
+    if action in ("DODGE", "FLEE", "CAST") and not progress.battle:
         raise StateConflict("Это действие доступно только в бою.")
     items = get_items(progress.student_id)
     player = equipment(items, progress)
@@ -291,28 +382,29 @@ def fight(
                 raise StateConflict("Осталось одно действие. Выбери быстрый приём.")
             progress.battle["remaining"] -= cost
 
-    if action == "ATTACK" and monster:
-        weapon = next((w for w in player["weapons"] if w["id"] == item_id), None)
+    if action in ("ATTACK", "CAST") and monster:
+        casting = action == "CAST"
+        options = player["spells" if casting else "weapons"]
+        weapon = next((w for w in options if w["id"] == item_id), None)
         if not weapon:
-            raise StateConflict("Возьми это оружие в руку.")
+            raise StateConflict("Выбери заклинание из книги." if casting else "Возьми это оружие в руку.")
         spend(weapon["speed"])
         battle = progress.battle
-        roll = dice.strike("HERO", weapon["stat"], weapon["bonus"], battle["defense"], weapon["value"])
-        progress.turn_rolls.append(roll)
-        damage = roll["damage"]
-        if battle["shield"] is not None:
-            # Сколько поглотил щит при том же самом броске, без повторного d20.
-            prevented = dice.damage(
-                roll["face"], weapon["bonus"], monster.defense + dice.BASE_DEFENSE, weapon["value"]
-            ) - damage
-            tactics.learn(monster, memory, player, battle["shield"], max(0, prevented))
-            battle["shield"] = None
-        battle["health"] -= damage
-        battle["defense"] = monster.defense
-        progress.log.append(f"{weapon['name']} · {dice.describe(roll)}. Нанесено {damage} ед. урона.")
-        if battle["health"] <= 0:
-            _remember(monster, progress, memory)
-            return _victory(progress, monster)
+        if casting and not weapon["value"]:
+            magic.prepare(progress, weapon["magic_effect"])
+            magic.pay(progress, player, weapon, required=True)
+            return action
+
+        echo = not casting and "ECHO" in battle["hero_effects"]
+        if echo:
+            battle["hero_effects"].remove("ECHO")
+        for hit in range(2 if echo else 1):
+            if hit:
+                progress.log.append("Эхо повторяет удар.")
+            charged = magic.pay(progress, player, weapon, required=casting)
+            if _hit(progress, monster, player, weapon, memory, charged):
+                _remember(monster, progress, memory)
+                return _victory(progress, monster)
     elif action == "DODGE":
         if progress.battle["dodging"]:
             raise StateConflict("В этом раунде ты уже готов уклониться.")
@@ -321,7 +413,7 @@ def fight(
         progress.log.append("Ты готов уклониться от первого удара противника.")
     elif action == "FLEE":
         spend(2)
-        if randrange(100) < maneuver_chance(FLEE_CHANCE, player, monster):
+        if randrange(100) < maneuver_chance(FLEE_CHANCE, player, monster, progress.battle):
             progress.battle = {}
             return action
         progress.log.append("Не удалось сбежать. Противник ходит.")
@@ -330,6 +422,8 @@ def fight(
         if not shield:
             raise StateConflict("Возьми щит в руку.")
         spend(shield["speed"])
+        if magic.pay(progress, player, shield):
+            _enchant(progress, progress.battle["enemy_effects"], shield)
         progress.battle["guard"] += shield["value"]
         player["defense"] += shield["value"]
         progress.log.append(f"{shield['name']} · защита +{shield['value']} на следующий ход противника.")
@@ -347,22 +441,30 @@ def fight(
         InventoryItem.objects.bulk_update(list(plan), ["slot"])
         progress.log.append(f"В руке теперь «{swap['incoming']}» вместо «{swap['outgoing']}».")
     elif action == "END_TURN":
-        if progress.battle["remaining"] != 1:
-            raise StateConflict("Сначала выполни действие.")
-        spend(1)
+        spend(progress.battle["remaining"])
         progress.log.append("Ход завершён.")
-    else:
+    elif action == "USE":
         potion = next((p for p in player["potions"] if p["id"] == item_id), None)
         if not potion:
-            raise StateConflict("Выбери зелье здоровья из кармана или рюкзака.")
-        restored = min(player["max_health"] - player["health"], potion["value"])
+            raise StateConflict("Выбери зелье из кармана или рюкзака.")
+        resource = potion["resource"]
+        missing = player["max_" + resource] - player[resource]
+        restored = min(missing, potion["value"])
         if not restored:
-            raise StateConflict("Здоровье уже полное.")
-        spend(potion["speed"])
-        # После снятия вещи с бонусом к здоровью старых ран может быть больше нового максимума.
-        progress.wounds = player["max_health"] - player["health"] - restored
+            raise StateConflict("Запас маны полон." if resource == "mana" else "Здоровье уже полное.")
+        spend(1)
+        if resource == "mana":
+            # Снятые чары брони могут скрывать часть расхода. Зелье гасит
+            # только свой объём, надевание брони не должно удваивать его.
+            progress.mana_spent -= restored
+            player["mana"] = current_mana(player["max_mana"], progress)
+        else:
+            progress.wounds = missing - restored
         next(entry for entry in items if entry.pk == item_id).delete()
-        progress.log.append(f"{potion['name']} · восстановлено {restored} ед. здоровья.")
+        label = "маны" if resource == "mana" else "здоровья"
+        progress.log.append(f"{potion['name']} · восстановлено {restored} ед. {label}.")
+    else:
+        raise StateConflict("Неизвестное действие.")
 
     if not monster:
         return action
@@ -370,7 +472,12 @@ def fight(
     if progress.battle["remaining"] == 0:
         if progress.battle["monster_first"]:
             progress.battle["round"] += 1
-        dead = _enemy_turn(progress, monster, player, memory)
+        dead = magic.poison(progress, hero_max=player["max_health"])
+        if not dead:
+            dead = _enemy_turn(progress, monster, player, memory)
+        if not dead and progress.battle["health"] <= 0:
+            _remember(monster, progress, memory)
+            return _victory(progress, monster)
     _remember(monster, progress, memory)
     if dead:
         _defeat(progress)
