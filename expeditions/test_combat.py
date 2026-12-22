@@ -155,6 +155,24 @@ class CombatTests(TestCase):
         self.assertEqual(roll.call_count, 2)
 
     @patch("expeditions.combat.randrange", return_value=0)
+    def test_dagger_attack_leaves_one_action_for_dodge_after_reload(self, roll):
+        dagger = InventoryItem.objects.get(inventory_id=self.student.pk, slot="pocket_2")
+        move_item(self.student.pk, dagger.pk, "right_hand")
+        self.fight()
+        hit = self.act("ATTACK", dagger.pk)
+        self.assertEqual([r["side"] for r in hit["rolls"]], ["HERO"])
+        self.assertEqual((hit["battle"]["round"], hit["battle"]["remaining"]), (1, 1))
+        self.assertFalse(hit["battle"]["dodging"])
+        self.assertEqual(self.client.get(self.url).json()["battle"], hit["battle"])
+        roll.assert_not_called()
+
+        defended = self.act("DODGE")
+        self.assertEqual([(r["side"], r["dodged"]) for r in defended["rolls"]], [("MONSTER", True)])
+        self.assertEqual(defended["hero"]["health"], hit["hero"]["health"])
+        self.assertEqual((defended["battle"]["round"], defended["battle"]["remaining"]), (2, 2))
+        roll.assert_called_once_with(100)
+
+    @patch("expeditions.combat.randrange", return_value=0)
     def test_second_action_dodge_only_prevents_first_of_two_quick_hits(self, roll):
         self.enemy.attacks.update(speed=1)
         swap = self.fight()["hero"]["swaps"][0]

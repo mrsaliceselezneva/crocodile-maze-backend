@@ -8,7 +8,7 @@ from catalog.rewards import MonsterLoot, monster_loot
 from catalog.starter_catalog import ITEMS
 from core.management_api import StateConflict
 from inventory.models import BAG, Inventory, InventoryItem, PendingLoot
-from inventory.services import get_items
+from inventory.services import get_items, move_item
 from inventory.starter import POTION
 
 from .combat import fight
@@ -72,6 +72,20 @@ class SquadCombatTests(TestCase):
         self.assertEqual([p.wounds for p in self.team], [0, 2, 2])
         self.act(0, "END_TURN", seconds=13)
         self.check_turn(1, health=1, seconds=73)
+
+    @patch("expeditions.combat.randrange", return_value=0)
+    def test_dagger_attack_keeps_turn_until_dodge(self, roll):
+        dagger = InventoryItem.objects.get(inventory_id=self.ids[0], slot="pocket_2")
+        move_item(self.ids[0], dagger.pk, "right_hand")
+        self.begin()
+        self.act(0, "ATTACK", dagger.pk)
+        self.check_turn(0, health=4)
+        self.assertEqual([p.battle["remaining"] for p in self.team], [1, 2, 2])
+        self.act(0, "DODGE")
+        self.check_turn(1, health=4)
+        self.assertEqual([p.wounds for p in self.team], [0, 0, 0])
+        self.assertTrue(self.team[0].turn_rolls[0]["dodged"])
+        roll.assert_called_once_with(100)
 
     def test_personal_dodge_and_timeout_without_reply(self):
         self.begin()
