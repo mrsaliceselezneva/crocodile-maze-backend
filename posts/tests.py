@@ -37,6 +37,9 @@ class PostTests(TestCase):
             import_module("posts.migrations.0014_boss_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0015_magic_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0016_defeat_rules").update_rules(apps, connection.schema_editor())
+            import_module("posts.migrations.0017_extra_day_rules").update_rules(apps, connection.schema_editor())
+            import_module("posts.migrations.0018_squad_victory_rules").update_rules(apps, connection.schema_editor())
+            import_module("posts.migrations.0019_stat_bonuses_rules").update_rules(apps, connection.schema_editor())
         cls.users = {
             code: User.objects.create_user(username=code.lower(), role=Role.objects.get(code=code))
             for code in ("STUDENT", "TEACHER", "ADMIN", "GUEST")
@@ -54,8 +57,16 @@ class PostTests(TestCase):
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
             self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
-            self.assertEqual(rules["revision"], 14)
+            self.assertEqual(rules["revision"], 17)
             for detail in (
+                "Если отряды включены, видны аватары всех на твоей клетке.",
+                "Нажми на аватар, чтобы узнать хендл и пригласить свободного игрока в отряд.",
+                "Бонусы за базовые характеристики",
+                "Каждые 10 единиц силы дают одну ячейку рюкзака сверх трёх.",
+                "Каждые 10 единиц ловкости дают один шаг в день без баллов.",
+                "Новый шаг получаешь сразу при достижении 10, 20 и т. д., затем в полночь.",
+                "Мини-карта показывает текущую клетку и ещё одну пройденную за каждые 10 интеллекта.",
+                "Пройденный путь зелёный, развилки бледно-зелёные.",
                 "В книге четыре ячейки", "Заклинания тратят ману без затрат действий",
                 "Страх запрещает атаку на одно действие", "«Пропустить ход» можно сразу",
                 "место шлема или ботинок", "Критическая удача даёт тебе 20",
@@ -64,6 +75,11 @@ class PostTests(TestCase):
                 "Шаги, вещи, награды и разведанные проходы сохранятся.",
                 "С момента поражения до ближайшей полуночи нельзя ходить ни на одной карте.",
                 "Если нажмёшь кнопку после полуночи, сможешь ходить сразу.",
+                "Если первым финиширует отряд, победа засчитывается каждому его участнику.",
+                "Дата и время победы у всех участников отряда одинаковые.",
+                "Остальные могут доиграть до конца следующего дня.",
+                "Тем, кто финиширует позже, засчитывается только личное прохождение.",
+                "Во вторую полночь после первого финиша карта закроется",
             ):
                 self.assertIn(detail, rules["body"])
             self.assertIn("Босс патрулирует без погони", rules["body"])
@@ -98,7 +114,7 @@ class PostTests(TestCase):
                            "На любой странице нажми на крокодила, чтобы увидеть дракона.",
                            "Он растёт по рекорду и меняет облик на каждом рубеже.",
                            "один раз на всю группу", "10 × 20 даёт 3 шага",
-                           "включая победителя, откроется следующая"):
+                           "для всей группы откроется следующая"):
                 self.assertIn(phrase, rules["body"])
             self.assertNotIn("На главной дракон", rules["body"])
             self.assertIn("Каждую копию предмета и каждое зелье покупают отдельно", rules["body"])
@@ -161,6 +177,9 @@ class PostTests(TestCase):
             (11, "0013_dragon_logo", "0014_boss_rules"),
             (12, "0014_boss_rules", "0015_magic_rules"),
             (13, "0015_magic_rules", "0016_defeat_rules"),
+            (14, "0016_defeat_rules", "0017_extra_day_rules"),
+            (15, "0017_extra_day_rules", "0018_squad_victory_rules"),
+            (16, "0018_squad_victory_rules", "0019_stat_bonuses_rules"),
         ):
             migration = import_module(f"posts.migrations.{current}")
             seed = import_module(f"posts.migrations.{previous}").RULES.strip()
@@ -189,6 +208,7 @@ class PostTests(TestCase):
             "0004_update_rules", "0005_combat_rules", "0006_game_rules",
             "0007_shared_encounters", "0008_merchant_rules", "0009_progression_rules", "0010_adventure_rules", "0011_group_loot_rules",
             "0012_dragon_hoard", "0013_dragon_logo", "0014_boss_rules", "0015_magic_rules", "0016_defeat_rules",
+            "0017_extra_day_rules", "0018_squad_victory_rules", "0019_stat_bonuses_rules",
         ):
             import_module(f"posts.migrations.{name}").update_rules(apps, connection.schema_editor())
             self.assertFalse(Post.objects.exists())

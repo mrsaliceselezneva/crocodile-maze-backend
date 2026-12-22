@@ -33,6 +33,7 @@ class GroupPersonSerializer(serializers.Serializer):
 class GroupRowSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     name = serializers.CharField()
+    allow_squads = serializers.BooleanField()
     teacher = GroupPersonSerializer(allow_null=True)
     student_count = serializers.IntegerField()
     maze_count = serializers.IntegerField()
@@ -68,7 +69,7 @@ class StudentPositionSerializer(StudentIdentitySerializer):
     finished_at = serializers.DateTimeField(allow_null=True)
     in_battle = serializers.BooleanField()
     respawn_pending = serializers.BooleanField(help_text="После поражения ученик ещё не подтвердил возвращение.")
-    locked = serializers.BooleanField(help_text="Ждём полночь после первого финиша на предыдущей карте.")
+    locked = serializers.BooleanField(help_text="Ждём закрытия предыдущей карты.")
 
 
 class EncounterPositionSerializer(serializers.Serializer):
@@ -107,8 +108,9 @@ class GroupAssignmentSerializer(serializers.Serializer):
     height = serializers.IntegerField(source="maze.height")
     path_length = serializers.IntegerField(source="maze.path_length")
     winner = serializers.CharField(source="winner_name", allow_null=True)
+    winners = serializers.ListField(source="winner_names", child=serializers.CharField())
     won_at = serializers.DateTimeField(allow_null=True)
-    closes_at = serializers.SerializerMethodField(help_text="Полночь после первой победы.")
+    closes_at = serializers.SerializerMethodField(help_text="Вторая полночь после первого финиша.")
     closed = serializers.SerializerMethodField()
     progress = GroupProgressSerializer(many=True)
 
@@ -118,10 +120,10 @@ class GroupAssignmentSerializer(serializers.Serializer):
         return midnight(current_time())
 
     def get_closes_at(self, obj: Assignment) -> datetime | None:
-        return midnight(obj.won_at, 1) if obj.won_at else None
+        return obj.closes_at
 
     def get_closed(self, obj: Assignment) -> bool:
-        return obj.won_at is not None and obj.won_at < self.day_start
+        return obj.is_closed(self.day_start)
 
 
 class GroupInvitationSerializer(serializers.Serializer):
@@ -141,6 +143,9 @@ class GroupDetailSerializer(GroupRowSerializer):
 
 class GroupWriteSerializer(StrictSerializer):
     name = serializers.CharField(max_length=150)
+    allow_squads = serializers.BooleanField(
+        required=False, help_text="Разрешить отряды из двух или трёх учеников. По умолчанию выключено.",
+    )
     teacher_id = JsonInteger(
         min_value=1, max_value=2**63 - 1, allow_null=True, required=False,
         help_text="Только для администратора. Передайте null, чтобы снять учителя с группы.",
@@ -149,6 +154,8 @@ class GroupWriteSerializer(StrictSerializer):
     def to_internal_value(self, data: Any) -> dict[str, Any]:
         if isinstance(data, dict) and "name" in data and not isinstance(data["name"], str):
             raise serializers.ValidationError({"name": ["Введите название группы."]})
+        if isinstance(data, dict) and "allow_squads" in data and not isinstance(data["allow_squads"], bool):
+            raise serializers.ValidationError({"allow_squads": ["Передайте true или false."]})
         return super().to_internal_value(data)
 
 

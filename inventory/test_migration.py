@@ -1,4 +1,5 @@
 from django.db import IntegrityError, connection, transaction
+from django.db.migrations.exceptions import IrreversibleError
 from django.db.migrations.executor import MigrationExecutor
 
 from users.models import Role, User
@@ -9,6 +10,24 @@ from .rules import footprint, playable_snapshot
 from .services import get_items
 from .starter import POTION, STARTER
 from .trade import wallet
+
+
+class StrengthBagMigrationTests(RoleTransactionTestCase):
+    def test_bonus_bag_slots_validate_names_and_protect_large_items_on_rollback(self) -> None:
+        latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
+        owner = User.objects.create_user(username="strong", role=Role.objects.get(code="STUDENT"))
+        bow, *_ = get_items(owner.pk)
+        for invalid in ("bag_0", "bag_01", "bag_xyz", "pocket_3"):
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                InventoryItem.objects.filter(pk=bow.pk).update(slot=invalid)
+        for slot in ("bag_4", "bag_3"):
+            InventoryItem.objects.filter(pk=bow.pk).update(slot=slot)
+            with self.assertRaises(IrreversibleError):
+                MigrationExecutor(connection).migrate([("inventory", "0007_spellbook")])
+        InventoryItem.objects.filter(pk=bow.pk).update(slot="bag_2")
+        MigrationExecutor(connection).migrate([("inventory", "0007_spellbook")])
+        self.assertEqual(InventoryItem.objects.get(pk=bow.pk).slot, "bag_2")
 
 
 class ExpandedInventoryMigrationTests(RoleTransactionTestCase):

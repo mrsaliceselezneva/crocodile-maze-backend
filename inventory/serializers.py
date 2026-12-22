@@ -7,8 +7,8 @@ from rest_framework import serializers
 from catalog.serializers import PLAYABLE_CATEGORIES, ItemSerializer, check_json_types
 from core.management_api import StrictSerializer
 
-from .models import SLOTS, InventoryItem
-from .rules import destinations, playable_snapshot
+from .models import BAG, FIXED_SLOTS, InventoryItem
+from .rules import destinations, is_bag, playable_snapshot
 
 
 SNAPSHOT_CATEGORIES = [*PLAYABLE_CATEGORIES, "CONSUMABLE", "TENT"]
@@ -30,17 +30,25 @@ class SnapshotSerializer(ItemSerializer):
 
 class InventoryItemSerializer(serializers.ModelSerializer):
     item = serializers.SerializerMethodField()
-    destinations = serializers.SerializerMethodField()
+    destinations = serializers.ListField(child=serializers.CharField(), read_only=True)
+    bag_ranges = serializers.ListField(
+        child=serializers.ListField(child=serializers.IntegerField(), min_length=2, max_length=2),
+        required=False, help_text="Дополнительные диапазоны доступных начальных ячеек включительно.",
+    )
 
     class Meta:
         model = InventoryItem
-        fields = ("id", "slot", "item", "destinations")
+        fields = ("id", "slot", "item", "destinations", "bag_ranges")
         read_only_fields = fields
 
-    def get_destinations(self, entry: InventoryItem) -> list[str]:
+    def to_representation(self, entry: InventoryItem) -> dict[str, Any]:
+        data = super().to_representation(entry)
         if self.context.get("in_battle"):
-            return []
-        return destinations(self.context["items"], entry)
+            return {**data, "destinations": []}
+        data["destinations"], ranges = destinations(self.context["items"], entry, self.context["bag_slots"])
+        if ranges:
+            data["bag_ranges"] = ranges
+        return data
 
     @extend_schema_field(SnapshotSerializer)
     def get_item(self, entry: InventoryItem) -> dict[str, Any]:
@@ -53,6 +61,7 @@ class InventoryItemSerializer(serializers.ModelSerializer):
 
 class InventorySerializer(serializers.Serializer):
     items = InventoryItemSerializer(many=True)
+    bag_slots = serializers.IntegerField(min_value=len(BAG), help_text="Ячейки рюкзака с учётом постоянной силы.")
     in_battle = serializers.BooleanField(required=False, help_text="В бою инвентарь доступен для просмотра.")
 
 
@@ -66,7 +75,12 @@ class DiscardSerializer(StrictSerializer):
 
 class MoveSerializer(StrictSerializer):
     id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
-    slot = serializers.ChoiceField(choices=SLOTS)
+    slot = serializers.CharField(max_length=16, trim_whitespace=False, help_text="Место экипировки или bag_N.")
+
+    def validate_slot(self, value: str) -> str:
+        if value not in FIXED_SLOTS and not is_bag(value):
+            raise serializers.ValidationError("Такой ячейки нет.")
+        return value
 
     def to_internal_value(self, data: Any) -> dict[str, Any]:
         check_json_types(data, id=(int,), slot=(str,))

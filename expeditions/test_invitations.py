@@ -81,6 +81,31 @@ class GroupTeacherTests(TestCase):
         User.objects.filter(pk=self.other.pk).update(is_active=False)
         self.assertEqual(self.manager.patch(url, {"teacher_id": self.other.pk}, content_type=JSON).status_code, 400)
 
+    def test_squad_permission_is_local_to_a_group_and_editable_by_its_teacher_or_admin(self):
+        create = {"name": "Поход", "allow_squads": True}
+        response = self.client.post(GROUPS, create, content_type=JSON)
+        self.assertEqual(response.status_code, 201)
+        self.assertIs(response.json()["allow_squads"], True)
+        self.assertEqual(response.json()["teacher"], person(self.teacher))
+        url = f"{GROUPS}{response.json()['id']}/"
+        self.assertEqual([row["allow_squads"] for row in self.client.get(GROUPS).json()["results"]], [True, False])
+        change = {"allow_squads": False}
+        self.assertEqual(bearer_client(self.other).patch(url, change, content_type=JSON).status_code, 404)
+        self.assertEqual(self.pupil.patch(url, change, content_type=JSON).status_code, 403)
+        for invalid in (1, 0, None, "true", "false", []):
+            with self.subTest(value=invalid):
+                result = self.manager.patch(url, {"allow_squads": invalid}, content_type=JSON)
+                self.assertEqual(result.status_code, 400)
+                self.assertIn("allow_squads", result.json())
+        self.assertIs(self.manager.patch(url, {"name": "Маршрут"}, content_type=JSON).json()["allow_squads"], True)
+        disabled = self.client.patch(url, change, content_type=JSON)
+        self.assertEqual(disabled.status_code, 200)
+        self.assertIs(self.manager.get(url).json()["allow_squads"], False)
+        enabled = self.manager.patch(url, {"allow_squads": True}, content_type=JSON)
+        self.assertEqual(enabled.status_code, 200)
+        self.assertIs(self.client.get(url).json()["allow_squads"], True)
+        self.assertIs(self.client.get(self.url).json()["allow_squads"], False)
+
     def test_teacher_cannot_manage_foreign_groups_or_add_students_or_grant_steps(self):
         other = bearer_client(self.other)
         self.assertEqual(other.get(GROUPS).json(), {"count": 0, "results": []})

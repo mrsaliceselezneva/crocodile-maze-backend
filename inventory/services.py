@@ -3,29 +3,28 @@ from datetime import datetime
 from django.db import transaction
 from django.db.models import Exists, OuterRef, QuerySet
 from django.utils import timezone
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, ValidationError
 
 from catalog.models import ItemCategory
 from core.management_api import StateConflict
-from expeditions.game_rules import earlier_open, midnight
-from expeditions.models import Progress
+from expeditions.game_rules import closed_assignments, earlier_open
+from expeditions.models import Progress, StudentStats
 from maze.models import MazeStatus
 from users.models import Role, User
 
 from .models import Inventory, InventoryItem
-from .rules import move_plan
+from .rules import bag_capacity, is_bag, move_plan
 from .starter import starter_items
 
 
-def active_runs(user_id: int, now: datetime) -> QuerySet[Progress]:
+def active_runs(user_id: int | OuterRef, now: datetime) -> QuerySet[Progress]:
     """Доступные ученику незавершённые карты, на которых ещё можно играть."""
-    today = midnight(now)
     runs = Progress.objects.filter(
         student_id=user_id, student__is_active=True, student__role__code=Role.Code.STUDENT,
         finished_at__isnull=True, assignment__ended_at__isnull=True,
         assignment__maze__status=MazeStatus.IN_USE,
         assignment__group__memberships__student_id=user_id,
-    ).exclude(assignment__won_at__lt=today)
+    ).exclude(closed_assignments(now, "assignment__"))
     earlier = earlier_open(OuterRef("assignment__group_id"), OuterRef("assignment_id"), now)
     return runs.filter(~Exists(earlier))
 
@@ -49,6 +48,11 @@ def get_inventory(user_id: int) -> tuple[Inventory, list[InventoryItem]]:
 
 def get_items(user_id: int) -> list[InventoryItem]:
     return get_inventory(user_id)[1]
+
+
+def player_bag_slots(user_id: int) -> int:
+    strength = StudentStats.objects.filter(student_id=user_id).values_list("strength", flat=True).first()
+    return bag_capacity(strength or 1)
 
 
 def ensure_weapon(items: list[InventoryItem]) -> None:
@@ -89,7 +93,10 @@ def move_item(user_id: int, item_id: int, slot: str) -> list[InventoryItem]:
     if moving is None:
         raise NotFound("Предмет не найден в твоём рюкзаке.")
     if moving.slot != slot:
-        plan = move_plan(items, moving, slot)
+        bag_slots = player_bag_slots(user_id)
+        if is_bag(slot) and int(slot[4:]) > bag_slots:
+            raise ValidationError({"slot": ["Эта ячейка рюкзака ещё не открыта."]})
+        plan = move_plan(items, moving, slot, bag_slots)
         for entry, destination in plan.items():
             entry.slot = destination
         InventoryItem.objects.bulk_update(list(plan), ["slot"])

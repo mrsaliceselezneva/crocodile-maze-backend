@@ -3,7 +3,16 @@ from datetime import datetime
 from django.conf import settings
 from django.db import models
 
-from .game_rules import DIRECTION_CHOICES, midnight
+from .game_rules import (
+    DIRECTION_CHOICES, DIRECTIONS, DOWN_EXIT, LEFT_EXIT, OPPOSITE, RIGHT_EXIT, UP_EXIT, midnight,
+)
+
+
+class Squad(models.Model):
+    """Состав хранится на личных прохождениях, голосование общее для всей команды."""
+
+    assignment = models.ForeignKey("expeditions.Assignment", on_delete=models.CASCADE)
+    proposal = models.JSONField("Предложенный переход и подтверждения", default=dict)
 
 
 class Progress(models.Model):
@@ -15,6 +24,7 @@ class Progress(models.Model):
     student = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="maze_progress"
     )
+    squad = models.ForeignKey(Squad, null=True, on_delete=models.SET_NULL, related_name="members")
     position = models.PositiveIntegerField("Текущая клетка")
     facing = models.CharField("Направление взгляда", max_length=5, default="UP")
     checkpoint = models.PositiveIntegerField("Сохранённый костёр", null=True)
@@ -35,7 +45,34 @@ class Progress(models.Model):
     battle = models.JSONField("Состояние боя", default=dict)
     log = models.JSONField("Последние события", default=list)
     visited = models.JSONField("Посещённые клетки", default=list)
+    trail = models.JSONField("Последние посещения и пройденные выходы", default=list)
     finished_at = models.DateTimeField("Время финиша", null=True)
+
+    def arrive(self, target: int, direction: str | None = None) -> None:
+        # По одной паре [клетка, маска пройденных выходов] на клетку.
+        # Порядок первых посещений в visited нужен для возврата на старт.
+        path = dict(self.trail)
+        path.setdefault(self.position, 0)
+        exits = path.pop(target, 0)
+        if direction:
+            path[self.position] |= DIRECTIONS[direction]
+            exits |= DIRECTIONS[OPPOSITE[direction]]
+        path[target] = exits
+        self.trail = list(path.items())
+        self.position = target
+        if target not in self.visited:
+            self.visited.append(target)
+
+    def memory(self, intellect: int, width: int) -> list[dict[str, int]]:
+        # При возврате после поражения не рисуем путь сквозь стены.
+        # Маски скрывают продолжение пути за пределами памяти героя.
+        recent = dict(self.trail[-(1 + intellect // 10):])
+        recent.setdefault(self.position, 0)
+        offsets = ((UP_EXIT, width), (DOWN_EXIT, -width), (LEFT_EXIT, -1), (RIGHT_EXIT, 1))
+        return [
+            {"index": cell, "path": sum(bit for bit, offset in offsets if mask & bit and cell + offset in recent)}
+            for cell, mask in recent.items()
+        ]
 
     def apply_rest(self, now: datetime) -> None:
         # Восстановление видно и без ночного процесса. При первом действии
@@ -62,6 +99,12 @@ class Progress(models.Model):
                 condition=models.Q(facing__in=DIRECTION_CHOICES), name="progress_valid_facing"
             ),
         ]
+
+
+class SquadInvitation(models.Model):
+    sender = models.ForeignKey(Progress, on_delete=models.CASCADE, related_name="sent_invitations")
+    recipient = models.OneToOneField(Progress, on_delete=models.CASCADE, related_name="squad_invitation")
+    expires_at = models.DateTimeField()
 
 
 class MonsterExperience(models.Model):

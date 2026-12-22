@@ -13,9 +13,9 @@ from users.models import Role, User, codeforces_handle
 
 from .codeforces import PAGE_SIZE, CodeforcesError, Submission, UnknownHandle, fetch_page
 from .formula import rewards_for, settled_status
-from .group_services import credit_steps
 from .models import CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership
 from .stats import credit_points
+from .steps import credit_steps
 
 DAY = timedelta(days=1)
 WINDOW = timedelta(hours=72)

@@ -6,6 +6,7 @@ from core.management_api import StrictSerializer
 from inventory.trade import BASIC_GOODS
 from maze.models import ObjectType
 from maze.serializers import JsonInteger
+from users.serializers import AvatarSerializer
 
 from .game_rules import CAMP_ACTIONS, DIRECTION_CHOICES, GAME_ZONE
 from .stats import MAX_STAT
@@ -20,6 +21,52 @@ class GameMoveSerializer(StrictSerializer):
         if type(self.initial_data["confirmed"]) is not bool:
             raise serializers.ValidationError("Подтверждение должно быть логическим значением.")
         return value
+
+
+class SquadCommandSerializer(StrictSerializer):
+    action = serializers.ChoiceField(choices=[
+        "INVITE", "REVOKE", "ACCEPT", "DECLINE", "LEAVE", "CONFIRM", "CANCEL", "SKIP",
+    ])
+    revision = JsonInteger(min_value=0, max_value=2**63 - 1)
+    student_id = JsonInteger(min_value=1, max_value=2**63 - 1, required=False)
+
+    def validate(self, attrs):
+        if ("student_id" in attrs) != (attrs["action"] in ("INVITE", "REVOKE")):
+            raise serializers.ValidationError({"student_id": ["Укажи ученика только для приглашения и его отзыва."]})
+        return attrs
+
+
+class SquadPlayerSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    username = serializers.CharField()
+
+
+class SquadMemberSerializer(SquadPlayerSerializer):
+    steps = serializers.IntegerField()
+
+
+class CellmateSerializer(SquadPlayerSerializer):
+    avatar = AvatarSerializer(allow_null=True)
+
+
+class ProposalSerializer(serializers.Serializer):
+    direction = serializers.ChoiceField(choices=[*DIRECTION_CHOICES, "OPEN"])
+    proposer_id = serializers.IntegerField()
+    confirmed = serializers.ListField(child=serializers.IntegerField())
+    until = serializers.DateTimeField()
+
+
+class SquadSerializer(serializers.Serializer):
+    steps = serializers.IntegerField(min_value=0, allow_null=True, help_text="Минимум личных шагов в отряде.")
+    members = SquadMemberSerializer(many=True)
+    cellmates = CellmateSerializer(many=True, help_text="Остальные ученики на клетке, включая занятых.")
+    nearby = SquadPlayerSerializer(many=True)
+    invited_by = SquadPlayerSerializer(allow_null=True)
+    invited = SquadPlayerSerializer(many=True)
+    proposal = ProposalSerializer(allow_null=True)
+    turn_id = serializers.IntegerField(allow_null=True)
+    order = serializers.ListField(child=serializers.IntegerField())
+    can_skip = serializers.BooleanField()
 
 
 ACTIONS = [
@@ -78,13 +125,14 @@ class GameSummarySerializer(serializers.Serializer):
     moves = serializers.IntegerField()
     finished_at = serializers.DateTimeField(allow_null=True)
     winner = serializers.CharField(allow_null=True)
+    winners = serializers.ListField(child=serializers.CharField(), help_text="Все победители первого финиша.")
     won_at = serializers.DateTimeField(allow_null=True)
     closes_at = serializers.DateTimeField(
-        allow_null=True, default_timezone=GAME_ZONE, help_text="Полночь после первой победы."
+        allow_null=True, default_timezone=GAME_ZONE, help_text="Вторая полночь после первого финиша."
     )
     closed = serializers.BooleanField()
     started = serializers.BooleanField(help_text="Ученик уже начал это назначение.")
-    locked = serializers.BooleanField(help_text="Ждём полночь после первого финиша на предыдущей карте.")
+    locked = serializers.BooleanField(help_text="Ждём закрытия предыдущей карты.")
 
 
 class GameListSerializer(serializers.Serializer):
@@ -226,7 +274,13 @@ class ShopSerializer(serializers.Serializer):
     resets_at = serializers.DateTimeField(default_timezone=GAME_ZONE, help_text="Обновление ассортимента.")
 
 
+class RememberedCellSerializer(serializers.Serializer):
+    index = serializers.IntegerField(min_value=0)
+    path = serializers.IntegerField(min_value=0, max_value=15, help_text="Пройденные выходы к клеткам в памяти.")
+
+
 class GameStateSerializer(GameSummarySerializer):
+    squad = SquadSerializer(required=False)
     steps = serializers.IntegerField()
     revision = serializers.IntegerField()
     position = serializers.IntegerField()
@@ -245,12 +299,13 @@ class GameStateSerializer(GameSummarySerializer):
     directions = serializers.ListField(child=serializers.ChoiceField(choices=DIRECTION_CHOICES))
     cell = serializers.ChoiceField(choices=[*ObjectType.values, "EMPTY"])
     visited = serializers.ListField(child=serializers.IntegerField())
+    memory = RememberedCellSerializer(many=True, help_text="Последние разные клетки, текущая в конце.")
     visited_exits = serializers.ListField(
         child=serializers.IntegerField(min_value=0, max_value=15),
         help_text="В порядке visited. Биты открытых выходов вверх 1, вниз 2, влево 4, вправо 8.",
     )
     event = serializers.ChoiceField(
-        choices=["MOVE", "CAMP", "FINISH", "VICTORY", "DEATH", *ACTIONS], allow_null=True
+        choices=["MOVE", "CAMP", "FINISH", "VICTORY", "DEATH", "SKIP", *ACTIONS], allow_null=True
     )
     encounter = EncounterSerializer(allow_null=True)
     can_open = serializers.BooleanField()

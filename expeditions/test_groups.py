@@ -79,7 +79,7 @@ class GroupApiTests(TestCase):
         created = self.post(GROUPS, {"name": "  Первая группа  "}, 201)
         self.assertEqual(created, {
             "id": created["id"], "name": "Первая группа", "students": [], "assignments": [],
-            "student_count": 0, "maze_count": 0, "teacher": None, "invitations": [],
+            "student_count": 0, "maze_count": 0, "teacher": None, "invitations": [], "allow_squads": False,
         })
         url = f"{GROUPS}{created['id']}/"
         for name in ("", "  ", 17, "а" * 151, "пеРвая ГРУППА"):
@@ -93,6 +93,7 @@ class GroupApiTests(TestCase):
         page = self.client.get(GROUPS, {"page": 2, "page_size": 1}).json()
         self.assertEqual(page, {"count": 2, "results": [{
             "id": self.group.pk, "name": "Вторник", "student_count": 0, "maze_count": 0, "teacher": None,
+            "allow_squads": False,
         }]})
         self.assertEqual(self.client.get(GROUPS, {"page": 0}).status_code, 400)
         self.assertEqual(self.client.delete(url).status_code, 204)
@@ -187,7 +188,7 @@ class GroupApiTests(TestCase):
         self.assertEqual([a["maze_id"] for a in details["assignments"]], [second.pk, first.pk])
         self.assertEqual(details["assignments"][0], {
             "id": details["assignments"][0]["id"], "maze_id": second.pk, "code": second.code,
-            "width": 2, "height": 2, "path_length": 1, "winner": None, "won_at": None,
+            "width": 2, "height": 2, "path_length": 1, "winner": None, "winners": [], "won_at": None,
             "closed": False, "closes_at": None, "progress": [],
         })
         self.assertEqual(self.post(url, {"maze_ids": [first.pk, second.pk]}), details)
@@ -207,7 +208,7 @@ class GroupApiTests(TestCase):
         first.winner = leader
         first.save()
         Progress.objects.create(student=leader, assignment=first, position=1, moves=1, finished_at=first.won_at)
-        for seconds, closed in ((-1, False), (0, True), (3600, True)):
+        for seconds, closed in ((-1, False), (0, False), (86399, False), (86400, True)):
             moment = midnight_utc + timedelta(seconds=seconds)
             with (
                 self.subTest(moment=moment),
@@ -216,7 +217,7 @@ class GroupApiTests(TestCase):
             ):
                 assignments = self.client.get(self.url).json()["assignments"]
                 queue = game_list(self.student.pk)["results"]
-                self.assertEqual(assignments[0]["closes_at"], "2027-01-01T00:00:00+04:00")
+                self.assertEqual(assignments[0]["closes_at"], "2027-01-02T00:00:00+04:00")
                 self.assertEqual(assignments[0]["closed"], closed)
                 self.assertEqual(assignments[0]["closed"], queue[0]["closed"])
                 self.assertEqual(queue[1]["locked"], not closed)
@@ -258,6 +259,7 @@ class GroupApiTests(TestCase):
         details = self.client.get(self.url).json()
         row = details["assignments"][0]
         self.assertEqual(row["winner"], self.student.username)
+        self.assertEqual(row["winners"], [self.student.username])
         self.assertEqual(row["progress"], [{
             "student_id": self.student.pk, "moves": 3, "finished_at": row["won_at"],
         }])
@@ -474,7 +476,7 @@ class GroupApiTests(TestCase):
         Progress.objects.create(
             assignment=first, student=fallen, position=3, moves=4, battle={"defeated": True},
         )
-        for seconds, closed in ((-1, False), (0, True)):
+        for seconds, closed in ((-1, False), (0, False), (86399, False), (86400, True)):
             moment = midnight_utc + timedelta(seconds=seconds)
             with (
                 self.subTest(moment=moment),

@@ -5,11 +5,11 @@ from django.test import TestCase
 
 from catalog.models import MonsterTemplate
 from inventory.models import InventoryItem
-from inventory.starter import TENT
+from inventory.starter import POTION, TENT
 from inventory.trade import TENT_ID
 from users.testing import bearer_client
 
-from .models import Progress, StudyGroup
+from .models import Progress, StudentStats, StudyGroup
 from .patrol import location
 from .test_game import assign, camp_answer, move, path, start
 from .test_patrol import board, instance
@@ -75,6 +75,17 @@ class TentTests(TestCase):
         self.assertFalse(move(self.alice, game, "UP", 1).json()["camping"])
         self.now.return_value += timedelta(days=2)
         self.assertEqual(self.alice.get(path(game)).json()["hero"]["health"], 3)
+
+    def test_purchase_and_pitch_tent_in_two_bonus_slots(self):
+        game = market(self.group)
+        shop = move(self.alice, game).json()["shop"]
+        for slot in ("bag_1", "bag_2", "bag_3"):
+            self.player.inventory.items.create(slot=slot, snapshot=POTION)
+        StudentStats.objects.create(student=self.player, strength=20)
+        bought = buy(self.alice, game, TENT_ID, offer_index=shop["buy"][-1]["offer_index"]).json()
+        tent_id = bought["hero"]["tent_id"]
+        self.assertEqual(self.player.inventory.items.get(pk=tent_id).slot, "bag_4")
+        self.assertTrue(self.pitch(game, bought["revision"], tent_id).json()["camping"])
 
     def test_patrol_can_pass_through_tent_and_fight_a_visible_student(self):
         monster = MonsterTemplate.objects.create(name="Сова", intelligence="SMART", health=9, radius=4, coins=1)

@@ -3,7 +3,8 @@ from typing import NamedTuple
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Count, Sum
+from django.db.models import Count, Q, Sum
+from django.db.models.functions import Coalesce
 
 from core.management_api import StateConflict
 
@@ -57,11 +58,17 @@ class MonsterLoot(NamedTuple):
 
 def monster_loot(*, player_id: int) -> MonsterLoot:
     """Всего выиграно монет, баллов развития и экземпляров каждого предмета по ID шаблона."""
-    rows = MonsterReward.objects.filter(player_id=player_id).values("item_id").annotate(
-        total=Sum("coins"), earned=Sum("points"), quantity=Count("pk")
+    # Один JOIN выбирает либо личную долю отряда (в том числе нулевую),
+    # либо всю награду за одиночную победу. Предмет учитываем только у получателя.
+    rows = MonsterReward.objects.filter(
+        Q(shares__player_id=player_id) | Q(shares__isnull=True, player_id=player_id),
+    ).values("item_id").annotate(
+        total=Sum(Coalesce("shares__coins", "coins")),
+        earned=Sum(Coalesce("shares__points", "points")),
+        quantity=Count("pk", filter=Q(player_id=player_id)),
     )
     return MonsterLoot(
         coins=sum(row["total"] for row in rows),
-        items={row["item_id"]: row["quantity"] for row in rows if row["item_id"] is not None},
+        items={row["item_id"]: row["quantity"] for row in rows if row["item_id"] is not None and row["quantity"]},
         points=sum(row["earned"] for row in rows),
     )

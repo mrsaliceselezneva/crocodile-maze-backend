@@ -1,12 +1,12 @@
 from unittest.mock import patch
 from uuid import uuid4
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 
 from users.models import Role, User
 
-from .models import ItemTemplate, MonsterReward, MonsterTemplate
+from .models import ItemTemplate, MonsterReward, MonsterRewardShare, MonsterTemplate
 from .rewards import MonsterLoot, award_victory, monster_loot
 
 
@@ -95,3 +95,20 @@ class MonsterRewardTests(TestCase):
         with self.assertRaises(MonsterTemplate.DoesNotExist):
             award_victory(**self.victory)
         self.assertFalse(MonsterReward.objects.exists())
+
+    @patch("catalog.rewards.randbelow", return_value=0)
+    def test_loot_combines_solo_and_shared_victories_without_counting_a_partner_item(self, roll):
+        award_victory(**self.victory)
+        for owner in (self.player, self.other):
+            shared = award_victory(victory_id=uuid4(), player_id=owner.pk, monster_id=self.mimic.pk)
+            shared.shares.create(player=self.player, coins=4, points=0)
+            shared.shares.create(player=self.other, coins=3, points=0)
+        self.assertEqual(MonsterReward.objects.count(), 3)
+        self.assertEqual(roll.call_count, 3)
+        item_id = self.item.pk
+        self.mimic.delete()
+        self.item.delete()
+        self.assertEqual(monster_loot(player_id=self.player.pk), MonsterLoot(15, {item_id: 2}))
+        self.assertEqual(monster_loot(player_id=self.other.pk), MonsterLoot(6, {item_id: 1}))
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            MonsterRewardShare.objects.create(reward=shared, player=self.other, coins=1, points=0)

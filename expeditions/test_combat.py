@@ -388,6 +388,17 @@ class CombatTests(TestCase):
         self.assertEqual(InventoryItem.objects.get(pk=self.bow).slot, "bag_2")
         self.assertEqual(InventoryItem.objects.get(pk=extra.pk).slot, "bag_1")
 
+    def test_combat_uses_bonus_bag_slots_for_potions_and_two_handed_swaps(self):
+        StudentStats.objects.create(student=self.student, strength=30)
+        bag = self.student.inventory.items
+        bag.create(slot="bag_2", snapshot=POTION)
+        extra = bag.create(slot="bag_4", snapshot=POTION)
+        hero = self.fight()["hero"]
+        self.assertIn((extra.pk, "bag_4"), [(p["id"], p["slot"]) for p in hero["potions"]])
+        [swap] = hero["swaps"]
+        self.act("SWAP", swap["item_id"], hand_id=self.bow)
+        self.assertEqual(bag.get(pk=self.bow).slot, "bag_5")
+
     def test_three_armor_pieces_and_last_bag_potion_are_available_in_combat(self):
         for index, part in enumerate(("BODY", "BOOTS", "HELMET"), start=1):
             armor = item("armor", part, "", "ARMOR", "FULL", defense=index, effect=("health", 1))

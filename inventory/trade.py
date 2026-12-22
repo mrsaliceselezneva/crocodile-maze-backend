@@ -5,9 +5,9 @@ from typing import Any
 from uuid import uuid4
 
 from django.db import transaction
-from django.db.models import Count, QuerySet
+from django.db.models import Count, OuterRef, QuerySet
 
-from catalog.models import ItemCategory, ItemTemplate, MonsterReward
+from catalog.models import ItemCategory, ItemTemplate, MonsterReward, MonsterRewardShare
 from catalog.pricing import EQUIPMENT, MERCHANDISE, equipment_price, equipment_weight
 from config.game_time import GAME_ZONE
 from core.management_api import StateConflict
@@ -15,7 +15,7 @@ from expeditions.models import Assignment, DailyShop, Membership, Progress
 
 from .models import Inventory, InventoryItem, PendingLoot
 from .rules import automatic_placement, playable_snapshot
-from .services import active_runs, ensure_weapon, get_inventory
+from .services import active_runs, ensure_weapon, get_inventory, player_bag_slots
 from .starter import LARGE_MANA_POTION, LARGE_POTION, MANA_POTION, POTION, TENT
 
 # Неположительные номера существуют только на витрине. После покупки у каждой
@@ -72,10 +72,11 @@ def wallet(user_id: int) -> dict[str, Any]:
     return {"coins": coins or 0}
 
 
-def active_loot(user_id: int, now: datetime) -> QuerySet[PendingLoot]:
+def active_loot(user_id: int | OuterRef, now: datetime) -> QuerySet[PendingLoot]:
     # Выбор привязан к действующему прохождению и членству на момент победы.
     return PendingLoot.objects.filter(
-        inventory_id=user_id, membership__student_id=user_id, progress__in=active_runs(user_id, now),
+        inventory_id=user_id, membership__student_id=user_id,
+        progress__in=active_runs(OuterRef("inventory_id"), now),
     ).exclude(snapshot__category=ItemCategory.ACCESSORY)
 
 
@@ -85,7 +86,7 @@ def loot_offer(loot: PendingLoot) -> dict[str, Any]:
 
 def _place(items: list[InventoryItem], incoming: InventoryItem) -> bool:
     """Применяется под блокировкой инвентаря в общей транзакции выдачи."""
-    slot, shifts = automatic_placement(items, incoming)
+    slot, shifts = automatic_placement(items, incoming, player_bag_slots(incoming.inventory_id))
     if not slot:
         return False
     incoming.slot = slot
@@ -298,8 +299,10 @@ def trade(
 
 
 @transaction.atomic
-def receive_reward(user_id: int, reward: MonsterReward, *, progress: Progress | None = None) -> str:
-    """Вызывается один раз в транзакции победы после award_victory."""
+def receive_reward(
+    user_id: int, reward: MonsterReward | MonsterRewardShare, *, progress: Progress | None = None,
+) -> str:
+    """Одна выдача каждому получателю в транзакции победы после award_victory."""
     if reward.player_id != user_id:
         raise StateConflict("Награда принадлежит другому игроку.")
     inventory, items = get_inventory(user_id)

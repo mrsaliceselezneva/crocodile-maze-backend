@@ -10,12 +10,13 @@ from django.test import Client, TestCase, override_settings, skipUnlessDBFeature
 from django.utils import timezone
 
 from catalog.models import ActionType, ItemCategory, ItemSize, ItemTemplate
-from expeditions.models import Membership, Progress, StudyGroup
+from expeditions.models import Membership, Progress, StudentStats, StudyGroup
+from expeditions.stats import MAX_STAT, upgrade
 from expeditions.test_game import assign
 from users.models import Role, User
 from users.testing import RoleTransactionTestCase, bearer_client
 
-from .models import Inventory, InventoryItem
+from .models import BAG, Inventory, InventoryItem
 from .rules import destinations, free_slot
 from .services import get_items, in_combat, move_item
 from .starter import LARGE_POTION, POTION, TENT, item
@@ -56,7 +57,7 @@ class InventoryTests(TestCase):
         if slot != source["slot"] and not already_covered:
             self.assertEqual(slot in source["destinations"], expected == 200)
         if expected == 200:
-            self.assertEqual(response.json(), {"items": after})
+            self.assertEqual(response.json(), {"items": after, "bag_slots": len(BAG)})
             self.assertEqual(
                 [(entry["id"], entry["item"]) for entry in before],
                 [(entry["id"], entry["item"]) for entry in after],
@@ -113,6 +114,43 @@ class InventoryTests(TestCase):
         self.assertEqual(blocked.status_code, 409)
         self.assertEqual(self.student.inventory.items.get(pk=large.pk).slot, "bag_1")
 
+    def test_strength_unlocks_one_bag_slot_per_ten_and_allows_large_items(self) -> None:
+        stats = StudentStats.objects.create(student=self.student, strength=9, points=20)
+        bow, potion, dagger = get_items(self.student.pk)
+        self.assertEqual(self.client.get(INVENTORY).json()["bag_slots"], 3)
+        self.assertEqual(self.client.post(MOVE, {"id": potion.pk, "slot": "bag_4"}, content_type=JSON).status_code, 400)
+        upgrade(self.student, "strength", stats.revision)
+        data = self.client.get(INVENTORY).json()
+        self.assertEqual(data["bag_slots"], 4)
+        self.assertEqual(data["items"][0]["destinations"], ["bag_1", "bag_2", "bag_3"])
+        self.assertIn("bag_4", data["items"][1]["destinations"])
+        reply = self.client.post(MOVE, {"id": bow.pk, "slot": "bag_3"}, content_type=JSON)
+        self.assertEqual(reply.json(), self.client.get(INVENTORY).json())
+        self.assertEqual(reply.json()["items"][0]["slot"], "bag_3")
+        self.assertEqual(self.client.post(MOVE, {"id": bow.pk, "slot": "bag_4"}, content_type=JSON).status_code, 409)
+        StudentStats.objects.filter(student=self.student).update(strength=19)
+        self.assertEqual(self.client.get(INVENTORY).json()["bag_slots"], 4)
+        StudentStats.objects.filter(student=self.student).update(strength=20)
+        move_item(self.student.pk, bow.pk, "bag_4")
+        move_item(self.student.pk, dagger.pk, "bag_3")
+        discarded = self.client.post(f"{INVENTORY}discard/", {"id": potion.pk}, content_type=JSON)
+        self.assertEqual(discarded.json()["bag_slots"], 5)
+        self.assertEqual([row["slot"] for row in discarded.json()["items"]], ["bag_4", "bag_3"])
+
+    def test_sparse_bag_ranges_skip_collisions_and_support_the_maximum_stat(self) -> None:
+        StudentStats.objects.create(student=self.student, strength=MAX_STAT)
+        bow, potion, _ = get_items(self.student.pk)
+        last = 3 + MAX_STAT // 10
+        move_item(self.student.pk, potion.pk, "bag_110")
+        data = self.client.get(INVENTORY).json()
+        self.assertEqual(data["bag_slots"], last)
+        self.assertEqual(data["items"][0]["bag_ranges"], [[101, 108], [111, last - 1]])
+        self.assertNotIn("bag_109", data["items"][0]["destinations"])
+        self.assertEqual(data["items"][1]["bag_ranges"], [[101, 109], [111, last]])
+        result = self.client.post(MOVE, {"id": bow.pk, "slot": f"bag_{last - 1}"}, content_type=JSON)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["items"][0]["slot"], f"bag_{last - 1}")
+
     def test_only_the_old_standard_potion_gets_the_new_label(self) -> None:
         self.contents()
         old = {**POTION, "name": "Зелье здоровья", "action_type": "FULL"}
@@ -150,7 +188,8 @@ class InventoryTests(TestCase):
         for changes in (
             {"id": True}, {"id": 0}, {"id": "1"}, {"id": 2**64},
             {"slot": "bag_0"}, {"slot": "bag_4"}, {"slot": "armor"}, {"slot": "accessory"}, {"slot": "pocket_3"},
-            {"slot": ["armor"]}, {"item": {}}, {"owner": self.admin.pk},
+            {"slot": ["armor"]}, {"slot": "bag_01"}, {"slot": "bag_1 "}, {"slot": "bag_-1"},
+            {"slot": "bag_1234567890"}, {"bag_slots": 100}, {"item": {}}, {"owner": self.admin.pk},
         ):
             with self.subTest(changes=changes):
                 response = self.client.post(MOVE, {**base, **changes}, content_type=JSON)
@@ -172,7 +211,7 @@ class InventoryTests(TestCase):
     def test_destinations_need_no_extra_queries(self) -> None:
         items = get_items(self.student.pk)
         with self.assertNumQueries(0):
-            bow, potion, dagger = [destinations(items, entry) for entry in items]
+            bow, potion, dagger = [destinations(items, entry, len(BAG))[0] for entry in items]
         self.assertEqual(bow, ["bag_1", "bag_2"])
         self.assertEqual(set(potion), {"pocket_2", "bag_1", "bag_2", "bag_3"})
         self.assertEqual(set(dagger), {"left_hand", "right_hand", "bag_1", "bag_2", "bag_3", "pocket_1"})
@@ -323,6 +362,9 @@ class InventoryTests(TestCase):
         self.assertFalse(in_combat(self.student.pk))
         previous.won_at -= timedelta(days=1)
         previous.save()
+        self.assertFalse(in_combat(self.student.pk))
+        previous.won_at -= timedelta(days=1)
+        previous.save()
         self.assertTrue(in_combat(self.student.pk))
         self.assertFalse(in_combat(self.student.pk, exclude_assignment=game.pk))
         self.assertFalse(in_combat(self.admin.pk))
@@ -338,10 +380,10 @@ class InventoryTests(TestCase):
         self.assertFalse(in_combat(self.student.pk))
         progress.finished_at = None
         progress.save()
-        game.winner, game.won_at = self.admin, now - timedelta(days=1)
+        game.winner, game.won_at = self.admin, now - timedelta(days=2)
         game.save()
         self.assertFalse(in_combat(self.student.pk))
-        game.won_at = now
+        game.won_at = now - timedelta(days=1)
         game.save()
         self.assertTrue(in_combat(self.student.pk))
         group.memberships.all().delete()

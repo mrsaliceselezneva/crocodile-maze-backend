@@ -284,20 +284,26 @@ def refresh_view(request):
 @permission_classes([AllowAny])
 @csrf_protect
 def logout_view(request):
+    from expeditions.squads import cancel_moves_on_logout
+
+    user_id = request.user.pk
     raw_refresh = request.COOKIES.get("refresh")
     if raw_refresh:
         try:
             token = RefreshToken(raw_refresh)
             with transaction.atomic():
-                OutstandingToken.objects.select_for_update().get(
+                outstanding = OutstandingToken.objects.select_for_update().get(
                     jti=token[api_settings.JTI_CLAIM]
                 )
                 token.blacklist()
+                user_id = outstanding.user_id
         except (TokenError, OutstandingToken.DoesNotExist):
             # Повторный выход тоже должен очистить cookie.
             pass
 
     django_logout(request)
+    if user_id:
+        cancel_moves_on_logout(user_id)
     response = Response(status=204, headers={"Cache-Control": "no-store"})
     response.delete_cookie("refresh", path="/api/auth/", samesite="Lax")
     return response

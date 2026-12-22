@@ -16,11 +16,11 @@ from users.models import Role, User
 
 from .game_rules import earlier_open, midnight
 from .invitations import pending_invitations
-from .models import Assignment, Membership, Progress, StepBalance, StepGrant, StudyGroup
+from .models import Assignment, AssignmentWin, Membership, Progress, StepGrant, StudyGroup
 from .patrol import location, prepare_day
 from .stats import credit_points
+from .steps import MAX_STEPS, credit_steps
 
-MAX_STEPS = 2_147_483_647
 MAX_BALANCE = 2**53 - 1  # Максимальное точное целое на клиенте для полей PositiveBigIntegerField.
 
 
@@ -48,7 +48,7 @@ def describe_positions(
     """Позиции группы и её монстров. Только обычные сундуки зависят от ученика."""
     today = midnight(timezone.now())
     prepare_day(assignment, today)
-    closed = assignment.won_at is not None and assignment.won_at < today
+    closed = assignment.is_closed(today)
     earlier = earlier_open(assignment.group_id, assignment.pk, today)
     students = (
         User.objects.filter(memberships__group_id=assignment.group_id)
@@ -99,6 +99,20 @@ def _points(student: User) -> int:
     return student.points if student.points is not None else (student.legacy_points or 0) // 10
 
 
+def load_squad_winners(assignments: list[Assignment], *, students_only: bool = False) -> None:
+    """Имена первого отряда одним запросом на всю очередь. Одиночки уже загружены по FK."""
+    shared = {a.pk: a for a in assignments if a.won_at and not a.winner_id}
+    if not shared:
+        return
+    records = AssignmentWin.objects.filter(assignment_id__in=shared)
+    if students_only:
+        records = records.filter(student__role__code=Role.Code.STUDENT)
+    for assignment in shared.values():
+        assignment.winner_names = []
+    for pk, name in records.order_by("student_id").values_list("assignment_id", "student__username"):
+        shared[pk].winner_names.append(name)
+
+
 def describe_group(group: StudyGroup, *, students_only: bool = False) -> dict[str, Any]:
     """Состав, ожидающие приглашения, очередь лабиринтов и прогресс участников."""
     members = User.objects.filter(memberships__group=group)
@@ -120,12 +134,15 @@ def describe_group(group: StudyGroup, *, students_only: bool = False) -> dict[st
     assignments = list(
         group.assignments.filter(ended_at=None)
         .select_related("maze").annotate(winner_name=winner)
-        .only("group_id", "won_at", "maze__width", "maze__height", "maze__path_length")
+        .only("group_id", "winner_id", "won_at", "extra_day", "maze__width", "maze__height", "maze__path_length")
         .prefetch_related(Prefetch("progress", queryset=progress))
         .order_by("id")
     )
+    for assignment in assignments:
+        assignment.winner_names = [assignment.winner_name] if assignment.winner_name else []
+    load_squad_winners(assignments, students_only=students_only)
     return {
-        "id": group.pk, "name": group.name, "teacher": group.teacher,
+        "id": group.pk, "name": group.name, "teacher": group.teacher, "allow_squads": group.allow_squads,
         "invitations": pending_invitations().filter(group=group).select_related("student").only(
             "student__username", "student__first_name", "student__last_name",
         ),
@@ -139,11 +156,16 @@ def save_group(group: StudyGroup | None, **changes: Any) -> StudyGroup:
         with transaction.atomic():
             if group is None:
                 return StudyGroup.objects.create(**changes)
+            disabling_squads = group.allow_squads and changes.get("allow_squads") is False
             if "teacher" in changes and group.teacher != changes["teacher"]:
                 group.invitations.all().delete()
             for name, value in changes.items():
                 setattr(group, name, value)
             group.save(update_fields=changes.keys())
+            if disabling_squads:
+                from .squads import disable_squads
+
+                disable_squads(group.pk)
             return group
     except IntegrityError as exc:
         if getattr(getattr(exc.__cause__, "diag", None), "constraint_name", None) == "study_group_unique_name":
@@ -167,10 +189,14 @@ def add_students(group: StudyGroup, student_ids: list[int]) -> None:
 
 
 def remove_student(group: StudyGroup, student_id: int, *, students_only: bool = False) -> None:
+    from .squads import remove_member
+
+    list(group.assignments.select_for_update().filter(ended_at=None).order_by("pk").values_list("pk", flat=True))
     members = group.memberships.select_for_update(of=("self",))
     if students_only:
         members = members.filter(student__role__code=Role.Code.STUDENT)
     membership = get_object_or_404(members, student_id=student_id)
+    remove_member(group.pk, student_id)
     # После возвращения в группу нельзя возобновить уже отданный другому ученику бой.
     Progress.objects.filter(
         assignment__group=group, assignment__ended_at__isnull=True, student_id=student_id,
@@ -221,18 +247,6 @@ def unassign_maze(group: StudyGroup, maze_id: int | None = None) -> None:
     Maze.objects.filter(~Exists(other), pk__in=ids, status=MazeStatus.IN_USE).update(
         status=MazeStatus.READY, revision=F("revision") + 1,
     )
-
-
-def credit_steps(student: User, amount: int) -> int:
-    """Вызывать внутри atomic после блокировки User, в том числе для первого начисления."""
-    if type(amount) is not int or amount < 1:
-        raise ValidationError({"amount": ["Укажите положительное целое число шагов."]})
-    balance, _ = StepBalance.objects.select_for_update().get_or_create(student=student)
-    if balance.steps + amount > MAX_STEPS:
-        raise StateConflict("Превышен максимальный баланс шагов.")
-    balance.steps += amount
-    balance.save(update_fields=["steps"])
-    return balance.steps
 
 
 def grant_steps(

@@ -49,7 +49,7 @@ CHANGED = {200: GroupDetailSerializer, 400: INVALID, **DETAIL_ERRORS}
         responses={201: GroupDetailSerializer, 400: INVALID, **ACCESS_ERRORS},
     ),
     partial_update=extend_schema(
-        summary="Переименовать группу или сменить учителя", request=GroupWriteSerializer, responses=CHANGED,
+        summary="Изменить название группы, разрешение на отряды или учителя", request=GroupWriteSerializer, responses=CHANGED,
     ),
     destroy=extend_schema(
         summary="Удалить группу, сохранив карты и результаты прохождений", responses={204: None, **DETAIL_ERRORS},
@@ -58,7 +58,7 @@ CHANGED = {200: GroupDetailSerializer, 400: INVALID, **DETAIL_ERRORS}
 class GroupViewSet(AdminViewSet):
     permission_classes = [IsMazeEditor]
     queryset = StudyGroup.objects.select_related("teacher").only(
-        "name", "teacher__username", "teacher__first_name", "teacher__last_name",
+        "name", "allow_squads", "teacher__username", "teacher__first_name", "teacher__last_name",
     )
     serializer_class = GroupDetailSerializer
     list_serializer_class = GroupRowSerializer
@@ -210,7 +210,7 @@ class GroupViewSet(AdminViewSet):
         query.is_valid(raise_exception=True)
         student_id = query.validated_data.get("student_id")
         assignments = Assignment.objects.select_related("group", "maze").only(
-            "group__name", "maze__placements", "won_at", "patrols", "slain", "slain_on",
+            "group__name", "maze__placements", "won_at", "extra_day", "patrols", "slain", "slain_on",
         )
         assignment = get_object_or_404(
             assignments, group__in=self.get_queryset(),

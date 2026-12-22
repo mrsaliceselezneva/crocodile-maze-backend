@@ -1,12 +1,17 @@
+from datetime import datetime
+
 from django.conf import settings
 from django.db import models
 from django.db.models.functions import Lower
 
 from maze.models import Maze
 
+from .game_rules import midnight
+
 
 class StudyGroup(models.Model):
     name = models.CharField("Название", max_length=150)
+    allow_squads = models.BooleanField("Разрешить отряды", default=False, db_default=False)
     teacher = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="teaching_groups",
     )
@@ -58,10 +63,15 @@ class Assignment(models.Model):
     maze_code = models.CharField("Код при назначении", max_length=32)
     created_at = models.DateTimeField("Назначен", auto_now_add=True)
     ended_at = models.DateTimeField("Снят", null=True)
+    # Старые версии читают и записывают это поле для одиночных побед.
     winner = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, related_name="won_assignments"
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, related_name="solo_won_assignments"
+    )
+    winners = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, through="AssignmentWin", related_name="won_assignments",
     )
     won_at = models.DateTimeField("Первая победа", null=True)
+    extra_day = models.BooleanField("Дополнительный день после финиша", default=True, db_default=True)
     # Экземпляры монстров общие только для этого назначения, в том числе при повторе карты.
     patrols = models.JSONField("Позиции и история обхода монстров", default=dict)
     patrol_turn = models.PositiveBigIntegerField("Шагов группы", default=0)
@@ -70,6 +80,16 @@ class Assignment(models.Model):
     slain_on = models.DateField("День побед над монстрами", null=True)
     # Карты, уже помеченные IN_USE внешним процессом, не разблокируем автоматически.
     manages_status = models.BooleanField(default=False)
+
+    @property
+    def closes_at(self) -> datetime | None:
+        if self.won_at is None:
+            return None
+        return midnight(self.won_at, 2 if self.extra_day else 1)
+
+    def is_closed(self, now: datetime) -> bool:
+        deadline = self.closes_at
+        return deadline is not None and now >= deadline
 
     class Meta:
         constraints = [
@@ -86,10 +106,21 @@ class Assignment(models.Model):
                 name="assignment_active_has_group",
             ),
             models.CheckConstraint(
-                condition=models.Q(winner=None, won_at=None)
-                | models.Q(winner__isnull=False, won_at__isnull=False),
-                name="assignment_winner_and_time",
+                condition=models.Q(winner=None) | models.Q(won_at__isnull=False),
+                name="assignment_solo_winner_has_time",
             ),
+        ]
+
+
+class AssignmentWin(models.Model):
+    """Личная победа сохраняется после роспуска отряда и выхода из группы."""
+
+    assignment = models.ForeignKey(Assignment, on_delete=models.CASCADE)
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["assignment", "student"], name="assignment_unique_winner"),
         ]
 
 
@@ -123,6 +154,7 @@ class StudentStats(models.Model):
     )
     strength = models.PositiveIntegerField("Сила", default=1)
     dexterity = models.PositiveIntegerField("Ловкость", default=1)
+    dexterity_day = models.DateField("Последняя дата расчёта шагов за ловкость", null=True)
     intellect = models.PositiveIntegerField("Интеллект", default=1)
     max_health = models.PositiveIntegerField("Максимум здоровья", default=5)
     max_mana = models.PositiveIntegerField("Максимум маны", default=5)
@@ -227,4 +259,4 @@ class PilotMetric(models.Model):
         ]
 
 
-from .progress import MonsterExperience, Progress  # noqa: E402, F401
+from .progress import MonsterExperience, Progress, Squad, SquadInvitation  # noqa: E402, F401

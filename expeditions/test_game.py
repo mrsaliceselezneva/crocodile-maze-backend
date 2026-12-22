@@ -1,10 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from threading import Barrier
 from typing import Any
 from unittest.mock import patch
 
-from django.db import connections
+from django.apps import apps
+from django.db import connection, connections
 from django.test import Client, TestCase, skipUnlessDBFeature
 from django.utils import timezone
 
@@ -19,7 +21,7 @@ from .models import Assignment, Membership, Progress, StepBalance, StudentStats,
 GAMES = "/api/game/"
 SUMMARY = {
     "id", "group_id", "group_name", "code", "width", "height", "path_length",
-    "moves", "started", "finished_at", "winner", "won_at", "closes_at", "closed", "locked",
+    "moves", "started", "finished_at", "winner", "winners", "won_at", "closes_at", "closed", "locked",
 }
 
 
@@ -113,6 +115,7 @@ class GameTests(TestCase):
         self.assertEqual(set(row), SUMMARY)
         self.assertEqual(row["id"], self.first.pk)
         self.assertEqual(row["group_name"], self.group.name)
+        self.assertEqual(row["winners"], [])
         self.assertFalse(row["locked"])
         self.assertFalse(row["started"])
         response = self.client.get(path(self.first))
@@ -125,6 +128,7 @@ class GameTests(TestCase):
             "camp_pending": False, "camping": False, "rest_at": None,
             "respawn_pending": False, "movement_locked_until": None,
             "directions": ["UP"], "cell": "START", "visited": [0], "visited_exits": [1],
+            "memory": [{"index": 0, "path": 0}],
             "event": None, "encounter": None,
             "log": [], "rolls": [], "shop": None, "battle": None, "can_open": False,
         })
@@ -266,7 +270,7 @@ class GameTests(TestCase):
         self.assertEqual(start(self.client, new).json()["steps"], 10)
 
     @patch("expeditions.game.current_time", return_value=datetime(2026, 12, 31, 19, 58, tzinfo=UTC))
-    def test_queue_is_shared_until_midnight_even_after_everyone_finishes(self, clock) -> None:
+    def test_queue_waits_until_second_midnight_even_after_everyone_finishes(self, clock) -> None:
         second = assign(self.group)
         third = assign(self.group)
         group = StudyGroup.objects.create(name="Другая")
@@ -283,6 +287,7 @@ class GameTests(TestCase):
         self.step("RIGHT", 2)
         done = self.step("RIGHT", 3)
         self.assertEqual(done["winner"], self.alice.username)
+        self.assertEqual(done["winners"], [self.alice.username])
         self.assertEqual(done["won_at"], done["finished_at"])
         self.assertEqual(done["won_at"], "2026-12-31T23:58:00+04:00")
         self.assertEqual(done["event"], "FINISH")
@@ -295,35 +300,39 @@ class GameTests(TestCase):
         self.assertEqual(self.client.get(path(third)).status_code, 409)
         self.assertEqual(self.bob_client.get(path(second)).status_code, 409)
         StepBalance.objects.create(student=self.bob, steps=3)
-        clock.return_value += timedelta(minutes=1)
+        clock.return_value += timedelta(minutes=2)
+        self.assertEqual(self.bob_client.get(path(second)).status_code, 409)
+        self.assertEqual(self.client.get(path(second)).status_code, 409)
         self.step("UP", 0, self.bob_client)
         self.assertEqual(camp_answer(self.bob_client, self.first, 1).status_code, 200)
         self.step("RIGHT", 2, self.bob_client)
         other = self.step("RIGHT", 3, self.bob_client)
         self.assertNotEqual(other["finished_at"], done["finished_at"])
-        self.assertEqual((other["closed"], other["closes_at"]), (False, "2027-01-01T00:00:00+04:00"))
+        self.assertEqual((other["closed"], other["closes_at"]), (False, "2027-01-02T00:00:00+04:00"))
+        self.assertEqual(other["closes_at"], done["closes_at"])
         self.assertEqual(other["winner"], self.alice.username)
         self.assertEqual(other["won_at"], done["won_at"])
         self.assertEqual(self.bob_client.get(path(second)).status_code, 409)
         second.ended_at = timezone.now()
         second.save(update_fields=["ended_at"])
         self.assertEqual(self.client.get(path(third)).status_code, 409)
-        clock.return_value += timedelta(minutes=1)
+        clock.return_value += timedelta(days=1)
         self.assertEqual(self.client.get(path(third)).status_code, 200)
         self.assertEqual(self.bob_client.get(path(third)).status_code, 200)
 
     @patch("expeditions.game.current_time", return_value=datetime(2026, 12, 31, 19, 59, tzinfo=UTC))
-    def test_one_map_closes_per_midnight_for_winner_and_unfinished_students(self, clock) -> None:
+    def test_second_midnight_closes_one_map_for_winner_and_unfinished_students(self, clock) -> None:
         second = assign(self.group)
         third = assign(self.group)
         self.step("UP", 0)
         self.assertEqual(camp_answer(self.client, self.first, 1).status_code, 200)
         self.step("RIGHT", 2)
         result = self.step("RIGHT", 3)
-        self.assertEqual(result["closes_at"], "2027-01-01T00:00:00+04:00")
+        self.assertEqual(result["closes_at"], "2027-01-02T00:00:00+04:00")
         StepBalance.objects.create(student=self.bob, steps=4)
-        clock.return_value = datetime(2026, 12, 31, 19, 59, 59, 999999, tzinfo=UTC)
+        clock.return_value = datetime(2027, 1, 1, 19, 59, 59, 999999, tzinfo=UTC)
         self.step("UP", 0, self.bob_client)
+        self.assertEqual(self.bob_client.get(GAMES).json()["camp_assignment_id"], self.first.pk)
         self.assertEqual(self.bob_client.get(path(second)).status_code, 409)
         self.assertEqual(self.client.get(path(second)).status_code, 409)
         self.assertEqual(move(self.bob_client, third).status_code, 409)
@@ -341,12 +350,55 @@ class GameTests(TestCase):
         self.assertEqual(camp_answer(self.client, second, 1).status_code, 200)
         for revision in (2, 3):
             result = move(self.client, second, "RIGHT", revision)
-        self.assertEqual(result.json()["closes_at"], "2027-01-02T00:00:00+04:00")
+        self.assertEqual(result.json()["closes_at"], "2027-01-04T00:00:00+04:00")
         self.assertEqual(start(self.client, third).status_code, 409)
         clock.return_value += timedelta(days=10)
         self.assertEqual(start(self.bob_client, third).json()["steps"], 5)
         self.assertEqual(self.bob_client.get(path(self.first)).json()["position"], 3)
         self.assertFalse(Progress.objects.filter(student__username="late").exists())
+
+    def test_winner_migration_keeps_previous_results_and_deadlines(self) -> None:
+        migration = import_module("expeditions.migrations.0026_assignment_winners")
+        self.first.winner = self.alice
+        self.first.won_at = timezone.now() - timedelta(days=2)
+        self.first.save()
+        deadline = self.first.closes_at
+        next_map = assign(self.group)
+        migration.copy_winners(apps, connection.schema_editor())
+        self.assertEqual(list(self.alice.won_assignments.all()), [self.first])
+        self.assertFalse(next_map.winners.exists())
+        self.first.refresh_from_db()
+        self.assertEqual(self.first.closes_at, deadline)
+        next_map.won_at = timezone.now()
+        next_map.save()
+        next_map.winners.add(self.alice, self.bob)
+        migration.restore_single_winners(apps, connection.schema_editor())
+        next_map.refresh_from_db()
+        self.assertEqual(next_map.winner_id, min(self.alice.pk, self.bob.pk))
+
+    @patch("expeditions.game.current_time", return_value=datetime(2026, 12, 31, 20, tzinfo=UTC))
+    def test_extra_day_migration_preserves_already_open_queue(self, clock) -> None:
+        # Первый финиш был до границы суток, второй — уже в новом игровом дне.
+        second, third = assign(self.group), assign(self.group)
+        self.first.won_at = clock.return_value - timedelta(microseconds=1)
+        self.first.winner = self.alice
+        self.first.save()
+        second.won_at = clock.return_value
+        second.winner = self.alice
+        second.save()
+        migration = import_module("expeditions.migrations.0023_extra_day")
+        with patch.object(migration, "now", return_value=clock.return_value):
+            migration.keep_closed_maps(apps, connection.schema_editor())
+        first_row, second_row, third_row = self.bob_client.get(GAMES).json()["results"]
+        self.assertEqual(first_row["closes_at"], "2027-01-01T00:00:00+04:00")
+        self.assertTrue(first_row["closed"])
+        self.assertFalse(second_row["locked"])
+        self.assertEqual(second_row["closes_at"], "2027-01-03T00:00:00+04:00")
+        self.assertTrue(third_row["locked"])
+        self.assertIsNone(third_row["closes_at"])
+        self.assertEqual(start(self.bob_client, self.first).status_code, 409)
+        self.assertEqual(start(self.bob_client, second).status_code, 200)
+        self.assertEqual(start(self.bob_client, third).status_code, 409)
 
     def test_encounters_only_reveal_the_current_monster_or_opened_mimic(self) -> None:
         self.enterContext(patch("expeditions.dice.randint", return_value=15))

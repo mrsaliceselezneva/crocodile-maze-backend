@@ -5,11 +5,13 @@ from django.dispatch import receiver
 
 HANDS = ("right_hand", "left_hand")
 POCKETS = ("pocket_1", "pocket_2")
+# Базовые ячейки есть у любого игрока. Остальные открывает постоянная сила.
 BAG = ("bag_1", "bag_2", "bag_3")
+BAG_PATTERN = r"^bag_[1-9][0-9]{0,8}$"
 # Большой доспех занимает первую ячейку и одну из двух соседних по выбору.
 ARMOR = ("armor_1", "armor_2", "armor_3")
 SPELLBOOK = ("spell_1", "spell_2", "spell_3", "spell_4")
-SLOTS = (*HANDS, *POCKETS, *BAG, *ARMOR, *SPELLBOOK)
+FIXED_SLOTS = (*HANDS, *POCKETS, *ARMOR, *SPELLBOOK)
 
 
 class Inventory(models.Model):
@@ -26,7 +28,7 @@ class Inventory(models.Model):
 
 class InventoryItem(models.Model):
     inventory = models.ForeignKey(Inventory, on_delete=models.CASCADE, related_name="items")
-    slot = models.CharField("Место", max_length=16, choices=[(slot, slot) for slot in SLOTS])
+    slot = models.CharField("Место", max_length=16)
     snapshot = models.JSONField("Характеристики при выдаче", editable=False)
     image = models.ImageField("Изображение", upload_to="inventory/", blank=True)
 
@@ -35,7 +37,10 @@ class InventoryItem(models.Model):
         verbose_name = "Предмет игрока"
         verbose_name_plural = "Предметы игроков"
         constraints = [
-            models.CheckConstraint(condition=models.Q(slot__in=SLOTS), name="inventory_valid_slot"),
+            models.CheckConstraint(
+                condition=models.Q(slot__in=FIXED_SLOTS) | models.Q(slot__regex=BAG_PATTERN),
+                name="inventory_valid_slot",
+            ),
         ]
 
 

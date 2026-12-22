@@ -219,6 +219,9 @@ class LootTests(TestCase):
         self.game.winner = self.other
         self.game.won_at = timezone.now() - timedelta(days=1)
         self.game.save()
+        self.assertEqual(self.client.get(GAMES).json()["loot_assignment_id"], self.game.pk)
+        self.game.won_at -= timedelta(days=1)
+        self.game.save()
         self.assertIsNone(self.client.get(path(self.game)).json()["hero"]["loot"])
         self.assertNotIn("loot_assignment_id", self.client.get(GAMES).json())
         self.assertEqual(act(self.client, self.game, "TAKE", 3, item_id=loot["id"]).status_code, 409)

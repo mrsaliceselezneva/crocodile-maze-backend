@@ -452,3 +452,25 @@ class MonsterReward(models.Model):
                 name="catalog_reward_item",
             ),
         ]
+
+
+class MonsterRewardShare(models.Model):
+    """Личная доля в победе отряда. Предмет остаётся в единственном экземпляре на награде."""
+
+    reward = models.ForeignKey(MonsterReward, on_delete=models.CASCADE, related_name="shares")
+    player = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="monster_reward_shares",
+    )
+    coins = models.PositiveIntegerField("Монеты")
+    points = models.PositiveIntegerField("Баллы развития")
+
+    @property
+    def item_id(self) -> int | None:
+        return self.reward.item_id if self.reward.player_id == self.player_id else None
+
+    class Meta:
+        verbose_name = "Доля награды за монстра"
+        verbose_name_plural = "Доли наград за монстров"
+        constraints = [
+            models.UniqueConstraint(fields=["reward", "player"], name="catalog_reward_share_unique"),
+        ]

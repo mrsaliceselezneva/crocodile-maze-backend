@@ -17,7 +17,7 @@ from users.serializers import DetailErrorSerializer
 
 from .game import game_list, play, visible_image
 from .game_serializers import (
-    GameActionSerializer, GameListSerializer, GameMoveSerializer, GameStateSerializer,
+    GameActionSerializer, GameListSerializer, GameMoveSerializer, GameStateSerializer, SquadCommandSerializer,
 )
 
 GAME_ERRORS = {
@@ -93,6 +93,20 @@ class GameActionView(GameView):
         form = GameActionSerializer(data=request.data)
         form.is_valid(raise_exception=True)
         return Response(GameStateSerializer(play(request.user, pk, **form.validated_data)).data)
+
+
+class SquadView(GameView):
+    @extend_schema(
+        summary="Приглашение в отряд, решение о переходе или пропуск хода отсутствующего напарника",
+        request=SquadCommandSerializer, responses={400: INVALID, **STATE_RESPONSES},
+    )
+    def post(self, request: Request, pk: int) -> Response:
+        form = SquadCommandSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        data = form.validated_data
+        state = play(request.user, pk, squad_command=data["action"], revision=data["revision"],
+                     target_id=data.get("student_id"))
+        return Response(GameStateSerializer(state).data)
 
 
 class GameImageView(GameView):

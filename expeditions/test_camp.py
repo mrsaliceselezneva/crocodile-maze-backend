@@ -118,7 +118,7 @@ class CampTests(TestCase):
     def test_closed_removed_or_reassigned_map_cannot_leave_a_pending_choice(self):
         move(self.client, self.game)
         self.game.winner = self.other
-        self.game.won_at = timezone.now() - timedelta(days=1)
+        self.game.won_at = timezone.now() - timedelta(days=2)
         self.game.save()
         self.assertNotIn("camp_assignment_id", self.client.get(GAMES).json())
         self.assertFalse(self.client.get(path(self.game)).json()["camp_pending"])

@@ -13,6 +13,7 @@ from config.game_time import GAME_ZONE
 from users.models import Role, User
 
 from ...rewards import DAY, INTERVAL, sync
+from ...steps import daily_steps
 
 # Оставляем конец часа для продолжения длинных историй и повторов после ошибок.
 SPREAD = timedelta(minutes=55)
@@ -65,14 +66,14 @@ def pause(seconds: float) -> None:
 
 
 class Command(BaseCommand):
-    help = "Ночные начисления Codeforces и восстановление пропущенных дней."
+    help = "Ежедневные шаги за ловкость, начисления Codeforces и восстановление пропущенных дней."
 
     def add_arguments(self, parser):
         parser.add_argument("--watch", action="store_true", help="Вести очередь автоматически и ждать следующей ночи.")
 
     def handle(self, *args, **options):
         if not options["watch"]:
-            self.run_queue(day_start(), watch=False)
+            self.run_day(day_start(), watch=False)
             return
         while True:
             try:
@@ -88,7 +89,7 @@ class Command(BaseCommand):
     def watch(self, session: BaseDatabaseWrapper) -> None:
         while True:
             start = day_start()
-            self.run_queue(start, watch=True, session=session)
+            self.run_day(start, watch=True, session=session)
             # После сна время может перескочить сразу через несколько полуночей.
             # Перестраиваем очередь на фактическую дату, не ждём ещё одну ночь.
             tomorrow = start + DAY
@@ -96,6 +97,11 @@ class Command(BaseCommand):
                 pause(wait)
                 if not session.is_usable():
                     raise OperationalError("Соединение с блокировкой закрыто.")
+
+    def run_day(self, start: datetime, watch: bool, *, session: BaseDatabaseWrapper | None = None) -> None:
+        for pk in daily_steps(start.date()):
+            self.stderr.write(f"Ученик {pk} — не удалось начислить шаги за ловкость, баланс переполнен.")
+        self.run_queue(start, watch, session=session)
 
     def run_queue(self, start: datetime, watch: bool, *, session: BaseDatabaseWrapper | None = None) -> None:
         jobs = schedule(start)

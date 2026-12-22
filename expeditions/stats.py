@@ -5,6 +5,7 @@ from django.db.models import F
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
+from config.game_time import GAME_ZONE
 from core.management_api import StateConflict
 from inventory.models import ARMOR, InventoryItem
 from inventory.services import active_runs, in_combat
@@ -12,6 +13,7 @@ from users.models import Role, User
 
 from .equipment import current_health, current_mana, health_limit, mana_limit
 from .models import CodeforcesSync, StudentStats
+from .steps import settle_dexterity
 
 MAX_STAT = 2**31 - 1  # PositiveIntegerField
 UPGRADES = ("strength", "dexterity", "intellect", "max_health", "max_mana")
@@ -109,6 +111,8 @@ def upgrade(
     cost = upgrade_cost(value)
     if stats.points < cost:
         raise StateConflict(f"Недостаточно баллов развития. Стоимость улучшения — {cost}.")
+    if stat == "dexterity" and (value + 1) % 10 == 0:
+        settle_dexterity(student, stats, timezone.now().astimezone(GAME_ZONE).date(), gained=1)
     setattr(stats, stat, value + 1)
     stats.points -= cost
     stats.revision += 1

@@ -1,15 +1,15 @@
-"""Личный бой на текущей клетке. Время боя не расходует шаги по карте."""
+"""Общие правила боя и завершение одиночных встреч."""
 
 from random import randrange
 from typing import Any
 from uuid import uuid4
 
-from catalog.models import ActionType, AttackEffect, ItemCategory, MonsterKind, MonsterTemplate
+from catalog.models import ActionType, AttackEffect, ItemCategory, MonsterKind, MonsterReward, MonsterTemplate
 from catalog.rewards import award_victory
 from catalog.stats import attack_stats
 from core.management_api import StateConflict
-from inventory.models import ARMOR, BAG, HANDS, POCKETS, SPELLBOOK, InventoryItem
-from inventory.rules import move_plan, playable_snapshot
+from inventory.models import ARMOR, HANDS, POCKETS, SPELLBOOK, InventoryItem
+from inventory.rules import bag_capacity, is_bag, move_plan, playable_snapshot
 from inventory.services import get_items
 from inventory.trade import receive_reward, wallet
 
@@ -54,7 +54,7 @@ def equipment(items: list[InventoryItem], progress: Progress) -> dict[str, Any]:
                 **option, **magic.traits(item), "slot": entry.slot, "speed": 0, "value": item["damage"],
                 "stat": "intellect", "bonus": stats["intellect"],
             })
-        if entry.slot in (*POCKETS, *BAG) and item["category"] == ItemCategory.CONSUMABLE:
+        if (entry.slot in POCKETS or is_bag(entry.slot)) and item["category"] == ItemCategory.CONSUMABLE:
             resource = "mana" if effect(item, "mana") > 0 else "health"
             amount = effect(item, resource)
             if amount > 0:
@@ -72,7 +72,8 @@ def equipment(items: list[InventoryItem], progress: Progress) -> dict[str, Any]:
     }
 
 
-def _swaps(items: list[InventoryItem], *, weapons_only: bool = False):
+def _swaps(items: list[InventoryItem], strength: int, *, weapons_only: bool = False):
+    bag_slots = bag_capacity(strength)
     held = [item for item in items if item.slot in HANDS]
     for pocket in items:
         if pocket.slot not in POCKETS or pocket.snapshot["category"] not in (
@@ -83,15 +84,15 @@ def _swaps(items: list[InventoryItem], *, weapons_only: bool = False):
             continue
         for hand in held:
             try:
-                plan = move_plan(items, pocket, hand.slot)
+                plan = move_plan(items, pocket, hand.slot, bag_slots)
             except StateConflict:
                 continue
             # Не оставляем бойца без оружия, если двуручный лук уйдёт в рюкзак.
-            if plan[hand] in BAG and pocket.snapshot["category"] != ItemCategory.WEAPON:
+            if is_bag(plan[hand]) and pocket.snapshot["category"] != ItemCategory.WEAPON:
                 continue
             yield {
                 "item_id": pocket.pk, "hand_id": hand.pk, "incoming": pocket.snapshot["name"],
-                "outgoing": hand.snapshot["name"], "to_bag": plan[hand] in BAG,
+                "outgoing": hand.snapshot["name"], "to_bag": is_bag(plan[hand]),
             }, plan
 
 
@@ -101,9 +102,10 @@ def hero(student_id: int, progress: Progress) -> dict[str, Any]:
     player["defense"] += progress.battle.get("guard", 0)
     return {
         **player, **wallet(student_id),
-        "tent_id": next((entry.pk for entry in items if entry.slot in BAG and entry.snapshot["category"] == "TENT"), None)
+        "tent_id": next((entry.pk for entry in items if is_bag(entry.slot) and entry.snapshot["category"] == "TENT"), None)
         if not progress.battle and not progress.tent_day else None,
-        "swaps": [swap for swap, _ in _swaps(items)] if progress.battle and not progress.respawn_pending else [],
+        "swaps": [swap for swap, _ in _swaps(items, player["strength"])]
+        if progress.battle and not progress.respawn_pending else [],
     }
 
 
@@ -131,10 +133,24 @@ def engage(
     progress: Progress, monster: MonsterTemplate, home: int, *, monster_first: bool = False,
 ) -> bool:
     """Начинает тот, кто вошёл в клетку. Возвращает True при гибели игрока."""
+    dead = begin_battle(progress, monster, home, prepare_fighter(progress), monster_first=monster_first)
+    if dead:
+        _defeat(progress)
+    return dead
+
+
+def prepare_fighter(progress: Progress) -> dict[str, Any]:
     items = get_items(progress.student_id)
     player = equipment(items, progress)
-    if not player["weapons"] and not any(_swaps(items, weapons_only=True)):
+    if not player["weapons"] and not any(_swaps(items, player["strength"], weapons_only=True)):
         raise StateConflict("Для боя сначала возьми оружие в руку в разделе «Рюкзак».")
+    return player
+
+
+def begin_battle(
+    progress: Progress, monster: MonsterTemplate, home: int, player: dict, *, monster_first: bool,
+) -> bool:
+    """Разыграть засаду. Состояние врага нужно пережившим её напарникам."""
     memory = _memory(monster, progress)
     chances = tactics.probabilities(monster, memory, player, {"health": monster.health})
     progress.battle = {
@@ -146,8 +162,6 @@ def engage(
     progress.battle = _current_battle(monster, progress)
     dead = _enemy_turn(progress, monster, player, memory)
     _remember(monster, progress, memory)
-    if dead:
-        _defeat(progress)
     return dead
 
 
@@ -285,6 +299,8 @@ def _enemy_turn(
         # После снятия брони с бонусом HP интерфейс оставляет герою 1 HP.
         # Старые раны сами по себе не смертельны при промахе, лечении или блоке.
         if attack.effect not in (AttackEffect.HEAL, AttackEffect.DEFENSE) and benefit and progress.wounds >= player["max_health"]:
+            # В отряде бой продолжается, но ход противника уже закончился.
+            battle["enemy_effects"] = reflected + [c for c in active if c in magic.ENEMY_LUCK]
             return True
         if budget:
             index = tactics.choose(tactics.probabilities(monster, memory, player, battle, budget))
@@ -302,7 +318,7 @@ def _enemy_turn(
     return False
 
 
-def _victory(progress: Progress, monster: MonsterTemplate) -> str:
+def record_victory(progress: Progress, monster: MonsterTemplate) -> MonsterReward:
     # Назначение уже заблокировано в play(). Даже у одинаковых мимиков
     # независимый запас оружия, общий для группы и привязанный к исходной клетке.
     assignment = progress.assignment
@@ -315,6 +331,11 @@ def _victory(progress: Progress, monster: MonsterTemplate) -> str:
         # Даже если победитель оставит находку, этот мимик уже отдал оружие.
         assignment.looted_mimics.append(home)
         assignment.save(update_fields=["looted_mimics"])
+    return reward
+
+
+def _victory(progress: Progress, monster: MonsterTemplate) -> str:
+    reward = record_victory(progress, monster)
     progress.battle = {}
     progress.log.append(f"Победа над противником «{monster.name}»!")
     if reward.points:
@@ -333,7 +354,7 @@ def respawn(progress: Progress) -> None:
     progress.battle = {}
     progress.wounds = 0
     progress.mana_spent = 0
-    progress.position = progress.checkpoint if progress.checkpoint is not None else progress.visited[0]
+    progress.arrive(progress.checkpoint if progress.checkpoint is not None else progress.visited[0])
     progress.facing = "UP"
     place = "к сохранённому костру" if progress.checkpoint is not None else "на старт"
     progress.log = [f"Ты вернулся {place} с полным здоровьем."]
@@ -366,6 +387,19 @@ def fight(
     progress: Progress, monster: MonsterTemplate | None, action: str,
     item_id: int | None, hand_id: int | None, *, metrics: PilotCounters | None = None,
 ) -> str:
+    event = resolve_action(progress, monster, action, item_id, hand_id, metrics=metrics)
+    if event == "VICTORY":
+        return _victory(progress, monster)
+    if event == "DEATH":
+        _defeat(progress)
+    return event
+
+
+def resolve_action(
+    progress: Progress, monster: MonsterTemplate | None, action: str,
+    item_id: int | None, hand_id: int | None, *, metrics: PilotCounters | None = None,
+) -> str:
+    """Выполнить команду и ответ врага. Награду и поражение оформляет вызывающий код."""
     if action != "USE" and not monster:
         raise StateConflict("На этой клетке нет противника.")
     if action in ("DODGE", "FLEE", "CAST") and not progress.battle:
@@ -410,7 +444,7 @@ def fight(
             charged = magic.pay(progress, player, weapon, required=casting)
             if _hit(progress, monster, player, weapon, memory, charged):
                 _remember(monster, progress, memory)
-                return _victory(progress, monster)
+                return "VICTORY"
     elif action == "DODGE":
         if progress.battle["dodging"]:
             raise StateConflict("В этом раунде ты уже готов уклониться.")
@@ -435,7 +469,7 @@ def fight(
         progress.log.append(f"{shield['name']} · защита +{shield['value']} на следующий ход противника.")
     elif action == "SWAP":
         exchange = next((
-            (swap, plan) for swap, plan in _swaps(items)
+            (swap, plan) for swap, plan in _swaps(items, player["strength"])
             if swap["item_id"] == item_id and swap["hand_id"] == hand_id
         ), None)
         if not exchange:
@@ -483,9 +517,6 @@ def fight(
             dead = _enemy_turn(progress, monster, player, memory)
         if not dead and progress.battle["health"] <= 0:
             _remember(monster, progress, memory)
-            return _victory(progress, monster)
+            return "VICTORY"
     _remember(monster, progress, memory)
-    if dead:
-        _defeat(progress)
-        return "DEATH"
-    return action
+    return "DEATH" if dead else action

@@ -196,12 +196,27 @@ class GroupGrantTests(TestCase):
         detail = client.get(self.url).json()
         self.assertEqual([row["id"] for row in detail["students"]], [self.student.pk])
         self.assertIsNone(detail["assignments"][0]["winner"])
+        self.assertEqual(detail["assignments"][0]["winners"], [])
         self.assertEqual(detail["assignments"][0]["progress"], [])
         positions = f"{self.url}mazes/{board.pk}/positions/?assignment_id={game.pk}"
         self.assertEqual([row["id"] for row in client.get(positions).json()["students"]], [self.student.pk])
         self.assertEqual(client.get(positions + f"&student_id={former.pk}").status_code, 404)
         self.assertEqual(client.delete(f"{self.url}students/{former.pk}/").status_code, 404)
         self.assertEqual(self.client.get(self.url).json()["assignments"][0]["winner"], former.username)
+
+    def test_shared_win_keeps_all_names_for_admin_and_respects_teacher_role_filter(self):
+        teammate = account("teammate", "STUDENT")
+        Membership.objects.create(group=self.group, student=teammate)
+        game = Assignment.objects.create(group=self.group, maze=maze(MazeStatus.IN_USE), won_at=timezone.now())
+        game.winners.add(teammate, self.student)
+        teacher = bearer_client(self.teacher)
+        names = [self.student.username, teammate.username]
+        self.assertEqual(teacher.get(self.url).json()["assignments"][0]["winners"], names)
+        User.objects.filter(pk=teammate.pk).update(role=self.teacher.role)
+        visible = teacher.get(self.url).json()["assignments"][0]
+        self.assertEqual(visible["winners"], [self.student.username])
+        self.assertIsNone(visible["winner"])
+        self.assertEqual(self.client.get(self.url).json()["assignments"][0]["winners"], names)
 
     def test_teacher_invite_finds_only_active_students_and_no_user_directory(self):
         client = bearer_client(self.teacher)

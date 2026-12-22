@@ -86,9 +86,11 @@ def update_avatar_settings(
 def _revoke_group_access(user: User) -> None:
     # При возврате роли старые группы и приглашения не должны открываться снова.
     from expeditions.models import GroupInvitation, StudyGroup
+    from expeditions.squads import remove_member
 
     StudyGroup.objects.filter(teacher=user).update(teacher=None)
     GroupInvitation.objects.filter(Q(teacher=user) | Q(student=user)).delete()
+    remove_member(None, user.pk)
 
 
 @transaction.atomic

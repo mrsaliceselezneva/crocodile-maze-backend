@@ -10,7 +10,7 @@ from django.utils.timezone import now
 from catalog.models import ItemTemplate, MonsterReward, MonsterTemplate
 from catalog.rewards import award_victory
 from core.management_api import StateConflict
-from expeditions.models import Membership, Progress, StudyGroup
+from expeditions.models import Membership, Progress, StudentStats, StudyGroup
 from expeditions.test_game import assign
 from users.models import Role, User
 from users.testing import RoleTransactionTestCase
@@ -156,6 +156,40 @@ class TradeTests(TestCase):
         with self.assertRaises(StateConflict):
             trade(self.progress, "BUY", 0, self.time)
         self.assertEqual(wallet(self.owner)["coins"], 12)
+
+    def test_bonus_slots_take_purchase_reward_and_pending_loot_in_order(self) -> None:
+        get_items(self.owner)
+        inventory = self.player.inventory
+        Inventory.objects.filter(pk=self.owner).update(coins=10)
+        for slot in ("bag_1", "bag_2", "bag_3"):
+            inventory.items.create(slot=slot, snapshot=POTION)
+        stats = StudentStats.objects.create(student=self.player, strength=10)
+        merchant(self.progress, self.time)
+        trade(self.progress, "BUY", 0, self.time)
+        self.assertEqual(inventory.items.get(slot="bag_4").snapshot, POTION)
+        with self.assertRaises(StateConflict):
+            trade(self.progress, "BUY", 0, self.time)
+        self.assertEqual(wallet(self.owner)["coins"], 6)
+
+        Membership.objects.create(student=self.player, group=self.progress.assignment.group)
+        sword = ItemTemplate.objects.create(
+            name="Меч", category="WEAPON", damage=1, is_equippable=True, equipment_slot="hands",
+        )
+        stats.strength = 20
+        stats.save(update_fields=["strength"])
+        for _ in range(2):
+            reward = MonsterReward.objects.create(
+                player=self.player, victory_id=uuid4(), monster_id=1, monster_name="Феникс",
+                coins=1, item_id=sword.pk, item_name=sword.name,
+            )
+            receive_reward(self.owner, reward, progress=self.progress)
+        self.assertEqual(inventory.items.get(slot="bag_5").snapshot["id"], sword.pk)
+        pending = inventory.pending.get()
+        stats.strength = 30
+        stats.save(update_fields=["strength"])
+        resolve_loot(self.owner, pending, "TAKE", [])
+        self.assertEqual(inventory.items.get(slot="bag_6").snapshot["id"], sword.pk)
+        self.assertFalse(inventory.pending.exists())
 
     def test_legacy_accessories_are_hidden_and_not_tradable(self) -> None:
         get_items(self.owner)

@@ -60,7 +60,7 @@ class ActionIntegrityTests(TestCase):
         second = arena(self.group)
         self.assertEqual(act(self.client, second, **dict(self.attack, revision=0)).status_code, 409)
         self.game.winner = student("winner", self.group)
-        self.game.won_at = timezone.now() - timedelta(days=1)
+        self.game.won_at = timezone.now() - timedelta(days=2)
         self.game.save(update_fields=["winner", "won_at"])
         self.assertEqual(act(self.client, self.game, **self.attack).status_code, 409)
         state = self.client.get(path(self.game)).json()

@@ -17,7 +17,7 @@ from users.serializers import DetailErrorSerializer
 
 from .models import InventoryItem
 from .serializers import DiscardSerializer, InventorySerializer, MoveSerializer
-from .services import discard_item, get_items, in_combat, move_item
+from .services import discard_item, get_items, in_combat, move_item, player_bag_slots
 
 PLAYER_ERRORS = {
     401: ACCESS_ERRORS[401],
@@ -26,7 +26,7 @@ PLAYER_ERRORS = {
 
 
 def inventory_response(request: Request, items: list[InventoryItem]) -> Response:
-    data = {"items": items}
+    data = {"items": items, "bag_slots": player_bag_slots(request.user.pk)}
     if in_combat(request.user.pk):
         data["in_battle"] = True
     return Response(InventorySerializer(data, context={"request": request, **data}).data)
