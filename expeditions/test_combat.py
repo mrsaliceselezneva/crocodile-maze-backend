@@ -514,9 +514,12 @@ class CombatTests(TestCase):
         boundary = datetime(2026, 12, 31, 20, tzinfo=UTC)
         clock.return_value = boundary - timedelta(seconds=1)
         self.enemy.attacks.update(value=5, speed=1)
-        self.fight()
+        StudentStats.objects.create(student=self.student, intellect=20)
+        before = self.fight()
+        self.assertEqual([cell["index"] for cell in before["memory"]], [0, 3, 4])
         state = self.act()
         self.assertEqual(state["event"], "DEATH")
+        self.assertEqual(state["memory"], [{"index": 4, "path": 0}])
         self.assertTrue(state["respawn_pending"])
         self.assertEqual((state["position"], state["hero"]["health"], state["directions"]), (4, 0, []))
         self.assertIsNone(state["battle"])
@@ -533,6 +536,9 @@ class CombatTests(TestCase):
         self.assertEqual(state["facing"], "UP")
         self.assertEqual(self.client.get(self.url).json()["facing"], "UP")
         self.assertEqual((state["position"], state["checkpoint"], state["hero"]["health"]), (3, 3, 5))
+        self.assertEqual(state["memory"], [{"index": 3, "path": 0}])
+        self.assertEqual(state["visited"], before["visited"])
+        self.assertEqual(state["hero"]["intellect"], 20)
         self.assertFalse(state["camp_pending"])
         self.assertFalse(self.client.get(self.url).json()["camp_pending"])
         self.assertEqual((state["moves"], state["steps"]), (2, 18))
@@ -546,7 +552,9 @@ class CombatTests(TestCase):
         ready = self.client.get(self.url).json()
         self.assertIsNone(ready["movement_locked_until"])
         self.assertIn("RIGHT", ready["directions"])
-        self.assertEqual(self.go("RIGHT")["battle"]["health"], 5)
+        again = self.go("RIGHT")
+        self.assertEqual(again["battle"]["health"], 5)
+        self.assertEqual(again["memory"], [{"index": 3, "path": 8}, {"index": 4, "path": 4}])
 
     @patch("expeditions.game.current_time")
     def test_lock_follows_student_across_maps_and_late_confirmation_does_not_extend_it(self, clock):
@@ -574,6 +582,7 @@ class CombatTests(TestCase):
         self.assertEqual(move(self.client, second).status_code, 200)
 
     def test_death_before_first_camp_returns_to_start_including_last_step(self):
+        StudentStats.objects.create(student=self.student, intellect=20)
         maze = self.game.maze
         maze.placements = [cell for cell in maze.placements if cell["type"] != "CAMP"]
         maze.save(update_fields=["placements"])
@@ -581,8 +590,12 @@ class CombatTests(TestCase):
         StepBalance.objects.filter(student=self.student).update(steps=2)
         self.fight()
         self.assertTrue(self.act()["respawn_pending"])
+        # Поражение до обновления могло оставить старый маршрут до подтверждения.
+        Progress.objects.filter(student=self.student).update(trail=[[0, 1], [3, 10], [4, 4]])
         end = self.act("RESPAWN")
         self.assertEqual((end["position"], end["cell"], end["steps"]), (0, "START", 0))
+        self.assertEqual(end["memory"], [{"index": 0, "path": 0}])
+        self.assertEqual(self.client.get(self.url).json()["memory"], end["memory"])
         self.assertEqual(end["facing"], "UP")
         self.assertIsNone(end["checkpoint"])
         self.assertEqual(end["visited"], [0, 3, 4])

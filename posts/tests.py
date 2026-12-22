@@ -40,6 +40,7 @@ class PostTests(TestCase):
             import_module("posts.migrations.0017_extra_day_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0018_squad_victory_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0019_stat_bonuses_rules").update_rules(apps, connection.schema_editor())
+            import_module("posts.migrations.0020_turn_and_memory_rules").update_rules(apps, connection.schema_editor())
         cls.users = {
             code: User.objects.create_user(username=code.lower(), role=Role.objects.get(code=code))
             for code in ("STUDENT", "TEACHER", "ADMIN", "GUEST")
@@ -57,7 +58,7 @@ class PostTests(TestCase):
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
             self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
-            self.assertEqual(rules["revision"], 17)
+            self.assertEqual(rules["revision"], 18)
             for detail in (
                 "Если отряды включены, видны аватары всех на твоей клетке.",
                 "Нажми на аватар, чтобы узнать хендл и пригласить свободного игрока в отряд.",
@@ -69,10 +70,12 @@ class PostTests(TestCase):
                 "Пройденный путь зелёный, развилки бледно-зелёные.",
                 "В книге четыре ячейки", "Заклинания тратят ману без затрат действий",
                 "Страх запрещает атаку на одно действие", "«Пропустить ход» можно сразу",
+                "После быстрой карты можно «Пропустить оставшийся ход».",
                 "место шлема или ботинок", "Критическая удача даёт тебе 20",
                 "Для маны так же", "Отдельно выпадает один свиток",
                 "бесплатно вернёшься с полным запасом здоровья и маны",
-                "Шаги, вещи, награды и разведанные проходы сохранятся.",
+                "Шаги, вещи, награды и интеллект сохранятся.",
+                "Мини-карта покажет только твою клетку.",
                 "С момента поражения до ближайшей полуночи нельзя ходить ни на одной карте.",
                 "Если нажмёшь кнопку после полуночи, сможешь ходить сразу.",
                 "Если первым финиширует отряд, победа засчитывается каждому его участнику.",
@@ -105,6 +108,8 @@ class PostTests(TestCase):
             for outdated in ("по Москве", "московск", "местному времени", "UTC", "всё же войти", "свой бой"):
                 self.assertNotIn(outdated, rules["body"])
             self.assertNotIn("двух зелий здоровья и трёх случайных предметов", rules["body"])
+            self.assertNotIn("«Завершить ход»", rules["body"])
+            self.assertNotIn("разведанные проходы сохранятся", rules["body"])
             self.assertIn("одну ячейку, стоит 4 золотых и восстанавливает 2 единицы здоровья", rules["body"])
             self.assertIn("две ячейки рюкзака, стоит 8 золотых и восстанавливает 5 единиц здоровья", rules["body"])
             self.assertIn("оружие, броня или щиты, торговец трижды выбирает", rules["body"])
@@ -180,6 +185,7 @@ class PostTests(TestCase):
             (14, "0016_defeat_rules", "0017_extra_day_rules"),
             (15, "0017_extra_day_rules", "0018_squad_victory_rules"),
             (16, "0018_squad_victory_rules", "0019_stat_bonuses_rules"),
+            (17, "0019_stat_bonuses_rules", "0020_turn_and_memory_rules"),
         ):
             migration = import_module(f"posts.migrations.{current}")
             seed = import_module(f"posts.migrations.{previous}").RULES.strip()
@@ -208,7 +214,7 @@ class PostTests(TestCase):
             "0004_update_rules", "0005_combat_rules", "0006_game_rules",
             "0007_shared_encounters", "0008_merchant_rules", "0009_progression_rules", "0010_adventure_rules", "0011_group_loot_rules",
             "0012_dragon_hoard", "0013_dragon_logo", "0014_boss_rules", "0015_magic_rules", "0016_defeat_rules",
-            "0017_extra_day_rules", "0018_squad_victory_rules", "0019_stat_bonuses_rules",
+            "0017_extra_day_rules", "0018_squad_victory_rules", "0019_stat_bonuses_rules", "0020_turn_and_memory_rules",
         ):
             import_module(f"posts.migrations.{name}").update_rules(apps, connection.schema_editor())
             self.assertFalse(Post.objects.exists())

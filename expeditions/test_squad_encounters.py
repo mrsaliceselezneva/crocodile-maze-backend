@@ -12,7 +12,7 @@ from inventory.trade import receive_reward
 from users.models import Role, User
 from users.testing import bearer_client
 
-from .models import Progress, Squad, StudyGroup
+from .models import Progress, Squad, StudentStats, StudyGroup
 from .test_game import assign, path, start, student
 from .test_patrol import board, instance
 
@@ -150,6 +150,25 @@ class SquadEncounterTests(TestCase):
         self.assertIsNone(self.state(self.bob)["movement_locked_until"])
         self.assertEqual(self.hit(self.bob)["hero"]["coins"], 5)
         self.post(self.alice, "move", direction="RIGHT", status=409)
+
+    def test_defeat_clears_only_the_fallen_members_map_memory(self):
+        for player in self.clients:
+            StudentStats.objects.create(student=player, intellect=10)
+        self.attack.value = 7
+        self.attack.save()
+        self.join(self.eve)
+        self.enter()
+        self.post(self.eve, "squad", action="CONFIRM")
+        route = [{"index": 0, "path": 8}, {"index": 1, "path": 4}]
+        self.assertEqual(self.state(self.alice)["memory"], route)
+
+        self.assertEqual(self.hit(self.alice)["event"], "DEATH")
+        self.assertEqual(Progress.objects.get(assignment=self.game, student=self.alice).trail, [])
+        returned = self.post(self.alice, "action", action="RESPAWN")
+        self.assertEqual(returned["memory"], [{"index": 0, "path": 0}])
+        self.assertEqual(self.state(self.alice)["memory"], returned["memory"])
+        for survivor in (self.bob, self.eve):
+            self.assertEqual(self.state(survivor)["memory"], route)
 
     def test_lethal_patrol_ambush_targets_proposer_and_survivor_finishes_at_patrol_position(self):
         self.enemy.intelligence, self.enemy.radius, self.enemy.health = "SMART", 2, 2

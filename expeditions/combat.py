@@ -347,6 +347,7 @@ def _victory(progress: Progress, monster: MonsterTemplate) -> str:
 def _defeat(progress: Progress) -> None:
     # Оставляем прохождение заблокированным до подтверждения, даже при перезагрузке.
     progress.battle = {"defeated": True}
+    progress.trail = []
     progress.log.append("Поражение.")
 
 
@@ -354,7 +355,10 @@ def respawn(progress: Progress) -> None:
     progress.battle = {}
     progress.wounds = 0
     progress.mana_spent = 0
-    progress.arrive(progress.checkpoint if progress.checkpoint is not None else progress.visited[0])
+    # Возврат не является шагом. Не добавляем в новую память клетку гибели
+    # и не восстанавливаем старый маршрут при подтверждении давнего поражения.
+    progress.position = progress.checkpoint if progress.checkpoint is not None else progress.visited[0]
+    progress.trail = []
     progress.facing = "UP"
     place = "к сохранённому костру" if progress.checkpoint is not None else "на старт"
     progress.log = [f"Ты вернулся {place} с полным здоровьем."]

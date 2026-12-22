@@ -65,7 +65,7 @@ class Progress(models.Model):
             self.visited.append(target)
 
     def memory(self, intellect: int, width: int) -> list[dict[str, int]]:
-        # При возврате после поражения не рисуем путь сквозь стены.
+        # При пустом маршруте (старт или возрождение) видна только текущая клетка.
         # Маски скрывают продолжение пути за пределами памяти героя.
         recent = dict(self.trail[-(1 + intellect // 10):])
         recent.setdefault(self.position, 0)
