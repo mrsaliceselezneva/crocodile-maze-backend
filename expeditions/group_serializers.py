@@ -34,6 +34,9 @@ class GroupRowSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     name = serializers.CharField()
     allow_squads = serializers.BooleanField()
+    creator = GroupPersonSerializer(
+        read_only=True, allow_null=True, help_text="Кто создал группу. При смене учителя сохраняется.",
+    )
     teacher = GroupPersonSerializer(allow_null=True)
     student_count = serializers.IntegerField()
     maze_count = serializers.IntegerField()

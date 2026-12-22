@@ -86,6 +86,16 @@ class AdminUserCreateSerializer(UserCreateSerializer, AdminProfileSerializer):
     role = admission_role_field()
 
 
+class DeleteUserSerializer(StrictSerializer):
+    """Данные из строки, по которой администратор открыл подтверждение."""
+
+    username = serializers.CharField(max_length=150, trim_whitespace=False)
+    role = serializers.ChoiceField(choices=Role.Code.choices)
+    registration_status = serializers.ChoiceField(
+        choices=User.RegistrationStatus.choices, allow_null=True,
+    )
+
+
 class AdmissionSerializer(StrictSerializer):
     role = admission_role_field()
 

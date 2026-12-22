@@ -101,7 +101,11 @@ def with_monsters() -> QuerySet[Maze]:
     rows = MazeMonster.objects.select_related("monster").only(
         "maze_id", "count", "monster__name", "monster__kind"
     ).order_by("monster_id")
-    return Maze.objects.prefetch_related(Prefetch("monsters", queryset=rows))
+    return Maze.objects.select_related("owner").only(
+        "owner__username", "owner__first_name", "owner__last_name",
+        "width", "height", "status", "generation", "min_path", "revision", "walls", "placements",
+        "path_length", "camps", "chests", "merchants",
+    ).prefetch_related(Prefetch("monsters", queryset=rows))
 
 
 def check_revision(maze: Maze, revision: int) -> None:

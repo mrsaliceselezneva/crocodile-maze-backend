@@ -45,7 +45,8 @@ class Progress(models.Model):
     battle = models.JSONField("Состояние боя", default=dict)
     log = models.JSONField("Последние события", default=list)
     visited = models.JSONField("Посещённые клетки", default=list)
-    trail = models.JSONField("Последние посещения и пройденные выходы", default=list)
+    # При откате кода прежняя версия создаёт прохождения без этого поля.
+    trail = models.JSONField("Последние посещения и пройденные выходы", default=list, db_default=[])
     finished_at = models.DateTimeField("Время финиша", null=True)
 
     def arrive(self, target: int, direction: str | None = None) -> None:

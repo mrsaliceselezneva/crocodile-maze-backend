@@ -429,7 +429,7 @@ class MonsterReward(models.Model):
 
     victory_id = models.UUIDField("Победа", primary_key=True, editable=False)
     player = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="monster_rewards"
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="monster_rewards"
     )
     monster_id = models.PositiveBigIntegerField("ID монстра")
     monster_name = models.CharField("Монстр", max_length=150)

@@ -14,7 +14,7 @@ class Migration(migrations.Migration):
             model_name="progress",
             name="trail",
             field=models.JSONField(
-                default=list, verbose_name="Последние посещения и пройденные выходы"
+                default=list, db_default=[], verbose_name="Последние посещения и пройденные выходы"
             ),
         ),
         migrations.AddField(

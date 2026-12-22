@@ -14,6 +14,11 @@ class AdminSchemaTests(SimpleTestCase):
                         self.assertEqual(operation["security"], [{"jwtAuth": []}])
                         self.assertTrue({"401", "403"} <= operation["responses"].keys())
         self.assertNotIn("delete", paths["/api/admin/users/{id}/"])
+        remove = paths["/api/admin/users/{id}/delete/"]["post"]
+        self.assertTrue({"204", "400", "403", "404", "409"} <= remove["responses"].keys())
+        self.assertTrue(remove["requestBody"]["required"])
+        confirmation = schema["components"]["schemas"]["DeleteUser"]
+        self.assertEqual(set(confirmation["required"]), {"username", "role", "registration_status"})
         for resource, page in (
             ("users", "UserPage"), ("items", "ItemPage"), ("monsters", "MonsterPage"),
         ):

@@ -12,6 +12,10 @@ from .game_rules import midnight
 class StudyGroup(models.Model):
     name = models.CharField("Название", max_length=150)
     allow_squads = models.BooleanField("Разрешить отряды", default=False, db_default=False)
+    creator = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, editable=False,
+        related_name="created_groups", verbose_name="Создатель",
+    )
     teacher = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="teaching_groups",
     )
@@ -65,7 +69,7 @@ class Assignment(models.Model):
     ended_at = models.DateTimeField("Снят", null=True)
     # Старые версии читают и записывают это поле для одиночных побед.
     winner = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, related_name="solo_won_assignments"
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="solo_won_assignments"
     )
     winners = models.ManyToManyField(
         settings.AUTH_USER_MODEL, through="AssignmentWin", related_name="won_assignments",
@@ -116,7 +120,7 @@ class AssignmentWin(models.Model):
     """Личная победа сохраняется после роспуска отряда и выхода из группы."""
 
     assignment = models.ForeignKey(Assignment, on_delete=models.CASCADE)
-    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
 
     class Meta:
         constraints = [
@@ -182,7 +186,7 @@ class StepGrant(models.Model):
     request_id = models.UUIDField("Идентификатор начисления", primary_key=True)
     group = models.ForeignKey(StudyGroup, on_delete=models.SET_NULL, null=True)
     student = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="step_grants"
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="step_grants"
     )
     administrator = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="issued_step_grants"

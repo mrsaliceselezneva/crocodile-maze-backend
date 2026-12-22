@@ -5,6 +5,7 @@ from django.db import connection
 from django.test import Client, TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
 
 from .models import Role, User, UserAvatar
 from .testing import bearer_client
@@ -19,7 +20,7 @@ CREATE = {
     "password": PASSWORD,
 }
 ROLE_ACTIONS = ("approve", "make-teacher", "make-student", "return-to-guest")
-ACTIONS = (*ROLE_ACTIONS, "block", "unblock", "set-password")
+ACTIONS = (*ROLE_ACTIONS, "block", "unblock", "set-password", "delete")
 
 
 class UserManagementTests(TestCase):
@@ -261,7 +262,7 @@ class UserManagementTests(TestCase):
         self.student.refresh_from_db()
         self.assertTrue(self.student.check_password(PASSWORD))
 
-    def test_edit_preserves_avatar_and_delete_is_disabled(self) -> None:
+    def test_edit_preserves_avatar_and_unconfirmed_delete_is_disabled(self) -> None:
         before = UserAvatar.objects.values().get(user=self.student)
         patch = self.client.patch(self.detail, {"first_name": "Алиса"}, content_type=JSON)
         self.assertEqual(patch.status_code, 200)
@@ -273,6 +274,57 @@ class UserManagementTests(TestCase):
         self.assertEqual(self.client.delete(self.detail).status_code, 405)
         self.assertEqual(User.objects.values(*update).get(pk=self.student.pk), update)
         self.assertEqual(UserAvatar.objects.values().get(user=self.student), before)
+
+    def delete_account(self, user: User, **changes: Any):
+        body = {
+            "username": user.username, "role": user.role.code,
+            "registration_status": user.registration_status, **changes,
+        }
+        return self.client.post(f"{USERS}{user.pk}/delete/", body, content_type=JSON)
+
+    def test_delete_ends_sessions_removes_avatar_and_releases_handle(self) -> None:
+        tokens = self.login_student(PASSWORD)
+        outstanding = list(OutstandingToken.objects.filter(user=self.student).values_list("pk", flat=True))
+        self.assertTrue(outstanding)
+        response = self.delete_account(self.student)
+        self.assertEqual((response.status_code, response.content), (204, b""))
+        self.assertFalse(OutstandingToken.objects.filter(pk__in=outstanding).exists())
+        self.assertFalse(UserAvatar.objects.filter(user=self.student).exists())
+        self.assertEqual(self.client.get(self.detail).status_code, 404)
+        self.assertEqual(self.delete_account(self.student).status_code, 404)
+        self.assert_login_denied(PASSWORD)
+        replacement = self.client.post(USERS, {**CREATE, "username": self.student.username}, content_type=JSON)
+        self.assertEqual(replacement.status_code, 201)
+        self.assertNotEqual(replacement.json()["id"], self.student.pk)
+        self.assert_revoked(tokens)
+
+    def test_delete_cannot_remove_administrators_or_django_staff(self) -> None:
+        for account in (
+            self.admin,
+            User.objects.create_user(username="admin2", role=self.admin.role),
+            User.objects.create_user(username="staff", role=self.student.role, is_staff=True),
+            User.objects.create_user(username="root", role=self.student.role, is_superuser=True),
+        ):
+            with self.subTest(user=account.username):
+                self.assertEqual(self.delete_account(account).status_code, 403)
+                self.assertTrue(User.objects.filter(pk=account.pk).exists())
+
+    def test_delete_rejects_incomplete_or_stale_confirmation(self) -> None:
+        self.assertEqual(self.client.post(self.detail + "delete/", {}, content_type=JSON).status_code, 400)
+        self.assertEqual(self.delete_account(self.student, force=True).status_code, 400)
+        for stale in ({"username": "Pupil"}, {"role": "TEACHER"}, {"registration_status": "REJECTED"}):
+            with self.subTest(stale=stale):
+                self.assertEqual(self.delete_account(self.student, **stale).status_code, 409)
+        self.assertTrue(User.objects.filter(pk=self.student.pk).exists())
+        self.client.post(f"{USERS}{self.guest.pk}/approve/")
+        self.assertEqual(self.delete_account(self.guest).status_code, 409)
+        self.guest.refresh_from_db()
+        self.assertEqual(self.guest.role.code, "STUDENT")
+
+    def test_delete_both_open_and_rejected_applications(self) -> None:
+        for applicant in (self.guest, self.rejected):
+            self.assertEqual(self.delete_account(applicant).status_code, 204)
+        self.assertEqual(self.page(role="GUEST")["count"], 0)
 
     def test_role_changes_are_conditional_and_keep_avatar(self) -> None:
         url = f"{USERS}{self.guest.pk}/"

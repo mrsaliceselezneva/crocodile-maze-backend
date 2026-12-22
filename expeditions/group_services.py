@@ -142,7 +142,8 @@ def describe_group(group: StudyGroup, *, students_only: bool = False) -> dict[st
         assignment.winner_names = [assignment.winner_name] if assignment.winner_name else []
     load_squad_winners(assignments, students_only=students_only)
     return {
-        "id": group.pk, "name": group.name, "teacher": group.teacher, "allow_squads": group.allow_squads,
+        "id": group.pk, "name": group.name, "creator": group.creator, "teacher": group.teacher,
+        "allow_squads": group.allow_squads,
         "invitations": pending_invitations().filter(group=group).select_related("student").only(
             "student__username", "student__first_name", "student__last_name",
         ),

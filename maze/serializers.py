@@ -3,7 +3,7 @@ from typing import Any
 from rest_framework import serializers
 
 from core.management_api import AdminPageSerializer, StrictSerializer
-from users.models import Role
+from users.models import Role, User
 from users.serializers import PositivePageField
 
 from .limits import MAX_CELLS, MAX_SIDE, MIN_SIDE
@@ -144,8 +144,18 @@ class MazeMonsterSerializer(MonsterCountSerializer):
     name = serializers.CharField(source="monster.name")
 
 
+class MazeCreatorSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = User
+        fields = ("id", "username", "first_name", "last_name")
+        read_only_fields = fields
+
+
 class MazeRowSerializer(serializers.ModelSerializer):
     code = serializers.CharField(read_only=True)
+    creator = MazeCreatorSerializer(
+        source="owner", read_only=True, allow_null=True, help_text="Кто создал эту карту или её копию.",
+    )
     can_edit = serializers.SerializerMethodField(
         help_text="Владелец или администратор. Для IN_USE доступно только копирование и чтение.",
     )
@@ -167,7 +177,7 @@ class MazeRowSerializer(serializers.ModelSerializer):
     class Meta:
         model = Maze
         fields = (
-            "id", "code", "can_edit", "revision", "status", "width", "height", "path_length",
+            "id", "code", "creator", "can_edit", "revision", "status", "width", "height", "path_length",
             "camps", "chests", "merchants", "monsters", "mimics",
         )
         read_only_fields = fields
