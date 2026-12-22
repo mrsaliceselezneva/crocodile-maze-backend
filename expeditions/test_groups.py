@@ -79,6 +79,7 @@ class GroupApiTests(TestCase):
         created = self.post(GROUPS, {"name": "  Первая группа  "}, 201)
         self.assertEqual(created, {
             "id": created["id"], "name": "Первая группа", "students": [], "assignments": [],
+            "creator": {"id": self.admin.pk, "username": "admin", "first_name": "", "last_name": ""},
             "student_count": 0, "maze_count": 0, "teacher": None, "invitations": [],
         })
         url = f"{GROUPS}{created['id']}/"
@@ -93,6 +94,7 @@ class GroupApiTests(TestCase):
         page = self.client.get(GROUPS, {"page": 2, "page_size": 1}).json()
         self.assertEqual(page, {"count": 2, "results": [{
             "id": self.group.pk, "name": "Вторник", "student_count": 0, "maze_count": 0, "teacher": None,
+            "creator": None,
         }]})
         self.assertEqual(self.client.get(GROUPS, {"page": 0}).status_code, 400)
         self.assertEqual(self.client.delete(url).status_code, 204)
@@ -522,6 +524,10 @@ class GroupApiTests(TestCase):
     def test_schema_includes_only_group_operations(self) -> None:
         schema = SchemaGenerator().get_schema(public=True)
         assert schema is not None
+        models = schema["components"]["schemas"]
+        for model in ("GroupRow", "GroupDetail"):
+            self.assertTrue(models[model]["properties"]["creator"]["readOnly"])
+        self.assertNotIn("creator", models["GroupWrite"]["properties"])
         paths = schema["paths"]
         self.assertEqual(set(paths[GROUPS]), {"post", "get"})
         self.assertEqual(set(paths[GROUPS + "{id}/"]), {"patch", "get", "delete"})

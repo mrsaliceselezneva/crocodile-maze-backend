@@ -511,6 +511,7 @@ class MazeApiTests(TestCase):
             self.assertIn("mimics", models[model]["required"])
             self.assertIn("can_edit", models[model]["required"])
             self.assertTrue(models[model]["properties"]["can_edit"]["readOnly"])
+            self.assertTrue(models[model]["properties"]["creator"]["readOnly"])
         self.assertNotIn("objects", models["MazeRow"]["properties"])
         self.assertEqual(set(models["MazeLayout"]["required"]), {"width", "height", "walls", "objects"})
 

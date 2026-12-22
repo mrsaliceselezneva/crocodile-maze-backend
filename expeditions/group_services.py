@@ -125,7 +125,7 @@ def describe_group(group: StudyGroup, *, students_only: bool = False) -> dict[st
         .order_by("id")
     )
     return {
-        "id": group.pk, "name": group.name, "teacher": group.teacher,
+        "id": group.pk, "name": group.name, "creator": group.creator, "teacher": group.teacher,
         "invitations": pending_invitations().filter(group=group).select_related("student").only(
             "student__username", "student__first_name", "student__last_name",
         ),

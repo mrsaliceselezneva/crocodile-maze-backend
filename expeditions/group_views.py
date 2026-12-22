@@ -57,8 +57,9 @@ CHANGED = {200: GroupDetailSerializer, 400: INVALID, **DETAIL_ERRORS}
 )
 class GroupViewSet(AdminViewSet):
     permission_classes = [IsMazeEditor]
-    queryset = StudyGroup.objects.select_related("teacher").only(
+    queryset = StudyGroup.objects.select_related("teacher", "creator").only(
         "name", "teacher__username", "teacher__first_name", "teacher__last_name",
+        "creator__username", "creator__first_name", "creator__last_name",
     )
     serializer_class = GroupDetailSerializer
     list_serializer_class = GroupRowSerializer
@@ -92,6 +93,8 @@ class GroupViewSet(AdminViewSet):
         form = GroupWriteSerializer(data=request.data, partial=pk is not None)
         form.is_valid(raise_exception=True)
         changes = dict(form.validated_data)
+        if pk is None:
+            changes["creator"] = request.user
         if request.user.role.code == Role.Code.TEACHER:
             if "teacher_id" in changes:
                 raise PermissionDenied("Назначить учителя может только администратор.")

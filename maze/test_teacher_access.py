@@ -20,7 +20,9 @@ class TeacherMazeTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         teacher = Role.objects.get(code="TEACHER")
-        cls.teacher = User.objects.create_user(username="teacher", role=teacher)
+        cls.teacher = User.objects.create_user(
+            username="teacher", first_name="Анна", last_name="Соколова", role=teacher,
+        )
         cls.other = User.objects.create_user(username="other", role=teacher)
         cls.admin = User.objects.create_user(username="admin", role=Role.objects.get(code="ADMIN"))
         cls.wolf = MonsterTemplate.objects.create(name="Волк", health=5, coins=1)
@@ -72,7 +74,11 @@ class TeacherMazeTests(TestCase):
         self.assertEqual(page["count"], 2)
         permissions = [(row["id"], row["can_edit"]) for row in page["results"]]
         self.assertCountEqual(permissions, [(ours, True), (foreign, False)])
-        self.assertFalse(self.client.get(f"{MAZES}{foreign}/").json()["can_edit"])
+        creators = {row["id"]: row["creator"]["id"] for row in page["results"]}
+        self.assertEqual(creators, {ours: self.teacher.pk, foreign: self.other.pk})
+        detail = self.client.get(f"{MAZES}{foreign}/").json()
+        self.assertFalse(detail["can_edit"])
+        self.assertEqual(detail["creator"]["id"], self.other.pk)
         self.assertEqual(self.client.get(MAZES, {"search": f"MZ-{private}"}).json()["count"], 0)
         self.assertEqual(self.client.get(f"{MAZES}{private}/").status_code, 404)
         for pk in (foreign, private):
@@ -106,18 +112,28 @@ class TeacherMazeTests(TestCase):
     def test_no_owner_spoofing_and_admin_can_manage_old_or_teacher_maps(self):
         pk = self.create(self.client, READY)
         url = f"{MAZES}{pk}/"
-        for change in ({"owner": self.other.pk}, {"owner_id": self.other.pk}, {"can_edit": True}):
+        for change in (
+            {"owner": self.other.pk}, {"owner_id": self.other.pk}, {"can_edit": True},
+            {"creator": {"id": self.other.pk}}, {"creator_id": self.other.pk},
+        ):
             payload = {**DRAFT, **change}
             self.assertEqual(self.client.post(MAZES, payload, content_type=JSON).status_code, 400)
             self.assertEqual(self.client.put(url, {**payload, "revision": 1}, content_type=JSON).status_code, 400)
-        self.assertEqual(self.admin_client.put(url, {**DRAFT, "revision": 1}, content_type=JSON).status_code, 200)
+        changed = self.admin_client.put(url, {**DRAFT, "revision": 1}, content_type=JSON)
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(changed.json()["creator"], {
+            "id": self.teacher.pk, "username": "teacher", "first_name": "Анна", "last_name": "Соколова",
+        })
         self.assertEqual(Maze.objects.get(pk=pk).owner_id, self.teacher.pk)
         copied = self.admin_client.post(url + "copy/", {"revision": 2}, content_type=JSON).json()
+        self.assertEqual(copied["creator"]["id"], self.admin.pk)
         self.assertEqual(Maze.objects.get(pk=copied["id"]).owner_id, self.admin.pk)
         self.assertEqual(self.client.get(f"{MAZES}{copied['id']}/").status_code, 404)
         Maze.objects.filter(pk=pk).update(owner=None)
         self.assertEqual(self.client.get(url).status_code, 404)
-        self.assertTrue(self.admin_client.get(url).json()["can_edit"])
+        legacy = self.admin_client.get(url).json()
+        self.assertTrue(legacy["can_edit"])
+        self.assertIsNone(legacy["creator"])
         self.assertEqual(self.admin_client.delete(url).status_code, 204)
 
     def test_owner_can_copy_in_use_but_cannot_change_or_delete_it(self):

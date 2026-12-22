@@ -2,12 +2,14 @@ from typing import Any
 
 from django.db import transaction
 from django.db.models import QuerySet
+from django.db.models.deletion import ProtectedError
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
+from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
 
 from core.management_api import (
     ACCESS_ERRORS,
@@ -22,6 +24,7 @@ from core.management_api import (
 from .management_serializers import (
     AdmissionSerializer,
     AdminUserCreateSerializer,
+    DeleteUserSerializer,
     ProfileEditSerializer,
     SetPasswordSerializer,
     UserDetailSerializer,
@@ -90,6 +93,39 @@ class UserManagementViewSet(AdminViewSet):
         if user.pk == self.request.user.pk:
             raise PermissionDenied("Нельзя менять собственную роль или блокировать свой аккаунт.")
         return user
+
+    @extend_schema(
+        summary="Удалить пользователя без возможности восстановления",
+        description=(
+            "Передайте точный хендл, роль и статус заявки из подтверждаемой строки. "
+            "Группы и лабиринты сохранятся, прохождения и рюкзак пользователя будут удалены. "
+            "Свою, административную или служебную учётную запись удалить нельзя."
+        ),
+        request=DeleteUserSerializer,
+        responses={400: INVALID, **ROLE_RESPONSES},
+    )
+    @action(detail=True, methods=["post"], url_path="delete")
+    @transaction.atomic
+    def delete_account(self, request: Request, pk: int) -> Response:
+        # AdminViewSet блокирует строку до завершения транзакции.
+        user = self.get_object()
+        if user.pk == request.user.pk or user.role.code == Role.Code.ADMIN or user.is_staff or user.is_superuser:
+            raise PermissionDenied("Нельзя удалить свой аккаунт, администратора или служебную учётную запись.")
+        data = DeleteUserSerializer(data=request.data)
+        data.is_valid(raise_exception=True)
+        if data.validated_data != {
+            "username": user.username,
+            "role": user.role.code,
+            "registration_status": user.registration_status,
+        }:
+            raise StateConflict("Хендл, роль или статус заявки изменились. Обновите список пользователей.")
+        try:
+            # Simple JWT по умолчанию оставляет записи токенов без владельца.
+            OutstandingToken.objects.filter(user=user).delete()
+            user.delete()
+        except ProtectedError as exc:
+            raise StateConflict("У аккаунта остались защищённые связи. Удаление отменено.") from exc
+        return Response(status=204)
 
     @extend_schema(
         summary="Принять гостя с открытой заявкой PENDING",

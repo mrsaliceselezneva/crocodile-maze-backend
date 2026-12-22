@@ -52,10 +52,12 @@ class GroupTeacherTests(TestCase):
         response = self.client.post(GROUPS, {"name": "Утро"}, content_type=JSON)
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["teacher"], person(self.teacher))
+        self.assertEqual(response.json()["creator"], person(self.teacher))
         url = f"{GROUPS}{response.json()['id']}/"
         created = self.manager.post(GROUPS, {"name": "День", "teacher_id": self.other.pk}, content_type=JSON)
         self.assertEqual(created.status_code, 201)
         self.assertEqual(created.json()["teacher"], person(self.other))
+        self.assertEqual(created.json()["creator"], person(self.admin))
         self.assertEqual(self.manager.get(GROUPS).json()["count"], 3)
         self.assertEqual(self.client.get(GROUPS).json()["count"], 2)
         self.assertEqual(self.client.get(GROUPS).json()["results"][0]["teacher"], person(self.teacher))
@@ -73,13 +75,27 @@ class GroupTeacherTests(TestCase):
         reassigned = self.manager.patch(url, {"teacher_id": self.other.pk}, content_type=JSON).json()
         self.assertEqual(reassigned, {**changed.json(), "teacher": person(self.other)})
         self.assertEqual(self.client.get(url).status_code, 404)
-        self.assertEqual(bearer_client(self.other).get(url).status_code, 200)
+        new_teacher = bearer_client(self.other)
+        self.assertEqual(new_teacher.get(url).json()["creator"], person(self.teacher))
+        [row] = new_teacher.get(GROUPS, {"search": "утро"}).json()["results"]
+        self.assertEqual(row["creator"], person(self.teacher))
+        self.assertEqual(row["teacher"], person(self.other))
         cleared = self.manager.patch(url, {"teacher_id": None}, content_type=JSON)
         self.assertIsNone(cleared.json()["teacher"])
+        self.assertEqual(cleared.json()["creator"], person(self.teacher))
         self.assertEqual(bearer_client(self.other).get(url).status_code, 404)
         self.assertEqual(self.client.get(GROUPS, {"search": "утро"}).json()["count"], 0)
         User.objects.filter(pk=self.other.pk).update(is_active=False)
         self.assertEqual(self.manager.patch(url, {"teacher_id": self.other.pk}, content_type=JSON).status_code, 400)
+
+    def test_group_creator_cannot_be_forged_or_inferred_from_teacher(self):
+        for field in ("creator", "creator_id"):
+            data = {"name": "Подмена", field: self.other.pk}
+            self.assertEqual(self.manager.post(GROUPS, data, content_type=JSON).status_code, 400)
+            self.assertEqual(self.manager.patch(self.url, data, content_type=JSON).status_code, 400)
+        self.assertIsNone(self.client.get(self.url).json()["creator"])
+        changed = self.manager.patch(self.url, {"teacher_id": self.other.pk}, content_type=JSON)
+        self.assertIsNone(changed.json()["creator"])
 
     def test_teacher_cannot_manage_foreign_groups_or_add_students_or_grant_steps(self):
         other = bearer_client(self.other)
@@ -132,6 +148,8 @@ class GroupTeacherTests(TestCase):
         self.assertEqual(self.client.post(route, batch, content_type=JSON).status_code, 400)
 
     def test_invitation_idempotence_privacy_and_acceptance(self):
+        self.group.creator = self.admin
+        self.group.save(update_fields=["creator"])
         pk = self.invite()
         self.assertEqual(self.invite(), pk)
         self.assertEqual(GroupInvitation.objects.count(), 1)

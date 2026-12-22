@@ -7,6 +7,10 @@ from maze.models import Maze
 
 class StudyGroup(models.Model):
     name = models.CharField("Название", max_length=150)
+    creator = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, editable=False,
+        related_name="created_groups", verbose_name="Создатель",
+    )
     teacher = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="teaching_groups",
     )
@@ -58,8 +62,9 @@ class Assignment(models.Model):
     maze_code = models.CharField("Код при назначении", max_length=32)
     created_at = models.DateTimeField("Назначен", auto_now_add=True)
     ended_at = models.DateTimeField("Снят", null=True)
+    # При удалении победителя срок закрытия карты по-прежнему определяется по won_at.
     winner = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, related_name="won_assignments"
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="won_assignments"
     )
     won_at = models.DateTimeField("Первая победа", null=True)
     # Экземпляры монстров общие только для этого назначения, в том числе при повторе карты.
@@ -86,9 +91,8 @@ class Assignment(models.Model):
                 name="assignment_active_has_group",
             ),
             models.CheckConstraint(
-                condition=models.Q(winner=None, won_at=None)
-                | models.Q(winner__isnull=False, won_at__isnull=False),
-                name="assignment_winner_and_time",
+                condition=models.Q(winner=None) | models.Q(won_at__isnull=False),
+                name="assignment_winner_has_time",
             ),
         ]
 
@@ -150,7 +154,7 @@ class StepGrant(models.Model):
     request_id = models.UUIDField("Идентификатор начисления", primary_key=True)
     group = models.ForeignKey(StudyGroup, on_delete=models.SET_NULL, null=True)
     student = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="step_grants"
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="step_grants"
     )
     administrator = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="issued_step_grants"
