@@ -172,6 +172,22 @@ class CombatTests(TestCase):
         self.assertEqual((defended["battle"]["round"], defended["battle"]["remaining"]), (2, 2))
         roll.assert_called_once_with(100)
 
+    def test_end_turn_skips_both_actions_or_the_one_left_after_a_dagger_hit(self):
+        self.enemy.attacks.update(value=1)
+        dagger = InventoryItem.objects.get(inventory_id=self.student.pk, slot="pocket_2")
+        move_item(self.student.pk, dagger.pk, "right_hand")
+        start = self.fight()
+        skipped = self.act("END_TURN")
+        self.assertEqual((skipped["battle"]["round"], skipped["battle"]["remaining"]), (2, 2))
+        self.assertEqual((skipped["battle"]["health"], skipped["hero"]["health"]), (5, 4))
+
+        hit = self.act("ATTACK", dagger.pk)
+        self.assertEqual((hit["battle"]["remaining"], hit["hero"]["health"]), (1, 4))
+        ended = self.act("END_TURN")
+        self.assertEqual((ended["battle"]["round"], ended["battle"]["remaining"]), (3, 2))
+        self.assertEqual((ended["battle"]["health"], ended["hero"]["health"]), (4, 3))
+        self.assertEqual(ended["steps"], start["steps"])
+
     @patch("expeditions.combat.randrange", return_value=0)
     def test_second_action_dodge_only_prevents_first_of_two_quick_hits(self, roll):
         self.enemy.attacks.update(speed=1)
