@@ -19,6 +19,7 @@ from users.models import User
 
 from . import squads
 from .busy import is_busy, other_players, warn_if_busy
+from .chests import open_chest
 from .combat import battle_state, engage, fight, hero, respawn
 from .magic import raise_skeleton
 from .doors import collect as collect_keys, door_between, require_key, view as door_view
@@ -267,8 +268,7 @@ def _act(
             raise StateConflict("Здесь нет закрытого сундука.")
         # Два ученика могут стоять у одного ещё не открытого сундука.
         warn_if_busy(progress, progress.position)
-        engage(progress, cell.enemy, cell.home)
-        progress.log.append("В сундуке спрятался мимик!")
+        open_chest([progress], cell.enemy, cell.home, now)
         return action
     if action in ("ATTACK", "CAST", "USE", "SWAP", "GUARD", "DODGE", "DEFEND", "FLEE", "END_TURN"):
         if cell.enemy and progress.battle and cell.home is not None:
@@ -429,7 +429,7 @@ def play(
     # нельзя было освободить место расходованием вещи в другом бою.
     decision = active_loot(student.pk, now).first()
     if decision and (decision.progress_id != progress.pk or action not in ("TAKE", "LEAVE")):
-        raise StateConflict("Сначала забери добычу или оставь её на месте победы.")
+        raise StateConflict("Сначала забери добычу или оставь её на месте находки.")
     if action in ("TAKE", "LEAVE"):
         if not decision or item_id != decision.pk:
             raise StateConflict("Эта добыча недоступна или решение уже принято.")
@@ -582,8 +582,7 @@ def _joint_move(actor, balance, memberships, now, command, direction):
     team.sort(key=lambda member: member.student_id != decision["proposer_id"])
     if direction != "OPEN":
         return _cross(actor, team, balances, memberships, now, direction, target)
-    team[0].log = ["В сундуке спрятался мимик!"]
-    start_battle(team, cell.enemy, cell.home, now)
+    open_chest(team, cell.enemy, cell.home, now)
     for member in team:
         member.actions += 1
         member.save()

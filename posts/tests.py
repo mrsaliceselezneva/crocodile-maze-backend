@@ -18,6 +18,7 @@ POSTS = "/api/posts/"
 JSON = "application/json"
 NEWS = import_module("posts.migrations.0021_maneuvers_and_history")
 ADVENTURES = import_module("posts.migrations.0022_adventures")
+GUIDES = import_module("posts.migrations.0023_maze_guides")
 
 
 class PostTests(TestCase):
@@ -45,9 +46,12 @@ class PostTests(TestCase):
             import_module("posts.migrations.0020_turn_and_memory_rules").update_rules(apps, connection.schema_editor())
             NEWS.update_rules(apps, connection.schema_editor())
             ADVENTURES.update_rules(apps, connection.schema_editor())
+            GUIDES.update_rules(apps, connection.schema_editor())
         # Остальные тесты ленты работают с одной закреплённой записью.
         for news in (NEWS, ADVENTURES):
             Post.objects.filter(is_rules=False, author_id=None, title=news.TITLE, body=news.BODY).delete()
+        for title, body in GUIDES.GUIDES:
+            Post.objects.filter(is_rules=False, author_id=None, title=title, body=body).delete()
         cls.users = {
             code: User.objects.create_user(username=code.lower(), role=Role.objects.get(code=code))
             for code in ("STUDENT", "TEACHER", "ADMIN", "GUEST")
@@ -65,7 +69,7 @@ class PostTests(TestCase):
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
             self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
-            self.assertEqual(rules["revision"], 20)
+            self.assertEqual(rules["revision"], 21)
             for detail in (
                 "На картах с дверями ищи ключ с тем же знаком. Он доступен до двери.",
                 "Отряду хватит одного, после прохода он будет у всех.",
@@ -124,7 +128,7 @@ class PostTests(TestCase):
             self.assertIn("у всей группы общие противники, включая мимиков", rules["body"])
             self.assertIn("исчезает для всех и возвращается в полночь", rules["body"])
             self.assertIn("войти на эту клетку нельзя", rules["body"])
-            self.assertIn("Обычные сундуки у каждого свои", rules["body"])
+            self.assertIn("Иногда сундук отдаёт оружие без боя", rules["body"])
             for outdated in ("по Москве", "московск", "местному времени", "UTC", "всё же войти", "свой бой"):
                 self.assertNotIn(outdated, rules["body"])
             self.assertNotIn("двух зелий здоровья и трёх случайных предметов", rules["body"])
@@ -212,6 +216,7 @@ class PostTests(TestCase):
             (17, "0019_stat_bonuses_rules", "0020_turn_and_memory_rules"),
             (18, "0020_turn_and_memory_rules", "0021_maneuvers_and_history"),
             (19, "0021_maneuvers_and_history", "0022_adventures"),
+            (20, "0022_adventures", "0023_maze_guides"),
         ):
             migration = import_module(f"posts.migrations.{current}")
             seed = import_module(f"posts.migrations.{previous}").RULES.strip()
@@ -241,7 +246,7 @@ class PostTests(TestCase):
             "0007_shared_encounters", "0008_merchant_rules", "0009_progression_rules", "0010_adventure_rules", "0011_group_loot_rules",
             "0012_dragon_hoard", "0013_dragon_logo", "0014_boss_rules", "0015_magic_rules", "0016_defeat_rules",
             "0017_extra_day_rules", "0018_squad_victory_rules", "0019_stat_bonuses_rules", "0020_turn_and_memory_rules",
-            "0021_maneuvers_and_history", "0022_adventures",
+            "0021_maneuvers_and_history", "0022_adventures", "0023_maze_guides",
         ):
             import_module(f"posts.migrations.{name}").update_rules(apps, connection.schema_editor())
             self.assertFalse(Post.objects.exists())
@@ -284,6 +289,45 @@ class PostTests(TestCase):
         ADVENTURES.publish_news(apps, connection.schema_editor())
         self.assertEqual(Post.objects.count(), 3)
         self.assertEqual(Post.objects.get(pk=news["id"]).body, "Правки учителя")
+
+    def test_two_guides_are_separate_and_keep_rules_and_previous_news(self):
+        NEWS.publish_news(apps, connection.schema_editor())
+        ADVENTURES.publish_news(apps, connection.schema_editor())
+        previous = list(Post.objects.values())
+        GUIDES.publish_guides(apps, connection.schema_editor())
+        GUIDES.publish_guides(apps, connection.schema_editor())
+        self.assertEqual(list(Post.objects.filter(pk__in=[row["id"] for row in previous]).values()), previous)
+        for role in ("STUDENT", "TEACHER", "ADMIN"):
+            page = bearer_client(self.users[role]).get(POSTS).json()
+            self.assertEqual(page["count"], 5)
+            rules, movement, monsters, adventures, news = page["results"]
+            self.assertTrue(rules["is_rules"])
+            self.assertEqual((adventures["title"], news["title"]), (ADVENTURES.TITLE, NEWS.TITLE))
+            for guide in (movement, monsters):
+                self.assertIsNone(guide["author"])
+                self.assertFalse(guide["is_rules"])
+                self.assertEqual(guide["revision"], 1)
+                self.assertLessEqual(len(guide["body"]), 10_000)
+            self.assertEqual(movement["title"], GUIDES.MOVEMENT_TITLE)
+            self.assertEqual(monsters["title"], GUIDES.MONSTERS_TITLE)
+            for text in ("Нажми →", "Нажми ↑", "Нажми ←", "Нажми ↓", "10 единиц интеллекта",
+                         "Один переход стоит один шаг", "ключ с таким же рисунком"):
+                self.assertIn(text, movement["body"])
+            for text in ("Неподвижный монстр", "Подвижный монстр", "Умный монстр", "Босс",
+                         "четыре действия", "квадратный корень", "сундук с мимиком", "без боя", "Чем дороже оружие"):
+                self.assertIn(text, monsters["body"])
+            self.assertIn("20 монет — 1%", monsters["body"])
+
+    def test_guide_publication_preserves_personal_posts_and_edited_system_copy(self):
+        private_author = self.users["ADMIN"]
+        personal = Post.objects.create(title=GUIDES.MOVEMENT_TITLE, author=private_author, body="Свои примеры")
+        edited = Post.objects.create(title=GUIDES.MONSTERS_TITLE, body="Новые правила группы", revision=2)
+        GUIDES.publish_guides(apps, connection.schema_editor())
+        GUIDES.publish_guides(apps, connection.schema_editor())
+        self.assertEqual(Post.objects.count(), 4)
+        self.assertEqual(Post.objects.get(pk=personal.pk).body, "Свои примеры")
+        self.assertEqual(Post.objects.get(pk=edited.pk).body, "Новые правила группы")
+        self.assertTrue(Post.objects.filter(author_id=None, body=GUIDES.MOVEMENT_BODY).exists())
 
     def test_authentication_and_admin_only_publication(self):
         session = Client()

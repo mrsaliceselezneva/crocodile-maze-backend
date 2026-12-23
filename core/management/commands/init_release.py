@@ -30,6 +30,8 @@ class Command(BaseCommand):
             import_module("posts.migrations.0022_adventures"),
         )
         originals = {(None, 1, news.TITLE, news.BODY) for news in announcements}
+        guides = import_module("posts.migrations.0023_maze_guides")
+        originals.update((None, 1, title, body) for title, body in guides.GUIDES)
         others = list(Post.objects.filter(is_rules=False).values_list(
             "author_id", "revision", "title", "body",
         )[:len(originals) + 1])

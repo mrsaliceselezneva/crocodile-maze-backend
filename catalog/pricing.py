@@ -28,6 +28,16 @@ def equipment_weight(price: int) -> float:
     return 1 / price
 
 
+def safe_chest_odds(item: ItemTemplate | None) -> int:
+    """Шанс получить оружие без боя в сотых долях процента. Базовые 5% при цене 4."""
+    if not item or item.category != ItemCategory.WEAPON or not item.is_active or item.is_archived:
+        return 0
+    price = equipment_price(
+        item.rarity, item.damage, item.defense, item.effects.count(), item.magic_effect, item.mana_cost,
+    )
+    return max(1, 500 * BASE_PRICE[ItemRarity.COMMON] // price)
+
+
 def mimic_chance(item: ItemTemplate | None, *, effect_count: int | None = None) -> int:
     """Цена простейшего оружия даёт 100 %. Набор других товаров на шанс не влияет."""
     if not item or item.category != ItemCategory.WEAPON or not item.is_active or item.is_archived:

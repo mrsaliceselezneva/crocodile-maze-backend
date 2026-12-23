@@ -26,19 +26,25 @@ from .checks import check_database_locale
 
 
 class ReleaseTests(TestCase):
+    @staticmethod
+    def system_news():
+        for module in ("0021_maneuvers_and_history", "0022_adventures"):
+            news = import_module(f"posts.migrations.{module}")
+            yield news.TITLE, news.BODY
+        yield from import_module("posts.migrations.0023_maze_guides").GUIDES
+
     def test_setup_refuses_edited_or_duplicated_system_news(self):
         Post.objects.get_or_create(is_rules=True, defaults={"title": "Правила", "body": "Правила"})
         Post.objects.filter(is_rules=False).delete()
-        for module in ("0021_maneuvers_and_history", "0022_adventures"):
-            news = import_module(f"posts.migrations.{module}")
-            post = Post.objects.create(title=news.TITLE, body=news.BODY)
+        for title, body in self.system_news():
+            post = Post.objects.create(title=title, body=body)
             for change in ({"body": "Правки"}, {"revision": 2}, {"title": "Новая версия"}):
-                with self.subTest(module=module, change=change):
+                with self.subTest(title=title, change=change):
                     Post.objects.filter(pk=post.pk).update(**change)
                     with self.assertRaisesMessage(CommandError, "содержимое ленты"):
                         call_command("init_release", without_catalog=True, stdout=StringIO())
                     post.save()
-            Post.objects.create(title=news.TITLE, body=news.BODY)
+            Post.objects.create(title=title, body=body)
             with self.assertRaisesMessage(CommandError, "содержимое ленты"):
                 call_command("init_release", without_catalog=True, stdout=StringIO())
             Post.objects.filter(is_rules=False).delete()
@@ -52,9 +58,9 @@ class ReleaseTests(TestCase):
 
     def test_setup_one_owner_and_refuse_to_modify_existing_database(self):
         Post.objects.get_or_create(is_rules=True, defaults={"title": "Правила", "body": "Правила"})
-        for module in ("0021_maneuvers_and_history", "0022_adventures"):
-            news = import_module(f"posts.migrations.{module}")
-            Post.objects.get_or_create(title=news.TITLE, body=news.BODY, author_id=None)
+        for title, body in self.system_news():
+            Post.objects.get_or_create(title=title, body=body, author_id=None)
+        self.assertEqual(Post.objects.filter(is_rules=False).count(), 4)
         self.assertEqual(self.client.get("/api/ready/").status_code, 503)
 
         def create(name, **kwargs):

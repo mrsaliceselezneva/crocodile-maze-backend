@@ -402,6 +402,7 @@ class GameTests(TestCase):
         self.assertEqual(start(self.bob_client, third).status_code, 409)
 
     def test_encounters_only_reveal_the_current_monster_or_opened_mimic(self) -> None:
+        self.enterContext(patch("expeditions.chests.randbelow", return_value=9999))
         self.enterContext(patch("expeditions.dice.randint", return_value=15))
         wolf = MonsterTemplate.objects.create(name="Волк", health=1, coins=1)
         wolf.attacks.create(effect="DAMAGE", value=2, speed=1)

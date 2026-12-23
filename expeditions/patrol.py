@@ -88,7 +88,9 @@ def mark_victory(assignment: Assignment, home: int, now: datetime) -> None:
         prepare_day(assignment, now)
         assignment.slain_on = midnight(now).date()
     assignment.slain.append(home)
-    assignment.save(update_fields=["patrols", "slain", "slain_on"])
+    if home in assignment.revealed_mimics:
+        assignment.revealed_mimics.remove(home)
+    assignment.save(update_fields=["patrols", "slain", "slain_on", "revealed_mimics"])
 
 
 def _resize_patrols(

@@ -48,6 +48,7 @@ class ConcurrentMonsterTests(RoleTransactionTestCase):
 
 class SharedMonsterTests(TestCase):
     def setUp(self):
+        self.enterContext(patch("expeditions.chests.randbelow", return_value=9999))
         self.clock = self.enterContext(patch(
             "expeditions.game.current_time", return_value=datetime(2027, 1, 19, 19, 59, 59, tzinfo=UTC),
         ))

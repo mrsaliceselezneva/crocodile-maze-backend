@@ -319,10 +319,20 @@ def receive_reward(
         raise StateConflict("Предмет награды недоступен. Повтори действие.")
     if template.category == ItemCategory.ACCESSORY:
         return message
+    if place_loot(inventory, items, template, progress):
+        return f"{message} Получено «{template.name}»."
+    return message
+
+
+def place_loot(
+    inventory: Inventory, items: list[InventoryItem], template: ItemTemplate, progress: Progress | None,
+) -> bool:
+    """Под блокировкой рюкзака положить находку или предложить освободить место."""
     entry = InventoryItem(inventory=inventory, snapshot=_snapshot(template))
     if _place(items, entry):
         _save_copy(entry, template)
-        return f"{message} Получено «{template.name}»."
+        return True
+    user_id = inventory.pk
     if not progress or progress.student_id != user_id or not progress.pk:
         raise StateConflict("Не удалось определить место получения добычи.")
     membership = Membership.objects.get(student_id=user_id, group_id=progress.assignment.group_id)
@@ -330,5 +340,4 @@ def receive_reward(
         inventory=inventory, snapshot=entry.snapshot, progress=progress, membership=membership,
     )
     _save_copy(pending, template)
-    # Сам выбор показывается через hero.loot. Начисления остаются в журнале и после решения.
-    return message
+    return False

@@ -85,6 +85,7 @@ class SquadEncounterTests(TestCase):
         self.assertEqual((self.game.patrol_turn, self.game.slain), (1, [1]))
 
     def test_chest_requires_unanimous_open_and_gives_one_item_without_extra_steps(self):
+        self.enterContext(patch("expeditions.chests.randbelow", return_value=9999))
         prize = ItemTemplate.objects.create(
             name="Меч", category="WEAPON", damage=2, is_equippable=True, equipment_slot="hands",
         )

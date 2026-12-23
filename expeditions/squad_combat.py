@@ -74,9 +74,11 @@ def _retarget(monster: MonsterTemplate, state: dict, target: Progress) -> None:
 
 def start_battle(
     team: list[Progress], monster: MonsterTemplate, home: int, now: datetime, *, monster_first: bool = False,
+    players: dict[int, dict] | None = None,
 ) -> bool:
     """При засаде удар получает инициатор перехода, первый ход героев определяет d20."""
-    players = {member.student_id: combat.prepare_fighter(member) for member in team}
+    if players is None:
+        players = {member.student_id: combat.prepare_fighter(member) for member in team}
     rolls = {uid: dice.randint(1, 20) for uid in players}
     # При равенстве суммы инициатор (первый в team) имеет преимущество.
     order = sorted(players, key=lambda uid: rolls[uid] + players[uid]["dexterity"], reverse=True)

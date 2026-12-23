@@ -43,7 +43,8 @@ def act(client, game, action, revision, **data):
 
 def win(client, game, bow):
     move(client, game, "UP", 0)
-    act(client, game, "OPEN", 1)
+    with patch("expeditions.chests.randbelow", return_value=9999):
+        act(client, game, "OPEN", 1)
     with patch("expeditions.dice.randint", return_value=15), patch("catalog.rewards.randbelow", return_value=0):
         return act(client, game, "ATTACK", 2, item_id=bow)
 

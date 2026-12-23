@@ -316,6 +316,7 @@ class CombatTests(TestCase):
 
     @patch("expeditions.combat.randrange", return_value=0)
     def test_mimic_closes_again_and_only_pays_for_a_victory(self, roll):
+        self.enterContext(patch("expeditions.chests.randbelow", return_value=9999))
         maze = self.game.maze
         maze.placements = maze.placements[:2] + [{"index": 3, "type": "CHEST", "monster_id": self.mimic.pk}]
         maze.save(update_fields=["placements"])
@@ -688,6 +689,7 @@ class CombatTests(TestCase):
         self.assertEqual((state["hero"]["health"], state["battle"]["attack_index"]), (2, 0))
 
     def test_chest_is_optional_and_rewards_can_be_spent_at_merchant(self):
+        self.enterContext(patch("expeditions.chests.randbelow", return_value=9999))
         StudentStats.objects.create(student=self.student, max_health=11)
         state = self.fight()
         bow = next(w for w in state["hero"]["weapons"] if w["value"] == 2)

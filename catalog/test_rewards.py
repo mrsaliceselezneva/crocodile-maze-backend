@@ -7,6 +7,7 @@ from django.test import TestCase
 from users.models import Role, User
 
 from .models import ItemTemplate, MonsterReward, MonsterRewardShare, MonsterTemplate
+from .pricing import safe_chest_odds
 from .rewards import MonsterLoot, award_victory, monster_loot
 
 
@@ -23,6 +24,18 @@ class MonsterRewardTests(TestCase):
         cls.mimic = MonsterTemplate.objects.create(
             name="Мимик", health=4, coins=7, kind="MIMIC", drop_item=cls.item
         )
+
+    def test_safe_chest_odds_follow_weapon_price_in_hundredths_of_a_percent(self):
+        item = self.item
+        item.damage = 1
+        for rarity, odds in [("COMMON", 500), ("UNCOMMON", 250), ("RARE", 166), ("EPIC", 125), ("LEGENDARY", 100)]:
+            item.rarity = rarity
+            self.assertEqual(safe_chest_odds(item), odds)
+        item.damage = 6
+        self.assertEqual(safe_chest_odds(item), 80)
+        item.is_active = False
+        self.assertEqual(safe_chest_odds(item), 0)
+        self.assertEqual(safe_chest_odds(None), 0)
 
     def setUp(self):
         self.victory = {
