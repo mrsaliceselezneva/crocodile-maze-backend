@@ -1,4 +1,4 @@
-from collections import Counter, deque
+from collections import Counter
 from typing import Any
 
 from django.db import transaction
@@ -9,39 +9,15 @@ from catalog.models import MonsterKind, MonsterTemplate
 from core.management_api import StateConflict
 
 from .models import Maze, MazeMonster, MazeStatus, ObjectType
-
-RIGHT = 1
-TOP = 2
+from .routes import RIGHT, TOP, place_doors, route
 
 
 def shortest_path(
     width: int, height: int, walls: list[int], start: int, finish: int
 ) -> int | None:
     """Число шагов по сторонам клеток. Каждый проход имеет одинаковую стоимость."""
-    distances = [-1] * (width * height)
-    distances[start] = 0
-    queue = deque([start])
-    while queue:
-        cell = queue.popleft()
-        if cell == finish:
-            return distances[cell]
-
-        # Левую и нижнюю стены хранят соседи. На краях не переходим на другую строку.
-        column = cell % width
-        neighbours = []
-        if column + 1 < width and not walls[cell] & RIGHT:
-            neighbours.append(cell + 1)
-        if column and not walls[cell - 1] & RIGHT:
-            neighbours.append(cell - 1)
-        if cell + width < len(walls) and not walls[cell] & TOP:
-            neighbours.append(cell + width)
-        if cell >= width and not walls[cell - width] & TOP:
-            neighbours.append(cell - width)
-        for neighbour in neighbours:
-            if distances[neighbour] == -1:
-                distances[neighbour] = distances[cell] + 1
-                queue.append(neighbour)
-    return None
+    path = route(width, walls, start, finish)
+    return len(path) - 1 if path else None
 
 
 def check_layout(
@@ -104,7 +80,7 @@ def with_monsters() -> QuerySet[Maze]:
     return Maze.objects.select_related("owner").only(
         "owner__username", "owner__first_name", "owner__last_name",
         "width", "height", "status", "generation", "min_path", "revision", "walls", "placements",
-        "path_length", "camps", "chests", "merchants",
+        "path_length", "camps", "chests", "merchants", "doors_enabled", "doors",
     ).prefetch_related(Prefetch("monsters", queryset=rows))
 
 
@@ -125,6 +101,8 @@ def copy_maze(source: Maze, *, owner_id: int) -> Maze:
         min_path=source.min_path,
         walls=source.walls,
         placements=source.placements,
+        doors_enabled=source.doors_enabled,
+        doors=source.doors,
         path_length=source.path_length,
         camps=source.camps,
         chests=source.chests,
@@ -146,6 +124,18 @@ def save_maze(
     monsters = Counter(obj["monster_id"] for obj in objects if obj["type"] == ObjectType.MONSTER)
     mimics = Counter(obj["monster_id"] for obj in objects if obj["type"] == ObjectType.CHEST)
     check_monsters(set(monsters), set(mimics), for_save=True)
+    if instance is not None:
+        check_revision(instance, fields.pop("revision"))
+    if fields.get("doors_enabled", instance.doors_enabled if instance else False):
+        unchanged = instance and instance.walls == fields["walls"] and instance.placements == objects
+        fields["doors"] = (instance.doors if unchanged and instance.doors
+                           else place_doors(fields["width"], fields["walls"], objects))
+        if fields["status"] == MazeStatus.READY and not fields["doors"]:
+            raise ValidationError({"doors_enabled": [
+                "Нужна хотя бы одна доступная до финиша клетка для ключа. Измените проходы или отключите двери."
+            ]})
+    else:
+        fields["doors"] = []
     fields.update(
         placements=objects,
         camps=counts[ObjectType.CAMP],
@@ -156,7 +146,6 @@ def save_maze(
     if instance is None:
         instance = Maze.objects.create(**fields)
     else:
-        check_revision(instance, fields.pop("revision"))
         for key, value in fields.items():
             setattr(instance, key, value)
         instance.revision += 1

@@ -8,6 +8,7 @@ from users.serializers import PositivePageField
 
 from .limits import MAX_CELLS, MAX_SIDE, MIN_SIDE
 from .models import Generation, Maze, MazeStatus, ObjectType
+from .routes import SYMBOLS
 from .services import check_layout, check_monsters, save_maze
 
 
@@ -59,12 +60,18 @@ WRITABLE_STATUSES = [(s.value, s.label) for s in (MazeStatus.DRAFT, MazeStatus.R
 
 
 class MazeCreateSerializer(MazeLayoutSerializer):
+    doors_enabled = serializers.BooleanField(required=False, help_text="При сохранении расставить двери и ключи.")
     status = serializers.ChoiceField(choices=WRITABLE_STATUSES)
     generation = serializers.ChoiceField(choices=Generation.choices, default=Generation.MANUAL)
     min_path = JsonInteger(
         min_value=1, max_value=MAX_CELLS - 1, default=None, allow_null=True,
         help_text="Исходный параметр генерации. Для MANUAL передайте null.",
     )
+
+    def validate_doors_enabled(self, value: bool) -> bool:
+        if not isinstance(self.initial_data["doors_enabled"], bool):
+            raise serializers.ValidationError("Передайте true или false.")
+        return value
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         width, height = attrs["width"], attrs["height"]
@@ -178,12 +185,20 @@ class MazeRowSerializer(serializers.ModelSerializer):
         model = Maze
         fields = (
             "id", "code", "creator", "can_edit", "revision", "status", "width", "height", "path_length",
-            "camps", "chests", "merchants", "monsters", "mimics",
+            "camps", "chests", "merchants", "monsters", "mimics", "doors_enabled",
         )
         read_only_fields = fields
 
 
+class DoorPlacementSerializer(serializers.Serializer):
+    a = serializers.IntegerField(min_value=0)
+    b = serializers.IntegerField(min_value=0)
+    key = serializers.IntegerField(min_value=0)
+    symbol = serializers.ChoiceField(choices=SYMBOLS)
+
+
 class MazeDetailSerializer(MazeRowSerializer):
+    doors = DoorPlacementSerializer(many=True, read_only=True)
     walls = serializers.ListField(child=serializers.IntegerField(min_value=0, max_value=3))
     objects = MazeObjectSerializer(many=True, source="placements")
 
@@ -198,7 +213,7 @@ class MazeDetailSerializer(MazeRowSerializer):
         return data
 
     class Meta(MazeRowSerializer.Meta):
-        fields = (*MazeRowSerializer.Meta.fields, "walls", "objects", "generation", "min_path")
+        fields = (*MazeRowSerializer.Meta.fields, "walls", "objects", "generation", "min_path", "doors")
         read_only_fields = fields
 
 

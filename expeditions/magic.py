@@ -11,6 +11,8 @@ from . import dice
 from .models import Progress
 
 MONSTER_EFFECTS = {"FIRE": "FIRE", "COLD_DAMAGE": "COLD", "POISON": "POISON"}
+NECROMANCY = {"DRAIN", "BONE", "RAISE"}
+SKELETON_TURNS = 3
 MESSAGES = {
     "COLD": "Холод · ловкость −2",
     "FIRE": "Огонь · защита −2",
@@ -25,6 +27,7 @@ MESSAGES = {
     "CRIT": "Критическая удача · следующая грань 20",
     "JINX": "Неудача · следующий бросок −4",
     "FUMBLE": "Критическая неудача · следующая грань 1",
+    "BONE": "Костяной щит · поглотит до 2 ед. урона от первого попадания",
 }
 
 
@@ -33,7 +36,9 @@ ENEMY_LUCK = ("JINX", "FUMBLE")
 
 
 def prepare(progress: Progress, code: str) -> None:
-    hero = code in (*HERO_LUCK, "ECHO")
+    if code == "RAISE":
+        raise StateConflict("Скелета можно поднять только у останков вне боя.")
+    hero = code in (*HERO_LUCK, "ECHO", "BONE")
     effects = progress.battle["hero_effects" if hero else "enemy_effects"]
     if code in effects:
         raise StateConflict("Это заклинание уже действует.")
@@ -64,10 +69,46 @@ def pay(progress: Progress, player: dict, item: dict, *, required: bool = False)
         if cost:
             progress.log.append(f"{item['name']} · не хватило маны для чар.")
         return False
+    if required and item["magic_effect"] in NECROMANCY:
+        if player["health"] <= 1:
+            raise StateConflict("Для некромантии нужно хотя бы 2 ед. здоровья.")
+        progress.wounds += 1
+        player["health"] -= 1
+        progress.log.append("Некромантия · здоровье −1.")
     progress.mana_spent += cost
     player["mana"] -= cost
     progress.log.append(f"{item['name']} · мана −{cost}.")
     return True
+
+
+def raise_skeleton(progress: Progress, player: dict, item_id: int) -> None:
+    if progress.battle or progress.position not in progress.assignment.fallen_cells:
+        raise StateConflict("Скелета можно поднять только у останков вне боя.")
+    if progress.skeleton_turns:
+        raise StateConflict("У тебя уже есть скелет.")
+    spell = next((s for s in player["spells"] if s["id"] == item_id and s["magic_effect"] == "RAISE"), None)
+    if not spell:
+        raise StateConflict("Выбери свиток призыва из книги.")
+    pay(progress, player, spell, required=True)
+    progress.skeleton_turns = SKELETON_TURNS
+    progress.log.append("Скелет встал на твою сторону.")
+
+
+def skeleton_strike(progress: Progress, maximum: int) -> None:
+    """Личный союзник действует только в конце собственного хода, до ответа врага."""
+    if not progress.skeleton_turns:
+        return
+    if progress.wounds >= maximum - 1:
+        progress.skeleton_turns = 0
+        progress.log.append("Осталась последняя единица здоровья. Скелет рассыпался.")
+        return
+    progress.wounds += 1
+    progress.skeleton_turns -= 1
+    damage = min(2, progress.battle["health"])
+    progress.battle["health"] -= damage
+    progress.log.append(f"Скелет наносит {damage} ед. урона за 1 ед. твоего здоровья.")
+    if not progress.skeleton_turns:
+        progress.log.append("Скелет рассыпался после последнего удара.")
 
 
 def inflict(progress: Progress, effects: list[str], code: str, *, target: str) -> None:

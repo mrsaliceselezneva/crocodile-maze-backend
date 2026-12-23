@@ -129,6 +129,7 @@ class GameTests(TestCase):
             "respawn_pending": False, "movement_locked_until": None,
             "directions": ["UP"], "cell": "START", "visited": [0], "visited_exits": [1],
             "memory": [{"index": 0, "path": 0}],
+            "tracks": [], "fallen": False,
             "event": None, "encounter": None,
             "log": [], "rolls": [], "shop": None, "battle": None, "can_open": False,
         })

@@ -67,6 +67,7 @@ SPECTACULAR_SETTINGS = {
         "CategoryEnum": "catalog.serializers.PLAYABLE_CATEGORIES",
         "InventoryCategoryEnum": "inventory.serializers.SNAPSHOT_CATEGORIES",
         "GameDirectionEnum": "expeditions.game_rules.DIRECTION_CHOICES",
+        "SquadDirectionEnum": "expeditions.game_rules.SQUAD_DIRECTIONS",
         "MazeStatusEnum": "maze.models.MazeStatus",
         "MazeWriteStatusEnum": "maze.serializers.WRITABLE_STATUSES",
         "RoleEnum": "users.models.Role.Code",

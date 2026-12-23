@@ -7,6 +7,7 @@ from typing import Any
 STAT_CODES = ("strength", "dexterity", "intellect")
 ATTACK_DEFAULTS = {
     "DAMAGE": "strength", "POISON": "dexterity", "FIRE": "intellect", "COLD_DAMAGE": "intellect",
+    "DRAIN": "intellect",
 }
 _WEAPONS = {
     "bow": ("dexterity",),

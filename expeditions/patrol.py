@@ -2,12 +2,14 @@
 
 from collections import deque
 from datetime import datetime
+from math import isqrt
 from random import choice
 from typing import Any
 
 from catalog.models import MonsterIntelligence, MonsterKind, MonsterTemplate
 from maze.models import Maze, ObjectType
 
+from .doors import door_between
 from .game_rules import DOWN_EXIT, LEFT_EXIT, RIGHT_EXIT, UP_EXIT, exit_mask, midnight
 from .models import Assignment, Progress
 
@@ -48,6 +50,22 @@ def prepare_day(assignment: Assignment, now: datetime) -> None:
 
 def location(assignment: Assignment, home: int) -> int:
     return assignment.patrols.get(str(home), {}).get("at", home)
+
+
+def footprints(assignment: Assignment, position: int) -> list[dict[str, Any]]:
+    """Видим только следы на своём полу. Ни имя, ни позиция патруля не выдаются."""
+    directions = {}
+    width = assignment.maze.width
+    for patrol in assignment.patrols.values():
+        for age, (origin, target) in enumerate(reversed(patrol.get("tracks", [])), 1):
+            if origin != position:
+                continue
+            delta = target - origin
+            direction = {1: "RIGHT", -1: "LEFT", width: "UP", -width: "DOWN"}.get(delta)
+            if direction:
+                directions[direction] = min(age, directions.get(direction, age))
+            break
+    return [{"direction": direction, "age": age} for direction, age in sorted(directions.items())]
 
 
 def object_at_player(maze: Maze, progress: Progress) -> dict[str, Any] | None:
@@ -113,7 +131,7 @@ class Passages:
             offsets = ((UP_EXIT, width), (DOWN_EXIT, -width), (LEFT_EXIT, -1), (RIGHT_EXIT, 1))
             self.links[cell] = tuple(
                 cell + offset for flag, offset in offsets
-                if mask & flag and cell + offset not in self.safe
+                if mask & flag and cell + offset not in self.safe and not door_between(self.maze, cell, cell + offset)
             )
         return self.links[cell]
 
@@ -237,6 +255,10 @@ def advance(
         if at not in bystanders:
             occupied.remove(at)
         occupied.add(to)
+        # След стареет только при реальном шаге именно этого монстра.
+        if to != at:
+            length = max(1, isqrt(template.radius))
+            state["tracks"] = (state.get("tracks", []) + [[at, to]])[-length:]
         state["at"] = to
         seen[str(to)] = assignment.patrol_turn
         if to == progress.position:

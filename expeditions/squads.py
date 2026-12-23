@@ -16,11 +16,13 @@ from inventory.services import active_runs
 from inventory.trade import active_loot
 from users.models import Role, User
 
+from . import squad_gifts
 from .models import Assignment, Membership, Progress, Squad, SquadInvitation, StepBalance
 
 MAX_SIZE = 3
 INVITE_TIME = timedelta(minutes=5)
 VOTE_TIME = timedelta(seconds=60)
+COOP_COMMANDS = {"ELECT", "CONSENSUS", "NOTE", *squad_gifts.COMMANDS}
 
 
 def lock_players(assignment: Assignment, actor: User, command: str | None, target: int | None) -> dict[int, int]:
@@ -120,7 +122,18 @@ def state(me: Progress, now: datetime):
                 nearby = [_identity(p) for p in cellmates if p.pk in ready]
     turn = me.battle.get("squad_turn") if squad else None
     until = me.battle.get("squad_until")
+    active = current and enabled and not me.battle
+    leader = squad.leader_id if current else None
+    gift = squad_gifts.current(squad, now) if active else None
     return {
+        "leader_id": leader,
+        "ballots": [{"student_id": int(voter), "candidate_id": target}
+                    for voter, target in squad.ballots.items()] if active else [],
+        "signals": [{"student_id": int(voter), "direction": data.get("direction"),
+                     "note": data.get("note", "") if me.student_id in (int(voter), leader) else ""}
+                    for voter, data in squad.signals.items()
+                    if data.get("direction") or me.student_id in (int(voter), leader)] if active else [],
+        "gift": gift if gift and me.student_id in (gift["sender_id"], gift["recipient_id"]) else None,
         "steps": min((member["steps"] for member in members), default=None),
         "cellmates": [{**_identity(p), "avatar": getattr(p.student, "avatar", None)} for p in cellmates],
         "members": members, "nearby": nearby, "invited_by": _identity(sender) if sender else None,
@@ -173,7 +186,7 @@ def separate(team: list[Progress], leaving: Progress | None, now: datetime) -> N
             p.squad = None
     if rest:
         squad.proposal = {}
-        squad.save(update_fields=["proposal"])
+        _reset_team(squad)
     else:
         squad.delete()
     fighters = [p for p in team if p != leaving and p.battle and not p.respawn_pending]
@@ -268,6 +281,8 @@ def change_team(me: Progress, command: str, target: int | None, memberships: dic
         team = [*team_for(sender, memberships), me]
         check_ready(team, now)
         squad = sender.squad if sender.squad_id else Squad.objects.create(assignment=me.assignment)
+        if sender.squad_id:
+            _reset_team(squad)
         clear_invitations([me])
         SquadInvitation.objects.filter(recipient=sender).delete()
         if len(team) == MAX_SIZE:
@@ -281,10 +296,83 @@ def change_team(me: Progress, command: str, target: int | None, memberships: dic
         p.save(update_fields=["actions", "squad"])
 
 
+def _reset_team(squad):
+    # Новому составу нельзя навязывать старое согласие идти за лидером.
+    squad.leader_id = None
+    squad.ballots = {}
+    squad.signals = {}
+    squad.gift = {}
+    squad.save(update_fields=["leader", "ballots", "signals", "gift", "proposal"])
+
+
+def _signal(squad, actor, key, value):
+    voter = str(actor.student_id)
+    signal = squad.signals.setdefault(voter, {})
+    if not value or (key == "direction" and signal.get(key) == value):
+        signal.pop(key, None)
+    else:
+        signal[key] = value
+    if not signal:
+        squad.signals.pop(voter)
+    squad.save(update_fields=["signals"])
+    # Подсказка не требует согласия. Она не должна отменять одновременный ход лидера.
+    actor.actions += 1
+    actor.save(update_fields=["actions"])
+
+
+def coordinate(actor, command, memberships, now, target_id, item_id, note):
+    squad = actor.squad
+    team = team_for(actor, memberships)
+    members = {p.student_id: p for p in team}
+    if not actor.assignment.group.allow_squads or len(team) < 2 or _vote(squad, now):
+        raise StateConflict("Дождитесь окончания голосования или проверьте состав отряда.")
+    if command not in ("REFUSE", "WITHDRAW"):
+        check_ready(team, now)
+    if command == "NOTE":
+        if not squad.leader_id or actor.student_id == squad.leader_id:
+            raise StateConflict("Пометку может оставить напарник для выбранного лидера.")
+        return _signal(squad, actor, "note", note)
+    if command in squad_gifts.COMMANDS:
+        squad_gifts.respond(squad, members, actor, command, target_id, item_id, now)
+        squad.save(update_fields=["gift"])
+    else:
+        if command == "ELECT" and target_id not in members:
+            raise StateConflict("Выбери участника своего отряда.")
+        if target_id == squad.leader_id:
+            raise StateConflict("Этот режим уже действует.")
+        voter = str(actor.student_id)
+        if voter in squad.ballots and squad.ballots[voter] == target_id:
+            del squad.ballots[voter]
+        else:
+            squad.ballots[voter] = target_id
+        if list(squad.ballots.values()).count(target_id) <= len(team) // 2:
+            squad.save(update_fields=["ballots"])
+            actor.actions += 1
+            actor.save(update_fields=["actions"])
+            return
+        squad.leader_id = target_id
+        squad.ballots = {}
+        squad.signals = {}
+        squad.save(update_fields=["leader", "ballots", "signals"])
+    for member in team:
+        member.actions += 1
+        member.save(update_fields=["actions", "log"] if command == "RECEIVE" else ["actions"])
+
+
 def vote(team, actor, command, direction, now):
     """Возвращает подтверждённое решение лишь при последнем голосе."""
     squad = actor.squad
     proposal = _vote(squad, now)
+    if squad.leader_id:
+        if command or not direction:
+            raise StateConflict("Сейчас отряд ведёт лидер.")
+        if actor.student_id != squad.leader_id:
+            return _signal(squad, actor, "direction", direction)
+        clear_invitations(team)
+        squad.signals = {}
+        squad.gift = {}
+        squad.save(update_fields=["signals", "gift"])
+        return {"proposer_id": actor.student_id}
     if command == "CANCEL":
         if not proposal:
             raise StateConflict("Сейчас нет предложенного перехода.")
@@ -297,13 +385,14 @@ def vote(team, actor, command, direction, now):
         if proposal:
             raise StateConflict("Уже предложен другой переход.")
         clear_invitations(team)
+        squad.gift = {}
         proposal = {"direction": direction, "proposer_id": actor.student_id,
                     "confirmed": [actor.student_id], "until": (now + VOTE_TIME).isoformat()}
     else:
         raise StateConflict("Нет предложения для отряда.")
     agreed = proposal and set(proposal["confirmed"]) == {p.student_id for p in team}
     squad.proposal = {} if agreed else proposal
-    squad.save(update_fields=["proposal"])
+    squad.save(update_fields=["proposal", "gift"])
     if agreed:
         return proposal
     # Два разных игрока могут подтвердить одно предложение одновременно.

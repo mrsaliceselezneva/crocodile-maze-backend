@@ -88,7 +88,7 @@ class MazeViewSet(AdminViewSet):
         return rows.filter(Q(owner_id=user.pk) | Exists(assigned))
 
     def list_rows(self, params: dict[str, Any]) -> QuerySet[Maze]:
-        rows = self.get_queryset().defer("walls", "placements")
+        rows = self.get_queryset().defer("walls", "placements", "doors")
         if params["mine"]:
             rows = rows.filter(owner_id=self.request.user.pk)
         if statuses := params.get("status"):

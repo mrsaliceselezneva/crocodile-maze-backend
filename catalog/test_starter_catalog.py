@@ -1,9 +1,12 @@
+from importlib import import_module
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from django.apps import apps
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import connection
 from django.test import TestCase
 from PIL import Image
 
@@ -21,10 +24,36 @@ class StarterCatalogTests(TestCase):
     def load(self):
         call_command("seed_catalog", stdout=StringIO())
 
+    def test_necromancy_upgrade_only_extends_an_existing_catalog_once(self):
+        install = import_module("catalog.migrations.0021_necromancy_catalog").install
+        editor = connection.schema_editor()
+        install(apps, editor)
+        self.assertFalse(ItemTemplate.objects.exists())
+        self.assertFalse(MonsterTemplate.objects.exists())
+        earlier = MonsterTemplate.objects.create(name="Страж", health=5, coins=1)
+        install(apps, editor)
+        spells = list(ItemTemplate.objects.order_by("pk"))
+        enemy = MonsterTemplate.objects.exclude(pk=earlier.pk).get()
+        self.assertEqual(enemy.name, "Некромант")
+        self.assertEqual(list(enemy.attacks.values_list("effect", "allowed_stats")), [
+            ("DRAIN", ["intellect"]), ("POISON", ["dexterity"]), ("DEFENSE", []),
+        ])
+        self.assertCountEqual([row.magic_effect for row in spells], ["DRAIN", "BONE", "RAISE"])
+        for row in [enemy, *spells]:
+            with Image.open(row.image.path) as art:
+                art.verify()
+        ItemTemplate.objects.filter(pk=spells[0].pk).update(is_archived=True, is_active=False)
+        MonsterTemplate.objects.filter(pk=enemy.pk).update(health=15)
+        install(apps, editor)
+        self.assertEqual(ItemTemplate.objects.count(), 3)
+        self.assertTrue(ItemTemplate.objects.get(pk=spells[0].pk).is_archived)
+        self.assertEqual(MonsterTemplate.objects.exclude(pk=earlier.pk).get().health, 15)
+        self.assertEqual(len(list(self.root.rglob("*.png"))), 4)
+
     def test_seed_matches_duels_including_drops_stats_and_art(self):
         self.load()
-        self.assertEqual(ItemTemplate.objects.count(), 34)
-        self.assertEqual(MonsterTemplate.objects.count(), 18)
+        self.assertEqual(ItemTemplate.objects.count(), 37)
+        self.assertEqual(MonsterTemplate.objects.count(), 19)
         for example in [*build_items(), *build_monsters()]:
             row = type(example).objects.get(name=example.name)
             with Image.open(row.image.path) as art:
@@ -60,7 +89,7 @@ class StarterCatalogTests(TestCase):
         self.load()
         self.assertEqual(MonsterTemplate.objects.filter(health=42).count(), 3)
         self.assertEqual(set(self.root.rglob("*.png")), files)
-        self.assertEqual(len(files), 52)
+        self.assertEqual(len(files), 56)
 
     def test_incompatible_existing_drop_aborts_the_whole_import(self):
         old = ItemTemplate.objects.create(name="Каменный молот", category="CONSUMABLE")

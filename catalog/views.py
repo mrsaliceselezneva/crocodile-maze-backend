@@ -210,7 +210,7 @@ class ItemViewSet(TemplateViewSet):
 
 ACTIONS = (
     "Мимик всегда статичен (STATIC). В attacks нужно хотя бы одно действие с уроном "
-    "(DAMAGE, COLD_DAMAGE, FIRE или POISON). Доступны также защита (DEFENSE) и лечение (HEAL). "
+    "(DAMAGE, COLD_DAMAGE, FIRE, POISON или DRAIN). Доступны также защита (DEFENSE) и лечение (HEAL). "
     "У монстров и мимиков strength, dexterity и intellect — положительные целые числа, по умолчанию 1. "
     "Для приёмов с уроном allowed_stats задаёт допустимые характеристики без повторов. "
     "Скорость speed равна 1 для быстрого действия и 2 для полного. "

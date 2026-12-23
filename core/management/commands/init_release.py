@@ -25,9 +25,15 @@ class Command(BaseCommand):
         Role.objects.select_for_update().get(code=Role.Code.ADMIN)
         if any(model.objects.exists() for model in (User, StudyGroup, Maze, ItemTemplate, MonsterTemplate)):
             raise CommandError("База уже содержит данные. Первый запуск отменён. Для обновлений используйте migrate.")
-        news = import_module("posts.migrations.0021_maneuvers_and_history")
-        others = list(Post.objects.filter(is_rules=False).values_list("author_id", "revision", "title", "body")[:2])
-        if not Post.objects.filter(is_rules=True).exists() or (others and others != [(None, 1, news.TITLE, news.BODY)]):
+        announcements = (
+            import_module("posts.migrations.0021_maneuvers_and_history"),
+            import_module("posts.migrations.0022_adventures"),
+        )
+        originals = {(None, 1, news.TITLE, news.BODY) for news in announcements}
+        others = list(Post.objects.filter(is_rules=False).values_list(
+            "author_id", "revision", "title", "body",
+        )[:len(originals) + 1])
+        if not Post.objects.filter(is_rules=True).exists() or len(set(others) & originals) != len(others):
             raise CommandError("Проверьте миграции и содержимое ленты перед первым запуском.")
 
         self.stdout.write("Создайте свой аккаунт. Логин будет использоваться для входа в игру.")
