@@ -42,6 +42,8 @@ class Maze(models.Model):
     revision = models.PositiveIntegerField("Версия", default=1)
     walls = models.JSONField("Стены")
     placements = models.JSONField("Объекты")
+    doors_enabled = models.BooleanField("Двери и ключи", default=False, db_default=False)
+    doors = models.JSONField("Двери и места ключей", default=list, db_default=[])
 
     # Список карт не загружает сетки и не обходит десятки тысяч клеток на каждый запрос.
     path_length = models.PositiveIntegerField("Длина кратчайшего пути", null=True)

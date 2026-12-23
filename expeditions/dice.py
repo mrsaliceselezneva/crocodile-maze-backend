@@ -34,6 +34,8 @@ def describe(roll: dict) -> str:
     result = "полный урон" if face + bonus > target else "половина урона"
     if roll["dodged"]:
         result = "ты уклонился от удара"
+    elif roll.get("absorbed"):
+        result = "щит ослабил удар" if roll["damage"] else "щит остановил удар"
     elif not roll["damage"]:
         result = "промах"
     return f"d20 · {face} {bonus:+d} ({stat}) против {target}, {result}"

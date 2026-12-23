@@ -166,9 +166,12 @@ class SquadEncounterTests(TestCase):
         self.assertEqual(Progress.objects.get(assignment=self.game, student=self.alice).trail, [])
         returned = self.post(self.alice, "action", action="RESPAWN")
         self.assertEqual(returned["memory"], [{"index": 0, "path": 0}])
+        self.assertFalse(returned["fallen"])
         self.assertEqual(self.state(self.alice)["memory"], returned["memory"])
         for survivor in (self.bob, self.eve):
-            self.assertEqual(self.state(survivor)["memory"], route)
+            state = self.state(survivor)
+            self.assertEqual(state["memory"], route)
+            self.assertTrue(state["fallen"])
 
     def test_lethal_patrol_ambush_targets_proposer_and_survivor_finishes_at_patrol_position(self):
         self.enemy.intelligence, self.enemy.radius, self.enemy.health = "SMART", 2, 2

@@ -78,6 +78,7 @@ class Assignment(models.Model):
     extra_day = models.BooleanField("Дополнительный день после финиша", default=True, db_default=True)
     # Экземпляры монстров общие только для этого назначения, в том числе при повторе карты.
     patrols = models.JSONField("Позиции и история обхода монстров", default=dict)
+    fallen_cells = models.JSONField("Клетки с останками павших", default=list, db_default=[])
     patrol_turn = models.PositiveBigIntegerField("Шагов группы", default=0)
     slain = models.JSONField("Исходные клетки побеждённых монстров", default=list)
     looted_mimics = models.JSONField("Клетки мимиков, уже отдавших оружие", default=list)

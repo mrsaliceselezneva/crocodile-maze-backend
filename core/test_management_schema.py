@@ -38,7 +38,7 @@ class AdminSchemaTests(SimpleTestCase):
         self.assertEqual(models["SpeedEnum"]["enum"], [1, 2])
         self.assertEqual(
             set(models["EffectEnum"]["enum"]),
-            {"DAMAGE", "DEFENSE", "COLD_DAMAGE", "FIRE", "POISON", "HEAL"},
+            {"DAMAGE", "DEFENSE", "COLD_DAMAGE", "FIRE", "POISON", "HEAL", "DRAIN"},
         )
         self.assertIn("TEACHER", models["RoleEnum"]["enum"])
         for action in ("make-teacher", "make-student", "return-to-guest"):

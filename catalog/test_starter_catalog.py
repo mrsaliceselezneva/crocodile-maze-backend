@@ -23,8 +23,8 @@ class StarterCatalogTests(TestCase):
 
     def test_seed_matches_duels_including_drops_stats_and_art(self):
         self.load()
-        self.assertEqual(ItemTemplate.objects.count(), 34)
-        self.assertEqual(MonsterTemplate.objects.count(), 18)
+        self.assertEqual(ItemTemplate.objects.count(), 37)
+        self.assertEqual(MonsterTemplate.objects.count(), 19)
         for example in [*build_items(), *build_monsters()]:
             row = type(example).objects.get(name=example.name)
             with Image.open(row.image.path) as art:
@@ -60,7 +60,7 @@ class StarterCatalogTests(TestCase):
         self.load()
         self.assertEqual(MonsterTemplate.objects.filter(health=42).count(), 3)
         self.assertEqual(set(self.root.rglob("*.png")), files)
-        self.assertEqual(len(files), 52)
+        self.assertEqual(len(files), 56)
 
     def test_incompatible_existing_drop_aborts_the_whole_import(self):
         old = ItemTemplate.objects.create(name="Каменный молот", category="CONSUMABLE")

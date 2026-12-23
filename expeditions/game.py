@@ -20,10 +20,12 @@ from users.models import User
 from . import squads
 from .busy import is_busy, other_players, warn_if_busy
 from .combat import battle_state, engage, fight, hero, respawn
+from .magic import raise_skeleton
+from .doors import collect as collect_keys, door_between, require_key, view as door_view
 from .game_rules import CAMP_ACTIONS, DIRECTIONS, OPPOSITE, destination, earlier_open, exit_mask, midnight
 from .group_services import load_squad_winners
 from .models import Assignment, Progress, StepBalance
-from .patrol import advance, mark_victory, object_at_player, prepare_day
+from .patrol import advance, footprints, mark_victory, object_at_player, prepare_day
 from .pilot import PilotCounters
 from .squad_combat import squad_fight, start_battle
 from .steps import credit_steps
@@ -189,8 +191,14 @@ def _state(
     squad = squads.state(progress, now)
     stopped = paused or balance.movement_locked_until or (squad and squad["steps"] == 0)
     mask = 0 if cell.enemy or stopped else exit_mask(maze, progress.position)
+    locks = door_view(maze, progress) if maze.doors else None
+    if locks:
+        for door in locks["doors"]:
+            if door["locked"]:
+                mask &= ~DIRECTIONS[door["direction"]]
     return {
         **_summary(assignment, progress, now),
+        **({"locks": locks} if locks else {}),
         **({"squad": squad} if squad else {}),
         "steps": balance.steps,
         "movement_locked_until": balance.movement_locked_until,
@@ -207,6 +215,8 @@ def _state(
         "visited": progress.visited,
         "visited_exits": [exit_mask(maze, index) for index in progress.visited],
         "memory": progress.memory(player["intellect"], maze.width),
+        "tracks": footprints(assignment, progress.position),
+        "fallen": progress.position in assignment.fallen_cells,
         "encounter": enemy,
         "can_open": cell.can_open and not paused,
         "battle": battle_state(enemy, progress, player) if enemy else None,
@@ -222,7 +232,9 @@ def _retreat(maze: Maze, progress: Progress) -> None:
     # visited содержит только первые посещения. Обратный проход задаёт последний шаг.
     back = OPPOSITE[progress.facing]
     previous = destination(maze, progress.position, back)
-    if previous is not None and previous in progress.visited and not is_busy(progress, previous):
+    door = door_between(maze, progress.position, previous) if previous is not None else None
+    if (previous is not None and previous in progress.visited and (not door or door in progress.door_keys)
+            and not is_busy(progress, previous)):
         origin = progress.position
         progress.position = previous
         # На освободившуюся клетку за этот шаг мог перейти другой патруль.
@@ -275,6 +287,11 @@ def _act(
         raise StateConflict("Выбери предмет для действия.")
     if cell.enemy:
         raise StateConflict("Сначала заверши бой.")
+    if action == "RAISE":
+        if not progress.pk or progress.tent_day:
+            raise StateConflict("Скелета можно поднять только в начатом лабиринте вне палатки.")
+        raise_skeleton(progress, hero(progress.student_id, progress), item_id)
+        return action
     if action == "PITCH":
         if progress.tent_day or progress.battle or not progress.pk:
             raise StateConflict("Сейчас нельзя поставить палатку.")
@@ -302,6 +319,11 @@ def _save_turn(progress: Progress, balance: StepBalance, now: datetime, event: s
         balance.steps -= 1
         fields.append("steps")
     if event == "DEATH":
+        # Строка назначения уже заблокирована. Остаётся один знак без имени погибшего.
+        assignment = progress.assignment
+        if progress.position not in assignment.fallen_cells:
+            assignment.fallen_cells.append(progress.position)
+            assignment.save(update_fields=["fallen_cells"])
         balance.movement_locked_until = midnight(now, 1)
         fields.append("movement_locked_until")
     if fields:
@@ -315,6 +337,7 @@ def play(
     action: str | None = None, item_id: int | None = None, hand_id: int | None = None,
     confirmed: bool = False, discard_ids: list[int] | None = None, offer_index: int | None = None,
     entering: bool = False, squad_command: str | None = None, target_id: int | None = None,
+    note: str | None = None,
 ) -> dict[str, Any]:
     changing = entering or direction is not None or action is not None or squad_command is not None
     assignments = _assignments(student.pk)
@@ -424,6 +447,9 @@ def play(
             return _squad_action(progress, balance, memberships, now, squad_command or action, item_id, hand_id)
         if squad_command == "SKIP":
             raise StateConflict("Сейчас нет совместного боя.")
+        if squad_command in squads.COOP_COMMANDS:
+            squads.coordinate(progress, squad_command, memberships, now, target_id, item_id, note)
+            return _state(assignment, progress, balance, now, None)
         if direction or squad_command or action == "OPEN":
             return _joint_move(progress, balance, memberships, now, squad_command, direction or action)
     if action is not None:
@@ -448,6 +474,7 @@ def play(
         raise StateConflict("В этом направлении нет прохода.")
 
     # Старые клиенты могут прислать confirmed, но чужой бой пропускать нельзя.
+    require_key(maze, [progress], target)
     warn_if_busy(progress, target)
     if progress.pk and assignment.group.allow_squads:
         squads.clear_invitations([progress])
@@ -463,6 +490,7 @@ def _cross(actor, team, balances, memberships, now, direction, target):
         member.log = []
         member.battle = {}
         member.tent_day = None
+        collect_keys(maze, member, target)
         member.arrive(target, direction)
         member.facing = direction
         member.moves += 1
@@ -540,6 +568,7 @@ def _joint_move(actor, balance, memberships, now, command, direction):
         target = destination(maze, actor.position, direction)
         if target is None:
             raise StateConflict("В этом направлении нет прохода.")
+        require_key(maze, team, target)
     warn_if_busy(actor, target)
     decision = squads.vote(team, actor, command, direction, now)
     if not decision:

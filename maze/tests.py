@@ -458,7 +458,7 @@ class MazeApiTests(TestCase):
             page = self.client.get(MAZES, query).json()
         self.assertEqual(page["count"], 2)
         self.assertEqual(page["results"], [
-            {k: v for k, v in first.items() if k not in {"walls", "objects", "generation", "min_path"}}
+            {k: v for k, v in first.items() if k not in {"walls", "objects", "generation", "min_path", "doors"}}
         ])
         for row in queries.captured_queries:
             self.assertNotIn('"maze_maze"."walls"', row["sql"])

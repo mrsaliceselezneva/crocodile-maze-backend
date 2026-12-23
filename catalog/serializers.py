@@ -222,9 +222,9 @@ class ItemWriteSerializer(StrictModelSerializer):
                 attrs.setdefault("allowed_stats", [])
                 attrs.setdefault("magic_effect", "")
         effect = attrs.get("magic_effect", getattr(self.instance, "magic_effect", ""))
+        if not spell and effect in (*UTILITY_SPELLS, MagicEffect.DRAIN):
+            raise serializers.ValidationError({"magic_effect": ["Этот эффект доступен только на свитках."]})
         if effect in UTILITY_SPELLS:
-            if not spell:
-                raise serializers.ValidationError({"magic_effect": ["Этот эффект доступен только на свитках."]})
             if attrs.get("damage", 0) != 0:
                 raise serializers.ValidationError({"damage": ["Этот свиток не наносит прямого урона. Укажите 0."]})
             attrs["damage"] = 0

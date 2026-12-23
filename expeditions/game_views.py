@@ -97,7 +97,7 @@ class GameActionView(GameView):
 
 class SquadView(GameView):
     @extend_schema(
-        summary="Приглашение в отряд, решение о переходе или пропуск хода отсутствующего напарника",
+        summary="Управление отрядом, выбор лидера, голосование, пометки и передача предметов",
         request=SquadCommandSerializer, responses={400: INVALID, **STATE_RESPONSES},
     )
     def post(self, request: Request, pk: int) -> Response:
@@ -105,7 +105,7 @@ class SquadView(GameView):
         form.is_valid(raise_exception=True)
         data = form.validated_data
         state = play(request.user, pk, squad_command=data["action"], revision=data["revision"],
-                     target_id=data.get("student_id"))
+                     target_id=data.get("student_id"), item_id=data.get("item_id"), note=data.get("note"))
         return Response(GameStateSerializer(state).data)
 
 

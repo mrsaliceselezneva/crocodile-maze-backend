@@ -13,6 +13,10 @@ class Squad(models.Model):
 
     assignment = models.ForeignKey("expeditions.Assignment", on_delete=models.CASCADE)
     proposal = models.JSONField("Предложенный переход и подтверждения", default=dict)
+    leader = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+    ballots = models.JSONField("Голоса за лидера", default=dict)
+    signals = models.JSONField("Направления и пометки на текущей клетке", default=dict)
+    gift = models.JSONField("Предложение передать предмет", default=dict)
 
 
 class Progress(models.Model):
@@ -35,6 +39,7 @@ class Progress(models.Model):
     )
     moves = models.PositiveBigIntegerField("Сделано ходов", default=0)
     actions = models.PositiveBigIntegerField("Действия без перемещения", default=0)
+    skeleton_turns = models.PositiveSmallIntegerField("Осталось ударов скелета", default=0, db_default=0)
     wounds = models.PositiveBigIntegerField("Потерянное здоровье", default=0)
     mana_spent = models.PositiveBigIntegerField("Потраченная мана", default=0)
     tent_day = models.DateField("Дата установки палатки", null=True)
@@ -45,6 +50,7 @@ class Progress(models.Model):
     battle = models.JSONField("Состояние боя", default=dict)
     log = models.JSONField("Последние события", default=list)
     visited = models.JSONField("Посещённые клетки", default=list)
+    door_keys = models.JSONField("Найденные ключи от дверей", default=list, db_default=[])
     # При откате кода прежняя версия создаёт прохождения без этого поля.
     trail = models.JSONField("Последние посещения и пройденные выходы", default=list, db_default=[])
     finished_at = models.DateTimeField("Время финиша", null=True)

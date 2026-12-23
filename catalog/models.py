@@ -34,12 +34,16 @@ class MagicEffect(models.TextChoices):
     FUMBLE = "FUMBLE", "Критическая неудача"
     JINX = "JINX", "Неудача"
     FEAR = "FEAR", "Страх"
+    DRAIN = "DRAIN", "Кража жизни"
+    RAISE = "RAISE", "Поднять скелета"
+    BONE = "BONE", "Костяной щит"
 
 
 ELEMENTS = (MagicEffect.FIRE, MagicEffect.COLD, MagicEffect.POISON, MagicEffect.THUNDER)
 UTILITY_SPELLS = (
     MagicEffect.ECHO, MagicEffect.WEAKNESS, MagicEffect.SILENCE, MagicEffect.CURSE,
     MagicEffect.LUCK, MagicEffect.CRIT, MagicEffect.FUMBLE, MagicEffect.JINX, MagicEffect.FEAR,
+    MagicEffect.RAISE, MagicEffect.BONE,
 )
 
 
@@ -158,7 +162,7 @@ class ItemTemplate(models.Model):
                         models.Q(category="SPELL", damage__isnull=False, defense=None)
                         & (
                             models.Q(magic_effect__in=UTILITY_SPELLS, damage=0)
-                            | models.Q(magic_effect__in=["", *ELEMENTS], damage__gte=1)
+                            | models.Q(magic_effect__in=["", *ELEMENTS, MagicEffect.DRAIN], damage__gte=1)
                         )
                     )
                     | models.Q(
@@ -383,6 +387,7 @@ class AttackEffect(models.TextChoices):
     FIRE = "FIRE", "Огонь"
     POISON = "POISON", "Отравление"
     HEAL = "HEAL", "Лечение"
+    DRAIN = "DRAIN", "Кража жизни"
 
 
 class AttackSpeed(models.IntegerChoices):

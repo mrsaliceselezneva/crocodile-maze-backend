@@ -146,7 +146,7 @@ def citadel():
                  jewel=(7, 6), forge=(4, 5), imp=(7, 4)),
             dict(CAMP=(8, 3), MERCHANT=(3, 8), owl=(8, 6), crab=(4, 2), frost=(5, 5),
                  chest=(7, 5), scorpion=(6, 7)),
-            dict(CAMP=(8, 3), beetle=(4, 2), wraith=(8, 7), gatekeeper=(4, 5),
+            dict(CAMP=(8, 3), beetle=(4, 2), necromancer=(8, 7), gatekeeper=(4, 5),
                  jewel=(6, 3), bat=(7, 6)),
             dict(CAMP=(8, 3), MERCHANT=(4, 2), FINISH=(3, 8), ranger=(8, 7), thunderlord=(5, 5),
                  grimoire=(7, 6), scorpion=(7, 4), beetle=(3, 2)),

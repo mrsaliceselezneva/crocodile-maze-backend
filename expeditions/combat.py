@@ -13,14 +13,12 @@ from inventory.rules import bag_capacity, is_bag, move_plan, playable_snapshot
 from inventory.services import get_items
 from inventory.trade import receive_reward, wallet
 
-from . import dice, magic, tactics
+from . import dice, magic, mobility, tactics
 from .equipment import current_health, current_mana, effect, health_limit, mana_limit
 from .models import MonsterExperience, Progress
 from .pilot import PilotCounters
 from .stats import credit_points, stats_for
 
-DODGE_CHANCE = 60
-FLEE_CHANCE = 35
 SAFE_ACTIONS = (AttackEffect.HEAL, AttackEffect.DEFENSE)
 DAMAGE_EFFECTS = ("attack", "fire", "cold_damage", "poison")
 
@@ -66,7 +64,7 @@ def equipment(items: list[InventoryItem], progress: Progress) -> dict[str, Any]:
         **stats, "health": current_health(maximum, progress), "max_health": maximum,
         "mana": current_mana(capacity, progress), "max_mana": capacity,
         "defense": magic.defense(max(0, defense), active),
-        "weapons": weapons, "shields": shields, "potions": potions,
+        "weapons": weapons, "shields": shields, "potions": potions, "load": mobility.load(items),
         "spells": sorted(spells, key=lambda spell: spell["slot"]),
         "enchanted_armor": [item for item in armor if item.get("magic_effect")],
     }
@@ -101,7 +99,7 @@ def hero(student_id: int, progress: Progress) -> dict[str, Any]:
     player = equipment(items, progress)
     player["defense"] += progress.battle.get("guard", 0)
     return {
-        **player, **wallet(student_id),
+        **player, **wallet(student_id), "skeleton_turns": progress.skeleton_turns,
         "tent_id": next((entry.pk for entry in items if is_bag(entry.slot) and entry.snapshot["category"] == "TENT"), None)
         if not progress.battle and not progress.tent_day else None,
         "swaps": [swap for swap, _ in _swaps(items, player["strength"])]
@@ -189,11 +187,6 @@ def _current_battle(monster: MonsterTemplate, progress: Progress) -> dict[str, A
     }
 
 
-def maneuver_chance(base: int, player: dict, monster: MonsterTemplate, battle: dict | None = None) -> int:
-    dexterity = magic.adjusted("dexterity", monster.dexterity, (battle or {}).get("enemy_effects", []))
-    return max(5, min(95, base + 5 * (player["dexterity"] - dexterity)))
-
-
 def battle_state(
     monster: MonsterTemplate, progress: Progress, player: dict[str, Any]
 ) -> dict[str, Any]:
@@ -208,8 +201,7 @@ def battle_state(
         state["attack_index"] = -1
     return {
         **state, "defense": magic.defense(state["defense"], state["enemy_effects"]),
-        "dodge_chance": maneuver_chance(DODGE_CHANCE, player, monster, state),
-        "flee_chance": maneuver_chance(FLEE_CHANCE, player, monster, state),
+        **mobility.maneuvers(player, monster, state),
         "chances": tactics.probabilities(monster, memory, player, state),
         "learned": bool(memory),
     }
@@ -275,10 +267,16 @@ def _enemy_turn(
             stat = max(attack_stats(attack), key=bonus)
             roll = magic.strike(active, "MONSTER", stat, bonus(stat), player["defense"], attack.value)
             if dodging and roll["face"] not in (1, 20) and roll["damage"]:
-                if randrange(100) < maneuver_chance(DODGE_CHANCE, player, monster, battle):
+                if randrange(100) < mobility.maneuvers(player, monster, battle)["dodge_chance"]:
                     roll.update(damage=0, dodged=True)
                 else:
                     progress.log.append("Не удалось уклониться.")
+            if roll["damage"] and "BONE" in battle["hero_effects"]:
+                battle["hero_effects"].remove("BONE")
+                absorbed = min(roll["damage"], 2)
+                roll["absorbed"] = absorbed
+                roll["damage"] -= absorbed
+                progress.log.append(f"Костяной щит поглощает {absorbed} ед. урона.")
             progress.turn_rolls.append(roll)
             benefit = min(roll["damage"], max(1, player["max_health"] - progress.wounds))
             progress.wounds += benefit
@@ -286,6 +284,11 @@ def _enemy_turn(
                 f"{monster.name} · {attack.get_effect_display()} · {dice.describe(roll)}. Потеряно {benefit} ед. здоровья."
             )
             if benefit:
+                if attack.effect == AttackEffect.DRAIN:
+                    stolen = min(benefit, monster.health - battle["health"])
+                    battle["health"] += stolen
+                    if stolen:
+                        progress.log.append(f"{monster.name} крадёт {stolen} ед. здоровья.")
                 status = magic.MONSTER_EFFECTS.get(attack.effect, "")
                 if status == "FIRE" and status not in incoming and status not in battle["hero_effects"]:
                     player["defense"] -= 2
@@ -347,6 +350,7 @@ def _victory(progress: Progress, monster: MonsterTemplate) -> str:
 def _defeat(progress: Progress) -> None:
     # Оставляем прохождение заблокированным до подтверждения, даже при перезагрузке.
     progress.battle = {"defeated": True}
+    progress.skeleton_turns = 0
     progress.trail = []
     progress.log.append("Поражение.")
 
@@ -379,6 +383,12 @@ def _hit(progress: Progress, monster: MonsterTemplate, player: dict, weapon: dic
         ) - damage
         tactics.learn(monster, memory, player, battle["shield"], max(0, prevented))
         battle["shield"] = None
+    if charged and weapon.get("magic_effect") == "DRAIN":
+        # Нельзя получить здоровье за урон сверх оставшихся у противника HP.
+        stolen = min(progress.wounds, damage, battle["health"])
+        progress.wounds -= stolen
+        if stolen:
+            progress.log.append(f"Кража жизни · восстановлено {stolen} ед. здоровья.")
     battle["health"] -= damage
     battle["defense"] = monster.defense
     progress.log.append(f"{weapon['name']} · {dice.describe(roll)}. Нанесено {damage} ед. урона.")
@@ -457,7 +467,7 @@ def resolve_action(
         progress.log.append("Ты готов уклониться от первого удара противника.")
     elif action == "FLEE":
         spend(2)
-        if randrange(100) < maneuver_chance(FLEE_CHANCE, player, monster, progress.battle):
+        if randrange(100) < mobility.maneuvers(player, monster, progress.battle)["flee_chance"]:
             progress.battle = {}
             return action
         progress.log.append("Не удалось сбежать. Противник ходит.")
@@ -483,6 +493,7 @@ def resolve_action(
         for entry, destination in plan.items():
             entry.slot = destination
         InventoryItem.objects.bulk_update(list(plan), ["slot"])
+        player["load"] = mobility.load(items)
         progress.log.append(f"В руке теперь «{swap['incoming']}» вместо «{swap['outgoing']}».")
     elif action == "END_TURN":
         spend(progress.battle["remaining"])
@@ -504,7 +515,9 @@ def resolve_action(
             player["mana"] = current_mana(player["max_mana"], progress)
         else:
             progress.wounds = missing - restored
-        next(entry for entry in items if entry.pk == item_id).delete()
+        consumed = next(entry for entry in items if entry.pk == item_id)
+        player["load"] = mobility.load([item for item in items if item is not consumed])
+        consumed.delete()
         label = "маны" if resource == "mana" else "здоровья"
         progress.log.append(f"{potion['name']} · восстановлено {restored} ед. {label}.")
     else:
@@ -518,7 +531,9 @@ def resolve_action(
             progress.battle["round"] += 1
         dead = magic.poison(progress, hero_max=player["max_health"])
         if not dead:
-            dead = _enemy_turn(progress, monster, player, memory)
+            magic.skeleton_strike(progress, player["max_health"])
+            if progress.battle["health"] > 0:
+                dead = _enemy_turn(progress, monster, player, memory)
         if not dead and progress.battle["health"] <= 0:
             _remember(monster, progress, memory)
             return "VICTORY"
