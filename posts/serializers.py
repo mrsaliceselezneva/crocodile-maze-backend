@@ -13,6 +13,28 @@ class PostQuerySerializer(StrictSerializer):
     page_size = PositivePageField(min_value=1, max_value=100, default=10)
 
 
+class LatestPostSerializer(serializers.Serializer):
+    id = serializers.IntegerField(min_value=1)
+    title = serializers.CharField()
+    page = serializers.IntegerField(min_value=1, help_text="Страница в ленте по 10 записей.")
+
+
+class UnreadPostsSerializer(serializers.Serializer):
+    ids = serializers.ListField(child=serializers.IntegerField(min_value=1))
+    latest = LatestPostSerializer(allow_null=True)
+
+
+class ReadPostsSerializer(StrictSerializer):
+    ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1, max_value=2**63 - 1), min_length=1, max_length=100,
+    )
+
+    def validate_ids(self, value: list[int]) -> list[int]:
+        if any(type(pk) is not int for pk in self.initial_data["ids"]):
+            raise serializers.ValidationError("Передайте целые номера публикаций.")
+        return list(dict.fromkeys(value))
+
+
 class PostRevisionQuerySerializer(StrictSerializer):
     revision = PositivePageField(
         min_value=1, max_value=2**31 - 1, help_text="Версия записи из последнего ответа сервера.",

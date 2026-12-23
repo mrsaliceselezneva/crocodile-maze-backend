@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
@@ -16,10 +17,10 @@ from users.models import Role, User
 from users.permissions import IsMazeAdmin
 from users.serializers import DetailErrorSerializer
 
-from .models import Post
+from .models import Post, PostRead
 from .serializers import (
     NewPostSerializer, PostPageSerializer, PostQuerySerializer, PostRevisionQuerySerializer,
-    PostSerializer,
+    PostSerializer, ReadPostsSerializer, UnreadPostsSerializer,
 )
 
 
@@ -33,14 +34,66 @@ def _lock_admin(request: Request) -> User:
     return user
 
 
-class CanUsePosts(BasePermission):
+class CanReadPosts(BasePermission):
     def has_permission(self, request: Request, view: APIView) -> bool:
         user = request.user
-        if not user.is_authenticated:
-            return False
-        if request.method in SAFE_METHODS:
-            return user.role.code in (Role.Code.STUDENT, Role.Code.TEACHER, Role.Code.ADMIN)
-        return user.role.code == Role.Code.ADMIN
+        return user.is_authenticated and user.role.code in (Role.Code.STUDENT, Role.Code.TEACHER, Role.Code.ADMIN)
+
+
+class CanUsePosts(CanReadPosts):
+    def has_permission(self, request: Request, view: APIView) -> bool:
+        return super().has_permission(request, view) and (
+            request.method in SAFE_METHODS or request.user.role.code == Role.Code.ADMIN
+        )
+
+
+def _unread(user: User):
+    return Post.objects.filter(
+        is_rules=False, notify=True, created_at__gte=user.date_joined,
+    ).exclude(author=user).exclude(reads__user=user)
+
+
+@method_decorator(never_cache, name="dispatch")
+@extend_schema(tags=["Публикации"])
+class UnreadPostsView(APIView):
+    authentication_classes = [SessionJWTAuthentication]
+    permission_classes = [CanReadPosts]
+
+    @extend_schema(summary="Новые посты для текущего пользователя", responses={200: UnreadPostsSerializer, **ACCESS_ERRORS})
+    def get(self, request: Request) -> Response:
+        # Не загружаем тексты публикаций при опросе из меню.
+        rows = list(_unread(request.user).values_list("pk", "created_at", "title"))
+        latest = None
+        if rows:
+            pk, created_at, title = rows[0]
+            before = Post.objects.filter(
+                Q(is_rules=True) | Q(created_at__gt=created_at) | Q(created_at=created_at, pk__gt=pk)
+            ).count()
+            latest = {"id": pk, "title": title, "page": before // 10 + 1}
+        return Response({"ids": [row[0] for row in rows], "latest": latest})
+
+
+@method_decorator(never_cache, name="dispatch")
+@extend_schema(tags=["Публикации"])
+class ReadPostsView(APIView):
+    authentication_classes = [SessionJWTAuthentication]
+    permission_classes = [CanReadPosts]
+    parser_classes = [JSONParser]
+
+    @extend_schema(summary="Отметить просмотренные записи", request=ReadPostsSerializer,
+                   responses={204: None, 400: INVALID, **ACCESS_ERRORS})
+    @transaction.atomic
+    def post(self, request: Request) -> Response:
+        form = ReadPostsSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        # Только показанные клиенту ID. Публикация, появившаяся между GET и POST, останется новой.
+        ids = _unread(request.user).filter(pk__in=form.validated_data["ids"]).order_by("pk").select_for_update(
+            no_key=True,
+        ).values_list("pk", flat=True)
+        PostRead.objects.bulk_create(
+            [PostRead(user=request.user, post_id=pk) for pk in ids], ignore_conflicts=True,
+        )
+        return Response(status=204)
 
 
 @method_decorator(never_cache, name="dispatch")

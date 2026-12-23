@@ -11,6 +11,7 @@ class Post(models.Model):
     )
     created_at = models.DateTimeField("Опубликовано", auto_now_add=True)
     is_rules = models.BooleanField("Правила лабиринта", default=False)
+    notify = models.BooleanField("Уведомлять о публикации", default=True, db_default=True)
     revision = models.PositiveIntegerField("Версия", default=1)
 
     class Meta:
@@ -25,4 +26,14 @@ class Post(models.Model):
             models.UniqueConstraint(
                 fields=["is_rules"], condition=models.Q(is_rules=True), name="posts_single_rules",
             ),
+        ]
+
+
+class PostRead(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="post_reads")
+    post = models.ForeignKey(Post, on_delete=models.CASCADE, related_name="reads")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "post"], name="posts_read_once"),
         ]

@@ -11,7 +11,7 @@ from catalog.views import ItemViewSet, MonsterViewSet
 from expeditions.group_views import GroupViewSet
 from inventory.views import DiscardView, InventoryImageView, InventoryView, MoveView
 from maze.views import MazeViewSet
-from posts.views import PostDetailView, PostsView
+from posts.views import PostDetailView, PostsView, ReadPostsView, UnreadPostsView
 from users.management_views import UserManagementViewSet
 
 admin_api = SimpleRouter(use_regex_path=False)
@@ -25,6 +25,8 @@ urlpatterns = [
     path("", include("core.urls")),
     path("api/auth/", include("users.urls")),
     path("api/posts/", PostsView.as_view(), name="posts"),
+    path("api/posts/unread/", UnreadPostsView.as_view(), name="posts-unread"),
+    path("api/posts/read/", ReadPostsView.as_view(), name="posts-read"),
     path("api/posts/<int:pk>/", PostDetailView.as_view(), name="post-detail"),
     path("api/inventory/", InventoryView.as_view(), name="inventory"),
     path("api/inventory/move/", MoveView.as_view(), name="inventory-move"),
