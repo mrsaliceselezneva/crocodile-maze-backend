@@ -228,23 +228,26 @@ class GroupViewSet(AdminViewSet):
         return Response(GroupPositionsSerializer(positions).data)
 
     @extend_schema(
-        summary="Начислить участнику группы шаги, золото или баллы развития",
-        description="Без resource начисляются шаги. Повтор с тем же request_id и параметрами безопасен.",
+        summary="Выдать или списать шаги, золото или баллы развития",
+        description=(
+            "Администратор может изменить баланс ученика любой группы, учитель — только назначенной ему группы. "
+            "По умолчанию меняются шаги. При нехватке ресурса сервер вернёт 409. "
+            "Повтор с тем же request_id и параметрами безопасен."
+        ),
         request=GroupGrantSerializer, responses={**CHANGED, 409: CONFLICT},
     )
-    @action(detail=True, methods=["post"], permission_classes=[IsMazeAdmin])
+    @action(detail=True, methods=["post"])
     @transaction.atomic
     def steps(self, request: Request, pk: int) -> Response:
         form = GroupGrantSerializer(data=request.data)
         form.is_valid(raise_exception=True)
-        group = self.get_object()
-        grant_steps(group, request.user, **form.validated_data)
+        group = grant_steps(pk, request.user, **form.validated_data)
         return Response(self.get_serializer(group).data)
 
     @extend_schema(
-        summary="Журнал ручных и автоматических начислений ученику во всех группах",
+        summary="Журнал начислений и списаний ученика во всех группах",
         description="Только для администратора. Ученик должен состоять в группе из адреса запроса. "
-                    "Для всего журнала передайте source=ALL. Без фильтра источника видны только ручные выдачи.",
+                    "Для всего журнала передайте source=ALL. Без фильтра источника видны только ручные операции.",
         parameters=[GrantHistoryQuerySerializer],
         responses={200: GrantHistoryPageSerializer, 400: INVALID, **DETAIL_ERRORS},
     )

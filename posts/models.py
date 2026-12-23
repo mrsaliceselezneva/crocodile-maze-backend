@@ -12,6 +12,7 @@ class Post(models.Model):
     created_at = models.DateTimeField("Опубликовано", auto_now_add=True)
     is_rules = models.BooleanField("Правила лабиринта", default=False)
     notify = models.BooleanField("Уведомлять о публикации", default=True, db_default=True)
+    student_notice_at = models.DateTimeField("Время уведомления учеников", null=True, blank=True)
     revision = models.PositiveIntegerField("Версия", default=1)
 
     class Meta:

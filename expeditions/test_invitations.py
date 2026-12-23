@@ -122,7 +122,7 @@ class GroupTeacherTests(TestCase):
         changed = self.manager.patch(self.url, {"teacher_id": self.other.pk}, content_type=JSON)
         self.assertIsNone(changed.json()["creator"])
 
-    def test_teacher_cannot_manage_foreign_groups_or_add_students_or_grant_steps(self):
+    def test_teacher_can_grant_steps_only_in_own_group_and_cannot_add_students_directly(self):
         other = bearer_client(self.other)
         self.assertEqual(other.get(GROUPS).json(), {"count": 0, "results": []})
         self.assertEqual(other.get(self.url).status_code, 404)
@@ -136,8 +136,9 @@ class GroupTeacherTests(TestCase):
         self.assertFalse(Membership.objects.exists())
         self.manager.post(self.url + "students/", students, content_type=JSON)
         grant = {"student_id": self.student.pk, "amount": 3, "request_id": str(uuid4())}
-        self.assertEqual(self.client.post(self.url + "steps/", grant, content_type=JSON).status_code, 403)
-        self.assertEqual(self.client.get(self.url).json()["students"][0]["steps"], 0)
+        self.assertEqual(other.post(self.url + "steps/", grant, content_type=JSON).status_code, 404)
+        self.assertEqual(self.client.post(self.url + "steps/", grant, content_type=JSON).status_code, 200)
+        self.assertEqual(self.client.get(self.url).json()["students"][0]["steps"], 3)
         removal = f"{self.url}students/{self.student.pk}/"
         self.assertEqual(other.delete(removal).status_code, 404)
         self.assertEqual(self.client.delete(removal).json()["students"], [])

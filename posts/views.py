@@ -48,9 +48,10 @@ class CanUsePosts(CanReadPosts):
 
 
 def _unread(user: User):
-    return Post.objects.filter(
-        is_rules=False, notify=True, created_at__gte=user.date_joined,
-    ).exclude(author=user).exclude(reads__user=user)
+    eligible = Q(notify=True, created_at__gte=user.date_joined)
+    if user.role.code == Role.Code.STUDENT:
+        eligible |= Q(student_notice_at__gte=user.date_joined)
+    return Post.objects.filter(eligible, is_rules=False).exclude(author=user).exclude(reads__user=user)
 
 
 @method_decorator(never_cache, name="dispatch")

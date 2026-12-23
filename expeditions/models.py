@@ -196,12 +196,15 @@ class StepGrant(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="issued_step_grants"
     )
     resource = models.CharField("Ресурс", max_length=6, choices=Resource.choices, default=Resource.STEPS)
-    amount = models.PositiveIntegerField("Начислено")
+    amount = models.IntegerField("Изменение баланса")
     created_at = models.DateTimeField("Время начисления", auto_now_add=True)
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=models.Q(amount__gt=0), name="step_grant_positive"),
+            models.CheckConstraint(
+                condition=models.Q(amount__range=(-2_147_483_647, 2_147_483_647)) & ~models.Q(amount=0),
+                name="step_grant_signed_amount",
+            ),
             models.CheckConstraint(
                 condition=models.Q(resource__in=["STEPS", "COINS", "POINTS"]), name="step_grant_valid_resource",
             ),

@@ -40,6 +40,14 @@ def _initial_points(student_id: int) -> int:
     return (points or 0) // 10
 
 
+def lock_stats(student_id: int) -> StudentStats:
+    """Получить баланс для изменения под блокировкой аккаунта ученика."""
+    stats, _ = StudentStats.objects.select_for_update().get_or_create(
+        student_id=student_id, defaults={"points": lambda: _initial_points(student_id)},
+    )
+    return stats
+
+
 def credit_points(student_id: int, amount: int, total: int | None = None) -> None:
     """В транзакции под блокировкой User. Ночной расчёт передаёт total уже с учётом amount."""
     updated = StudentStats.objects.filter(student_id=student_id).update(
@@ -98,9 +106,7 @@ def upgrade(
         raise PermissionDenied("Доступ к игре изменился.")
     if in_combat(student.pk):
         raise StateConflict("Сначала заверши бой.")
-    stats, _ = StudentStats.objects.select_for_update().get_or_create(
-        student_id=student.pk, defaults={"points": lambda: _initial_points(student.pk)},
-    )
+    stats = lock_stats(student.pk)
     if revision != stats.revision:
         raise StateConflict("Характеристики изменились. Обнови данные.")
     if stat not in UPGRADES:

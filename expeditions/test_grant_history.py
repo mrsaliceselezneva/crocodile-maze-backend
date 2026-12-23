@@ -1,7 +1,7 @@
 from datetime import datetime
 from importlib import import_module
 from unittest.mock import patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from django.apps import apps
 from django.db import connection
@@ -166,3 +166,26 @@ class GrantHistoryTests(TestCase):
             self.assertEqual(self.client.get(self.url + "?" + query).status_code, 400)
         self.group.memberships.filter(student=self.player).delete()
         self.assertEqual(self.client.get(self.url, {"source": "AUTO"}).status_code, 404)
+
+    def test_teacher_correction_shows_in_admin_history_beside_automatic_credit(self):
+        teacher = bearer_client(self.teacher)
+        with (
+            patch("expeditions.rewards.timezone.now", return_value=NOW),
+            patch("expeditions.rewards.fetch_page", return_value=[entry("1/A")]),
+        ):
+            sync(self.player.pk)
+        data = {"student_id": self.player.pk, "resource": "POINTS", "amount": -1, "request_id": str(uuid4())}
+        response = teacher.post(self.base + "steps/", data, content_type=JSON)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["students"][0]["points"], 0)
+        for source in ("ALL", "AUTO", "MANUAL"):
+            self.assertEqual(teacher.get(self.url, {"source": source, "resource": "POINTS"}).status_code, 403)
+        manual, = self.history(source="MANUAL", resource="POINTS")["results"]
+        self.assertEqual(manual["request_id"], data["request_id"])
+        self.assertEqual((manual["amount"], manual["administrator"], manual["group_id"]),
+                         (-1, self.teacher.username, self.group.pk))
+        automatic, = self.history(source="AUTO", resource="POINTS")["results"]
+        self.assertEqual((automatic["source"], automatic["amount"]), ("CODEFORCES", 1))
+        self.assertCountEqual(self.history(source="ALL", resource="POINTS")["results"], [manual, automatic])
+        self.assertEqual(self.history(source="ALL", resource="STEPS")["count"], 1)
+        self.assertEqual(StepBalance.objects.get().steps, 1)

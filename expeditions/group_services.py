@@ -6,7 +6,7 @@ from django.db.models import BigIntegerField, Case, Exists, F, FilteredRelation,
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from catalog.models import MonsterKind, MonsterTemplate
 from core.management_api import StateConflict
@@ -16,9 +16,9 @@ from users.models import Role, User
 
 from .game_rules import earlier_open, midnight
 from .invitations import pending_invitations
-from .models import Assignment, AssignmentWin, Membership, Progress, StepGrant, StudyGroup
+from .models import Assignment, AssignmentWin, Membership, Progress, StepBalance, StepGrant, StudyGroup
 from .patrol import location, prepare_day
-from .stats import credit_points
+from .stats import lock_stats
 from .steps import MAX_STEPS, credit_steps
 
 MAX_BALANCE = 2**53 - 1  # Максимальное точное целое на клиенте для полей PositiveBigIntegerField.
@@ -250,15 +250,30 @@ def unassign_maze(group: StudyGroup, maze_id: int | None = None) -> None:
     )
 
 
+def _lock_grant_group(group_id: int, actor: User) -> StudyGroup:
+    # Как при смене роли или блокировке учителя, сначала фиксируем аккаунт, затем его группу.
+    issuer = User.objects.select_for_update(of=("self",), no_key=True).filter(
+        pk=actor.pk, is_active=True, session_version=actor.session_version, role_id=actor.role_id,
+    ).select_related("role").only("role__code").first()
+    if not issuer or issuer.role.code not in (Role.Code.TEACHER, Role.Code.ADMIN):
+        raise PermissionDenied("Нет доступа к изменению баланса.")
+    groups = StudyGroup.objects.select_for_update(of=("self",)).select_related("teacher", "creator")
+    if issuer.role.code == Role.Code.TEACHER:
+        groups = groups.filter(teacher_id=actor.pk)
+    return get_object_or_404(groups, pk=group_id)
+
+
+@transaction.atomic
 def grant_steps(
-    group: StudyGroup, administrator: User, student_id: int, amount: int, request_id: UUID,
+    group: StudyGroup | int, administrator: User, student_id: int, amount: int, request_id: UUID,
     resource: str = StepGrant.Resource.STEPS,
-) -> None:
-    """В рамках общей транзакции начислить ресурс, по умолчанию шаги."""
+) -> StudyGroup:
+    """Записать ручную операцию вместе с изменением общего баланса ученика."""
     if resource not in StepGrant.Resource.values:
         raise ValidationError({"resource": ["Выберите шаги, золото или баллы развития."]})
-    if type(amount) is not int or not 1 <= amount <= MAX_STEPS:
-        raise ValidationError({"amount": ["Укажите целое число от 1 до 2 147 483 647."]})
+    if type(amount) is not int or not 1 <= abs(amount) <= MAX_STEPS:
+        raise ValidationError({"amount": ["Укажите ненулевое целое число до 2 147 483 647 по модулю."]})
+    group = _lock_grant_group(group.pk if isinstance(group, StudyGroup) else group, administrator)
     # Такой же порядок блокировок, как при ходе ученика: участие, аккаунт, баланс.
     get_object_or_404(group.memberships.select_for_update(), student_id=student_id)
     student = get_object_or_404(
@@ -275,21 +290,28 @@ def grant_steps(
         if (grant.group_id, grant.administrator_id, grant.student_id, grant.resource, grant.amount) != (
             group.pk, administrator.pk, student_id, resource, amount,
         ):
-            raise StateConflict("Этот идентификатор уже использован для другого начисления.")
-        return
+            raise StateConflict("Этот идентификатор уже использован для другой операции.")
+        return group
     if resource == StepGrant.Resource.STEPS:
-        credit_steps(student, amount)
+        if amount > 0:
+            credit_steps(student, amount)
+        elif not StepBalance.objects.filter(student=student, steps__gte=-amount).update(steps=F("steps") + amount):
+            raise StateConflict("Недостаточно шагов для списания.")
     elif resource == StepGrant.Resource.COINS:
         inventory, _ = get_inventory(student_id)
-        if inventory.coins + amount > MAX_BALANCE:
-            raise StateConflict("Превышен максимальный баланс золота.")
         inventory.coins += amount
+        if inventory.coins < 0:
+            raise StateConflict("Недостаточно золота для списания.")
+        if inventory.coins > MAX_BALANCE:
+            raise StateConflict("Превышен максимальный баланс золота.")
         inventory.save(update_fields=["coins"])
     elif resource == StepGrant.Resource.POINTS:
-        balance = User.objects.only("pk").annotate(
-            points=F("student_stats__points"), legacy_points=F("codeforces_sync__bonus__points"),
-        ).get(pk=student_id)
-        total = _points(balance) + amount
-        if total > MAX_BALANCE:
+        stats = lock_stats(student_id)
+        stats.points += amount
+        if stats.points < 0:
+            raise StateConflict("Недостаточно баллов развития для списания.")
+        if stats.points > MAX_BALANCE:
             raise StateConflict("Превышен максимальный баланс баллов развития.")
-        credit_points(student_id, amount, total=total)
+        stats.revision += 1
+        stats.save(update_fields=["points", "revision"])
+    return group

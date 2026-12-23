@@ -40,8 +40,9 @@ class GroupGrantTests(TestCase):
         self.payload = {"student_id": self.student.pk, "amount": 5, "request_id": str(uuid4())}
         self.history = f"{self.url}students/{self.student.pk}/grants/"
 
-    def grant(self, status=200, **changes):
-        result = self.client.post(self.url + "steps/", {**self.payload, **changes}, content_type=JSON)
+    def grant(self, status=200, *, client=None, **changes):
+        client = client or self.client
+        result = client.post(self.url + "steps/", {**self.payload, **changes}, content_type=JSON)
         self.assertEqual(result.status_code, status, result.content)
         if status == 200:
             return result.json()["students"][0]
@@ -92,6 +93,62 @@ class GroupGrantTests(TestCase):
         self.assertEqual(self.grant(resource="STEPS")["steps"], 5)
         self.grant(409, resource="COINS")
         self.assertEqual(StepGrant.objects.get().resource, "STEPS")
+
+    def test_both_issuers_can_credit_and_debit_each_resource_once(self):
+        teacher = bearer_client(self.teacher)
+        for resource in StepGrant.Resource.values:
+            with self.subTest(resource=resource):
+                field = resource.lower()
+                credit = {"resource": resource, "request_id": str(uuid4()), "amount": MAX_STEPS}
+                debit = {"resource": resource, "request_id": str(uuid4()), "amount": -MAX_STEPS}
+                self.assertEqual(self.grant(client=teacher, **credit)[field], MAX_STEPS)
+                self.assertEqual(self.grant(**debit)[field], 0)
+                self.assertEqual(self.grant(**debit)[field], 0)
+                self.assertEqual(self.grant(client=teacher, **credit)[field], 0)
+                self.assertEqual(self.grant(resource=resource, request_id=str(uuid4()))[field], 5)
+                correction = {"resource": resource, "request_id": str(uuid4()), "amount": -3}
+                self.assertEqual(self.grant(client=teacher, **correction)[field], 2)
+                # После списания остаток меньше суммы повтора. Проверка UUID должна сработать первой.
+                self.assertEqual(self.grant(client=teacher, **correction)[field], 2)
+                self.grant(409, client=teacher, **{**correction, "amount": 3})
+                self.grant(409, **correction)
+                self.grant(409, client=teacher, resource=resource, request_id=str(uuid4()), amount=-3)
+                journal = self.client.get(self.history, {"resource": resource, "source": "MANUAL"}).json()
+                self.assertCountEqual(
+                    [(row["administrator"], row["amount"]) for row in journal["results"]],
+                    [("mentor", MAX_STEPS), ("admin", -MAX_STEPS), ("admin", 5), ("mentor", -3)],
+                )
+        self.assertEqual(StepGrant.objects.count(), 12)
+        student = self.client.get(f"{GROUPS}{self.other.pk}/").json()["students"][0]
+        self.assertEqual((student["steps"], student["coins"], student["points"]), (2, 2, 2))
+        self.assertEqual(StudentStats.objects.get().revision, 4)
+        self.assertCountEqual(Inventory.objects.get().items.values_list("slot", "snapshot"), STARTER)
+
+    def test_overdraft_of_empty_balance_has_no_side_effects(self):
+        for resource in StepGrant.Resource.values:
+            self.grant(409, resource=resource, amount=-1)
+        for model in (StepGrant, StepBalance, Inventory, StudentStats):
+            self.assertFalse(model.objects.exists())
+        self.assertEqual(self.client.get(self.history, {"source": "ALL"}).json(), {"count": 0, "results": []})
+        # Отказ не занимает идентификатор операции.
+        self.assertEqual(self.grant()["steps"], 5)
+
+    def test_legacy_points_can_be_debited_once_without_reusing_spent_points(self):
+        record = CodeforcesSync.objects.create(student=self.student, handle="student", bonus={"points": 79})
+        self.grant(409, resource="POINTS", amount=-8)
+        self.assertFalse(StudentStats.objects.exists())
+        self.assertEqual(self.grant(resource="POINTS", amount=-2)["points"], 5)
+        student = bearer_client(self.student)
+        url = "/api/game/stats/"
+        upgrade = {"stat": "strength", "revision": 0}
+        self.assertEqual(student.post(url, upgrade, content_type=JSON).status_code, 409)
+        upgrade["revision"] = 1
+        self.assertEqual(student.post(url, upgrade, content_type=JSON).json()["points"], 0)
+        self.grant(409, resource="POINTS", amount=-1, request_id=str(uuid4()))
+        self.assertEqual(StudentStats.objects.values_list("points", "revision").get(), (0, 2))
+        self.assertEqual(StepGrant.objects.get().amount, -2)
+        record.refresh_from_db()
+        self.assertEqual(record.bonus, {"points": 79})
 
     def test_journal_shows_only_manual_grants_to_one_student_across_groups(self):
         self.grant(resource="POINTS")
@@ -159,27 +216,41 @@ class GroupGrantTests(TestCase):
             self.grant(400, resource=value)
         Inventory.objects.create(owner=self.student, coins=MAX_BALANCE)
         StudentStats.objects.create(student=self.student, points=MAX_BALANCE)
-        for resource in ("COINS", "POINTS"):
-            for value in (0, True, -1, 0.1, "1", MAX_STEPS + 1):
+        StepBalance.objects.create(student=self.student, steps=MAX_STEPS)
+        for resource in StepGrant.Resource.values:
+            for value in (0, True, 0.1, -1.0, "1", "-1", MAX_STEPS + 1, -MAX_STEPS - 1):
                 self.grant(400, resource=resource, amount=value)
             self.grant(409, resource=resource)
         self.assertFalse(StepGrant.objects.exists())
+        self.assertEqual(StepBalance.objects.get().steps, MAX_STEPS)
         self.assertEqual(Inventory.objects.get().coins, MAX_BALANCE)
         stats = StudentStats.objects.get()
         self.assertEqual((stats.points, stats.revision), (MAX_BALANCE, 0))
 
-    def test_grants_require_admin_and_active_group_student(self):
+    def test_grants_require_authorized_issuer_and_active_group_student(self):
         outsider = account("outsider", "STUDENT")
+        teacher = bearer_client(self.teacher)
+        pupil = bearer_client(self.student)
+        for resource in StepGrant.Resource.values:
+            for amount in (2, -2):
+                self.grant(403, client=pupil, resource=resource, amount=amount)
+                for client in (self.client, teacher):
+                    self.grant(404, client=client, resource=resource, amount=amount, student_id=outsider.pk)
         User.objects.filter(pk=self.student.pk).update(is_active=False)
-        for resource in ("COINS", "POINTS"):
-            for user in (self.teacher, outsider):
-                response = bearer_client(user).post(
-                    self.url + "steps/", {**self.payload, "resource": resource}, content_type=JSON,
-                )
-                self.assertEqual(response.status_code, 403)
-            self.grant(404, resource=resource, student_id=outsider.pk)
-            self.grant(404, resource=resource)
+        for client in (self.client, teacher):
+            self.grant(404, client=client, resource="POINTS")
+            self.grant(404, client=client, resource="COINS", amount=-1)
         self.assertFalse(StepGrant.objects.exists())
+
+    def test_teacher_loses_access_on_reassignment_even_as_group_creator(self):
+        teacher = bearer_client(self.teacher)
+        replacement = account("newteacher", "TEACHER")
+        StudyGroup.objects.filter(pk=self.group.pk).update(creator=self.teacher, teacher=replacement)
+        for resource in StepGrant.Resource.values:
+            self.grant(404, client=teacher, resource=resource)
+            self.grant(404, client=teacher, resource=resource, amount=-1)
+        self.assertFalse(StepGrant.objects.exists())
+        self.assertEqual(self.grant(client=bearer_client(replacement), resource="COINS")["coins"], 5)
 
     def test_teacher_cannot_find_changed_roles_or_access_foreign_lists(self):
         client = bearer_client(self.teacher)
@@ -189,6 +260,7 @@ class GroupGrantTests(TestCase):
         game = Assignment.objects.create(group=self.group, maze=board, winner=former, won_at=timezone.now())
         Progress.objects.create(assignment=game, student=former, position=1, moves=1)
         User.objects.filter(pk=former.pk).update(role=self.teacher.role)
+        self.grant(404, client=client, student_id=former.pk, amount=-1)
         rows = client.get(GROUPS).json()["results"]
         self.assertEqual([(row["id"], row["student_count"]) for row in rows], [(self.group.pk, 1)])
         self.assertEqual(client.get(GROUPS, {"search": self.other.name}).json()["count"], 0)
@@ -262,3 +334,40 @@ class ConcurrentResourceGrantsTests(RoleTransactionTestCase):
         self.assertEqual(StudentStats.objects.get().points, 8)
         self.assertEqual(Inventory.objects.get().coins, 8)
         self.assertEqual(Inventory.objects.get().items.count(), len(STARTER))
+
+
+@skipUnlessDBFeature("has_select_for_update")
+class ConcurrentDebitTests(RoleTransactionTestCase):
+    def test_simultaneous_debits_in_two_groups_cannot_overdraw_shared_balance(self):
+        admin = account("admin", "ADMIN")
+        teacher = account("mentor", "TEACHER")
+        student = account("student", "STUDENT")
+        first = StudyGroup.objects.create(name="А")
+        second = StudyGroup.objects.create(name="Б", teacher=teacher)
+        for group in (first, second):
+            Membership.objects.create(group=group, student=student)
+        StepBalance.objects.create(student=student, steps=5)
+        Inventory.objects.create(owner=student, coins=5)
+        StudentStats.objects.create(student=student, points=5)
+        barrier = Barrier(2)
+
+        def send(request):
+            issuer, group, resource = request
+            data = {"student_id": student.pk, "resource": resource, "amount": -3, "request_id": str(uuid4())}
+            try:
+                client = bearer_client(issuer)
+                barrier.wait(timeout=10)
+                return client.post(f"{GROUPS}{group.pk}/steps/", data, content_type=JSON).status_code
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for resource in StepGrant.Resource.values:
+                requests = [(admin, first, resource), (teacher, second, resource)]
+                self.assertCountEqual(list(pool.map(send, requests)), [200, 409])
+        self.assertCountEqual(
+            StepGrant.objects.values_list("resource", "amount"), [(key, -3) for key in StepGrant.Resource.values],
+        )
+        self.assertEqual(StepBalance.objects.get().steps, 2)
+        self.assertEqual(Inventory.objects.get().coins, 2)
+        self.assertEqual(StudentStats.objects.get().points, 2)

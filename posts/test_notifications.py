@@ -1,5 +1,9 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from importlib import import_module
+from unittest.mock import patch
 
+from django.apps import apps
+from django.db import connection
 from django.test import Client, TestCase
 
 from users.models import Role, User
@@ -93,6 +97,50 @@ class PostNotificationTests(TestCase):
         self.mark_read(self.student, snapshot)
         self.assert_unread(self.student, new)
         self.assert_unread(self.teacher, new, seen, old)
+
+    def test_launch_day_posts_reach_existing_students_only_once_in_game_time(self):
+        migration = import_module("posts.migrations.0025_student_launch_posts")
+        # 23 декабря в UTC+4. Ученик зарегистрировался между публикациями.
+        start = datetime(2026, 12, 22, 20, tzinfo=timezone.utc)
+        end = start + timedelta(days=1)
+        User.objects.filter(pk=self.users["STUDENT"].pk).update(date_joined=start + timedelta(hours=5))
+        User.objects.filter(role__code__in=["TEACHER", "ADMIN"]).update(date_joined=start - timedelta(days=1))
+        late = User.objects.create_user(username="late", role=self.users["STUDENT"].role,
+                                        date_joined=end + timedelta(seconds=1))
+
+        def legacy(title, at, **fields):
+            post = Post.objects.create(title=title, body="Текст", notify=False, **fields)
+            Post.objects.filter(pk=post.pk).update(created_at=at)
+            return post
+
+        before = legacy("Бета тест", start - timedelta(microseconds=1))
+        first = legacy("Карта", start)
+        last = legacy("Бой", end - timedelta(microseconds=1), author=self.users["ADMIN"])
+        after = legacy("Завтра", end)
+        Post.objects.filter(pk=self.rules.pk).update(created_at=start)
+        ordinary = self.publish("После запуска уведомлений")
+        Post.objects.filter(pk=ordinary.pk).update(created_at=start + timedelta(hours=6))
+        self.mark_read(self.student, [ordinary.pk])
+        self.assert_unread(self.student)
+        with patch.object(migration, "now", return_value=end):
+            migration.notify_students(apps, connection.schema_editor())
+
+        self.assert_unread(self.student, last, first)
+        self.assert_unread(self.teacher, ordinary)
+        self.assert_unread(self.admin)
+        self.assert_unread(bearer_client(late))
+        self.assertFalse(Post.objects.filter(
+            pk__in=[self.rules.pk, ordinary.pk, before.pk, after.pk], student_notice_at__isnull=False,
+        ).exists())
+        self.mark_read(self.student, [last.pk])
+        with patch.object(migration, "now", return_value=end + timedelta(days=1)):
+            migration.notify_students(apps, connection.schema_editor())
+        self.assert_unread(self.student, first)
+        self.assert_unread(bearer_client(late))
+        self.mark_read(self.student, [first.pk])
+        self.assert_unread(self.student)
+        first.refresh_from_db()
+        self.assertEqual((first.created_at, first.revision, first.notify), (start, 1, False))
 
     def test_edits_keep_author_and_read_state_deletion_removes_notification_and_receipts(self):
         post = self.publish("Объявление")

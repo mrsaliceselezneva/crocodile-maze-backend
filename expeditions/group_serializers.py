@@ -201,8 +201,16 @@ class RequestIdField(serializers.UUIDField):
 class GroupGrantSerializer(StrictSerializer):
     student_id = JsonInteger(min_value=1, max_value=2**63 - 1)
     resource = serializers.ChoiceField(choices=StepGrant.Resource.choices, default=StepGrant.Resource.STEPS)
-    amount = JsonInteger(min_value=1, max_value=MAX_STEPS)
+    amount = JsonInteger(
+        min_value=-MAX_STEPS, max_value=MAX_STEPS,
+        help_text="Положительное число для выдачи, отрицательное для списания. Ноль запрещён.",
+    )
     request_id = RequestIdField(help_text="Повтор запроса требует того же UUID.")
+
+    def validate_amount(self, value: int) -> int:
+        if value == 0:
+            raise serializers.ValidationError("Сумма операции не может быть нулевой.")
+        return value
 
 
 class GrantHistoryQuerySerializer(StrictSerializer):
@@ -216,13 +224,17 @@ class GrantEntrySerializer(serializers.Serializer):
     request_id = serializers.UUIDField()
     created_at = serializers.DateTimeField(allow_null=True)
     student_id = serializers.IntegerField()
-    administrator = serializers.CharField(source="issuer", allow_null=True)
+    administrator = serializers.CharField(
+        source="issuer", allow_null=True, help_text="Хендл учителя или администратора при ручной операции.",
+    )
     source = serializers.ChoiceField(choices=["MANUAL", *AutomaticGrant.Source.values])
     detail = serializers.CharField(allow_blank=True)
     group_id = serializers.IntegerField(allow_null=True)
     group_name = serializers.CharField(allow_null=True)
     resource = serializers.ChoiceField(choices=StepGrant.Resource.choices)
-    amount = serializers.IntegerField(min_value=1, max_value=MAX_BALANCE)
+    amount = serializers.IntegerField(
+        min_value=-MAX_STEPS, max_value=MAX_BALANCE, help_text="Списание отображается со знаком минус.",
+    )
 
 
 class GrantHistoryPageSerializer(AdminPageSerializer):
