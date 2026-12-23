@@ -1,8 +1,10 @@
 from datetime import datetime
+from uuid import uuid4
 
 from django.conf import settings
 from django.db import models
 from django.db.models.functions import Lower
+from django.utils import timezone
 
 from maze.models import Maze
 
@@ -200,6 +202,40 @@ class StepGrant(models.Model):
             models.CheckConstraint(condition=models.Q(amount__gt=0), name="step_grant_positive"),
             models.CheckConstraint(
                 condition=models.Q(resource__in=["STEPS", "COINS", "POINTS"]), name="step_grant_valid_resource",
+            ),
+        ]
+
+
+class AutomaticGrant(models.Model):
+    """Запись выдачи в транзакции начисления. Балансы из журнала не пересчитываются."""
+
+    class Source(models.TextChoices):
+        CODEFORCES = "CODEFORCES", "Codeforces"
+        VICTORY = "VICTORY", "Победа"
+        START = "START", "Начало прохождения"
+        DEXTERITY = "DEXTERITY", "Ловкость"
+
+    request_id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    group = models.ForeignKey(StudyGroup, on_delete=models.SET_NULL, null=True, related_name="+")
+    resource = models.CharField(max_length=6, choices=StepGrant.Resource.choices)
+    amount = models.PositiveBigIntegerField("Начислено")
+    source = models.CharField("Основание", max_length=10, choices=Source.choices)
+    detail = models.TextField("Подробности")
+    # У суммарной записи старых наград Codeforces может не быть точного времени.
+    created_at = models.DateTimeField("Время начисления", default=timezone.now, null=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["student", "-created_at", "-request_id"], name="automatic_grant_history")]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="automatic_grant_positive"),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(source="CODEFORCES", resource__in=["STEPS", "POINTS"])
+                    | models.Q(source="VICTORY", resource__in=["COINS", "POINTS"])
+                    | models.Q(source__in=["START", "DEXTERITY"], resource="STEPS")
+                ),
+                name="automatic_grant_source_resource",
             ),
         ]
 

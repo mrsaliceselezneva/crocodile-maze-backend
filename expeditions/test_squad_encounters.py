@@ -12,7 +12,7 @@ from inventory.trade import receive_reward
 from users.models import Role, User
 from users.testing import bearer_client
 
-from .models import Progress, Squad, StudentStats, StudyGroup
+from .models import AutomaticGrant, Progress, Squad, StudentStats, StudyGroup
 from .test_game import assign, path, start, student
 from .test_patrol import board, instance
 
@@ -121,6 +121,7 @@ class SquadEncounterTests(TestCase):
             self.assertEqual(payment.call_count, 2)
         self.assertFalse(MonsterReward.objects.exists())
         self.assertFalse(MonsterRewardShare.objects.exists())
+        self.assertFalse(AutomaticGrant.objects.filter(source="VICTORY").exists())
         self.assertEqual(self.state(self.bob), before)
         self.assertEqual(self.hit(self.bob)["event"], "VICTORY")
         self.assertEqual(MonsterReward.objects.get().shares.count(), 2)

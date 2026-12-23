@@ -22,7 +22,7 @@ from .busy import is_busy, other_players, warn_if_busy
 from .combat import battle_state, engage, fight, hero, respawn
 from .game_rules import CAMP_ACTIONS, DIRECTIONS, OPPOSITE, destination, earlier_open, exit_mask, midnight
 from .group_services import load_squad_winners
-from .models import Assignment, Progress, StepBalance
+from .models import Assignment, AutomaticGrant, Progress, StepBalance, StepGrant
 from .patrol import advance, mark_victory, object_at_player, prepare_day
 from .pilot import PilotCounters
 from .squad_combat import squad_fight, start_battle
@@ -215,6 +215,7 @@ def _state(
         "event": event,
         "log": progress.log,
         "rolls": progress.turn_rolls,
+        **({"defense_result": progress.defense_result} if hasattr(progress, "defense_result") else {}),
     }
 
 
@@ -257,7 +258,7 @@ def _act(
         engage(progress, cell.enemy, cell.home)
         progress.log.append("В сундуке спрятался мимик!")
         return action
-    if action in ("ATTACK", "CAST", "USE", "SWAP", "GUARD", "DODGE", "FLEE", "END_TURN"):
+    if action in ("ATTACK", "CAST", "USE", "SWAP", "GUARD", "DODGE", "DEFEND", "FLEE", "END_TURN"):
         if cell.enemy and progress.battle and cell.home is not None:
             progress.battle["home"] = cell.home
         event = fight(progress, cell.enemy, action, item_id, hand_id, metrics=metrics)
@@ -364,8 +365,13 @@ def play(
         # Выход из группы не удаляет его. Повторный вход только читает состояние.
         if camp is not None or active_loot(student.pk, now).exists():
             raise StateConflict("Сначала заверши выбор на другой карте.")
-        balance.steps = credit_steps(student, isqrt(min(maze.width, maze.height)))
+        amount = isqrt(min(maze.width, maze.height))
+        balance.steps = credit_steps(student, amount)
         progress.save()
+        AutomaticGrant.objects.create(
+            student=student, group_id=assignment.group_id, source=AutomaticGrant.Source.START,
+            resource=StepGrant.Resource.STEPS, amount=amount, detail=f"Лабиринт {assignment.maze_code}",
+        )
     if not changing or entering:
         return _state(assignment, progress, balance, now, None, camp=camp)
 

@@ -33,7 +33,7 @@ def describe(roll: dict) -> str:
     stat, bonus, target = STAT_NAMES[roll["stat"]], roll["bonus"], roll["target"]
     result = "полный урон" if face + bonus > target else "половина урона"
     if roll["dodged"]:
-        result = "ты уклонился от удара"
+        result = f"уклонение, урон снижен на {roll['reduced']}" if roll["damage"] else "ты уклонился от удара"
     elif not roll["damage"]:
         result = "промах"
     return f"d20 · {face} {bonus:+d} ({stat}) против {target}, {result}"

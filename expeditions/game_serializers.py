@@ -70,7 +70,7 @@ class SquadSerializer(serializers.Serializer):
 
 
 ACTIONS = [
-    "OPEN", "ATTACK", "CAST", "GUARD", "DODGE", "FLEE", "SWAP", "END_TURN", "USE", "PITCH", "BUY", "TAKE", "LEAVE", "RESPAWN", *CAMP_ACTIONS,
+    "OPEN", "ATTACK", "CAST", "GUARD", "DEFEND", "DODGE", "FLEE", "SWAP", "END_TURN", "USE", "PITCH", "BUY", "TAKE", "LEAVE", "RESPAWN", *CAMP_ACTIONS,
 ]
 
 
@@ -96,7 +96,7 @@ class GameActionSerializer(StrictSerializer):
             raise serializers.ValidationError({"offer_index": ["Позицию торговца указывают только при покупке."]})
         if ("hand_id" in attrs) != (attrs["action"] == "SWAP"):
             raise serializers.ValidationError({"hand_id": ["Предмет в руке указывается только для обмена."]})
-        if attrs["action"] in ("OPEN", "DODGE", "FLEE", "END_TURN", "RESPAWN", *CAMP_ACTIONS):
+        if attrs["action"] in ("OPEN", "DODGE", "DEFEND", "FLEE", "END_TURN", "RESPAWN", *CAMP_ACTIONS):
             if "item_id" in attrs:
                 raise serializers.ValidationError({"item_id": ["Для этого действия предмет не нужен."]})
         elif "item_id" not in attrs:
@@ -162,12 +162,28 @@ class EncounterSerializer(MonsterSerializer):
         read_only_fields = fields
 
 
+class ManeuversSerializer(serializers.Serializer):
+    worn = serializers.IntegerField(min_value=0)
+    packed = serializers.IntegerField(min_value=0)
+    dodge_bonus = serializers.IntegerField()
+    defend_bonus = serializers.IntegerField()
+    flee_bonus = serializers.IntegerField()
+    dodge_penalty = serializers.IntegerField(min_value=0)
+    flee_penalty = serializers.IntegerField(min_value=0)
+
+
 class BattleSerializer(serializers.Serializer):
     hero_effects = serializers.ListField(child=serializers.CharField())
     enemy_effects = serializers.ListField(child=serializers.CharField())
     health = serializers.IntegerField()
     defense = serializers.IntegerField()
     dodge_chance = serializers.IntegerField(min_value=0, max_value=100, help_text="Шанс уклонения в процентах.")
+    dodge_reduction = serializers.IntegerField(min_value=2, max_value=6)
+    defend_chance = serializers.IntegerField(min_value=5, max_value=95)
+    defense_bonus = serializers.IntegerField(min_value=3, max_value=7)
+    defending = serializers.BooleanField(help_text="Попытка усилить защиту уже потрачена.")
+    defense_gain = serializers.IntegerField(min_value=0, max_value=7)
+    maneuvers = ManeuversSerializer()
     flee_chance = serializers.IntegerField(min_value=0, max_value=100, help_text="Шанс побега в процентах.")
     dodging = serializers.BooleanField(help_text="Подготовлено уклонение от первого удара.")
     monster_first = serializers.BooleanField()
@@ -211,6 +227,7 @@ class RollSerializer(serializers.Serializer):
     target = serializers.IntegerField()
     damage = serializers.IntegerField(min_value=0)
     dodged = serializers.BooleanField()
+    reduced = serializers.IntegerField(min_value=1, max_value=6, required=False)
 
 
 class PotionOptionSerializer(CombatOptionSerializer):
@@ -314,3 +331,4 @@ class GameStateSerializer(GameSummarySerializer):
     shop = ShopSerializer(allow_null=True)
     log = serializers.ListField(child=serializers.CharField())
     rolls = RollSerializer(many=True)
+    defense_result = serializers.IntegerField(min_value=0, max_value=7, required=False)

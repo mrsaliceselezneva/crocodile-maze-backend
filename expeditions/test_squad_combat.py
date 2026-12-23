@@ -12,7 +12,7 @@ from inventory.services import get_items, move_item
 from inventory.starter import POTION
 
 from .combat import fight
-from .models import Progress, StudentStats, StudyGroup
+from .models import AutomaticGrant, Progress, StudentStats, StudyGroup
 from .pilot import PilotCounters
 from .squad_combat import squad_fight, start_battle, trim_order
 from .test_game import assign, student
@@ -104,6 +104,16 @@ class SquadCombatTests(TestCase):
             self.assertEqual((member.wounds, member.battle["remaining"], member.turn_rolls), (0, 2, []))
         with self.assertRaises(StateConflict):
             self.act(2, "SKIP", seconds=69)
+
+    @patch("expeditions.combat.randrange", return_value=0)
+    def test_defense_belongs_to_one_player_and_expires_on_timeout(self, roll):
+        self.begin()
+        self.act(0, "DEFEND")
+        self.assertEqual([p.battle["guard"] for p in self.team], [3, 0, 0])
+        self.assertEqual(self.act(1, "SKIP", seconds=61), "SKIP")
+        self.assertFalse(any(p.battle.get("defending") or p.battle["guard"] for p in self.team))
+        self.assertEqual(self.team[0].battle["defense_gain"], 0)
+        roll.assert_called_once_with(100)
 
     def test_effects_on_enemy_shared_but_mana_and_hero_effects_personal(self):
         self.begin()
@@ -201,6 +211,11 @@ class SquadCombatTests(TestCase):
         self.assertTrue(all(not p.battle and p.log == self.team[0].log for p in self.team))
         self.assertEqual(sorted(Inventory.objects.values_list("coins", flat=True)), [0, 1, 1])
         self.assertEqual(sorted(StudentStats.objects.values_list("points", flat=True)), [2, 2, 3])
+        self.assertCountEqual(
+            AutomaticGrant.objects.filter(source="VICTORY").values_list("student_id", "resource", "amount"),
+            [(self.ids[0], "POINTS", 2), (self.ids[1], "POINTS", 2), (self.ids[2], "POINTS", 3),
+             (self.ids[0], "COINS", 1), (self.ids[2], "COINS", 1)],
+        )
         reward = MonsterReward.objects.get()
         self.assertEqual((reward.player_id, reward.coins, reward.points), (self.ids[1], 2, 7))
         self.assertEqual(reward.shares.count(), 3)

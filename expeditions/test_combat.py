@@ -147,12 +147,77 @@ class CombatTests(TestCase):
         self.assertEqual(self.client.get(self.url).json(), {**ready, "event": None})
         roll.assert_not_called()
         defended = self.act("END_TURN")
-        self.assertEqual(defended["hero"]["health"], 5)
+        self.assertEqual(defended["hero"]["health"], 4)
+        self.assertEqual((defended["rolls"][0]["reduced"], defended["rolls"][0]["damage"]), (2, 1))
         self.assertFalse(defended["battle"]["dodging"])
         roll.assert_called_once_with(100)
         self.act("DODGE")
-        self.assertEqual(self.act("END_TURN")["hero"]["health"], 2)
+        self.assertEqual(self.act("END_TURN")["hero"]["health"], 1)
         self.assertEqual(roll.call_count, 2)
+
+    @patch("expeditions.combat.randrange", side_effect=[59, 60])
+    def test_defense_is_one_attempt_per_round_and_blocks_for_the_entire_enemy_turn(self, roll):
+        self.enemy.attacks.update(speed=1, value=2)
+        self.act("DEFEND", status=409)
+        start = self.fight()
+        self.assertEqual((start["battle"]["defend_chance"], start["battle"]["defense_bonus"]), (60, 3))
+        self.act("DEFEND", self.bow, status=400)
+        self.act("DEFEND", status=400, defense_gain=7)
+        self.d20.return_value = 11
+        defended = self.act("DEFEND")
+        self.assertTrue(defended["battle"]["defending"])
+        self.assertEqual((defended["defense_result"], defended["hero"]["defense"]), (3, 3))
+        self.assertEqual(defended["battle"]["remaining"], 1)
+        fresh = self.client.get(self.url).json()
+        self.assertNotIn("defense_result", fresh)
+        self.assertEqual(fresh["battle"], defended["battle"])
+        self.act("DEFEND", status=409)
+        self.act("FLEE", status=409)
+        end = self.act("END_TURN")
+        self.assertEqual([(r["damage"], r["target"]) for r in end["rolls"]], [(1, 13), (1, 13)])
+        self.assertFalse(end["battle"]["defending"])
+        self.assertEqual((end["battle"]["defense_gain"], end["hero"]["defense"]), (0, 0))
+        failed = self.act("DEFEND")
+        self.assertEqual((failed["defense_result"], failed["hero"]["defense"]), (0, 0))
+        self.assertTrue(failed["battle"]["defending"])
+        self.act("DEFEND", status=409)
+        self.assertEqual(roll.call_count, 2)
+
+    @patch("expeditions.combat.randrange", return_value=0)
+    def test_defense_and_dodge_can_combine_and_report_last_action(self, roll):
+        StudentStats.objects.create(student=self.student, strength=10, dexterity=5, intellect=4)
+        battle = self.fight()["battle"]
+        self.assertEqual((battle["defend_chance"], battle["defense_bonus"]), (89, 5))
+        self.assertEqual((battle["dodge_chance"], battle["dodge_reduction"]), (80, 3))
+        self.assertEqual(battle["flee_chance"], 50)
+        self.act("DODGE")
+        end = self.act("DEFEND")
+        self.assertEqual((end["defense_result"], end["battle"]["defense_gain"]), (5, 0))
+        self.assertEqual((end["rolls"][0]["target"], end["rolls"][0]["reduced"], end["rolls"][0]["damage"]),
+                         (15, 3, 0))
+        self.assertEqual(end["hero"]["health"], 5)
+        self.assertEqual(roll.call_count, 2)
+
+    @patch("expeditions.combat.randrange", return_value=44)
+    def test_escape_uses_intellect_against_strength_regardless_of_dexterity(self, roll):
+        StudentStats.objects.create(student=self.student, strength=1, dexterity=30, intellect=5)
+        self.enemy.strength = 3
+        self.enemy.dexterity = 10
+        self.enemy.save()
+        state = self.fight()["battle"]
+        self.assertEqual((state["flee_chance"], state["defend_chance"], state["dodge_chance"]), (45, 50, 95))
+        self.assertEqual(self.act("FLEE")["position"], 3)
+        roll.assert_called_once_with(100)
+
+    @patch("expeditions.combat.randrange", return_value=62)
+    def test_moving_a_bow_to_the_bag_changes_pending_dodge_and_escape(self, roll):
+        start = self.fight()
+        swap = start["hero"]["swaps"][0]
+        self.act("DODGE")
+        end = self.act("SWAP", swap["item_id"], hand_id=swap["hand_id"])
+        self.assertTrue(end["rolls"][0]["dodged"])
+        self.assertEqual((end["battle"]["dodge_chance"], end["battle"]["flee_chance"]), (63, 37))
+        self.assertEqual(end["battle"]["defend_chance"], start["battle"]["defend_chance"])
 
     @patch("expeditions.combat.randrange", return_value=0)
     def test_dagger_attack_leaves_one_action_for_dodge_after_reload(self, roll):
@@ -168,7 +233,8 @@ class CombatTests(TestCase):
 
         defended = self.act("DODGE")
         self.assertEqual([(r["side"], r["dodged"]) for r in defended["rolls"]], [("MONSTER", True)])
-        self.assertEqual(defended["hero"]["health"], hit["hero"]["health"])
+        self.assertEqual(defended["hero"]["health"], hit["hero"]["health"] - 1)
+        self.assertEqual(defended["rolls"][0]["reduced"], 2)
         self.assertEqual((defended["battle"]["round"], defended["battle"]["remaining"]), (2, 2))
         roll.assert_called_once_with(100)
 
@@ -194,7 +260,8 @@ class CombatTests(TestCase):
         swap = self.fight()["hero"]["swaps"][0]
         self.act("SWAP", swap["item_id"], hand_id=swap["hand_id"])
         state = self.act("DODGE")
-        self.assertEqual((state["hero"]["health"], state["battle"]["round"]), (2, 2))
+        self.assertEqual((state["hero"]["health"], state["battle"]["round"]), (1, 2))
+        self.assertEqual([r["damage"] for r in state["rolls"]], [1, 3])
         self.assertFalse(state["battle"]["dodging"])
         roll.assert_called_once_with(100)
 

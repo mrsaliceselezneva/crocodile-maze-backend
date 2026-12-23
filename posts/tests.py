@@ -16,13 +16,14 @@ from .models import Post
 
 POSTS = "/api/posts/"
 JSON = "application/json"
+NEWS = import_module("posts.migrations.0021_maneuvers_and_history")
 
 
 class PostTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         # После flush в TransactionTestCase при --keepdb миграции повторно не запускаются.
-        if not Post.objects.exists():
+        if not Post.objects.filter(is_rules=True).exists():
             import_module("posts.migrations.0002_rules").publish_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0004_update_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0005_combat_rules").update_rules(apps, connection.schema_editor())
@@ -41,6 +42,9 @@ class PostTests(TestCase):
             import_module("posts.migrations.0018_squad_victory_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0019_stat_bonuses_rules").update_rules(apps, connection.schema_editor())
             import_module("posts.migrations.0020_turn_and_memory_rules").update_rules(apps, connection.schema_editor())
+            NEWS.update_rules(apps, connection.schema_editor())
+        # Остальные тесты ленты работают с одной закреплённой записью.
+        Post.objects.filter(is_rules=False, author_id=None, title=NEWS.TITLE, body=NEWS.BODY).delete()
         cls.users = {
             code: User.objects.create_user(username=code.lower(), role=Role.objects.get(code=code))
             for code in ("STUDENT", "TEACHER", "ADMIN", "GUEST")
@@ -58,7 +62,7 @@ class PostTests(TestCase):
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
             self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
-            self.assertEqual(rules["revision"], 18)
+            self.assertEqual(rules["revision"], 19)
             for detail in (
                 "Если отряды включены, видны аватары всех на твоей клетке.",
                 "Нажми на аватар, чтобы узнать хендл и пригласить свободного игрока в отряд.",
@@ -146,7 +150,15 @@ class PostTests(TestCase):
             self.assertIn("кубик с 20 гранями (d20)", rules["body"])
             self.assertIn("критический удар с двойным уроном", rules["body"])
             self.assertIn("Побег стоит два действия.", rules["body"])
-            self.assertIn("шанс уклониться — 60%, сбежать — 35%", rules["body"])
+            self.assertIn("Защита при успехе даёт +3 на весь ответный ход", rules["body"])
+            self.assertIn("Уклонение при успехе снижает урон первого удара на 2", rules["body"])
+            self.assertIn("Промах тратит попытку", rules["body"])
+            self.assertIn("60% при равной силе", rules["body"])
+            self.assertIn("65% при равной ловкости", rules["body"])
+            self.assertIn("40%, если твой интеллект равен силе врага", rules["body"])
+            self.assertIn("в рюкзаке — на 2 и 3 соответственно", rules["body"])
+            self.assertNotIn("уклониться — 60%", rules["body"])
+            self.assertNotIn("ловкость помогает стрелять из лука, уклоняться и убегать", rules["body"].lower())
             self.assertIn("больше 72 часов", rules["body"])
             self.assertIn("5 шагов и 5 баллов", rules["body"])
             self.assertIn("365 дней ещё +0,4", rules["body"])
@@ -186,6 +198,7 @@ class PostTests(TestCase):
             (15, "0017_extra_day_rules", "0018_squad_victory_rules"),
             (16, "0018_squad_victory_rules", "0019_stat_bonuses_rules"),
             (17, "0019_stat_bonuses_rules", "0020_turn_and_memory_rules"),
+            (18, "0020_turn_and_memory_rules", "0021_maneuvers_and_history"),
         ):
             migration = import_module(f"posts.migrations.{current}")
             seed = import_module(f"posts.migrations.{previous}").RULES.strip()
@@ -215,9 +228,29 @@ class PostTests(TestCase):
             "0007_shared_encounters", "0008_merchant_rules", "0009_progression_rules", "0010_adventure_rules", "0011_group_loot_rules",
             "0012_dragon_hoard", "0013_dragon_logo", "0014_boss_rules", "0015_magic_rules", "0016_defeat_rules",
             "0017_extra_day_rules", "0018_squad_victory_rules", "0019_stat_bonuses_rules", "0020_turn_and_memory_rules",
+            "0021_maneuvers_and_history",
         ):
             import_module(f"posts.migrations.{name}").update_rules(apps, connection.schema_editor())
             self.assertFalse(Post.objects.exists())
+
+    def test_maneuvers_announcement_is_separate_visible_once_and_preserves_edits(self):
+        user_post = Post.objects.create(title=NEWS.TITLE, body="Заметки", author=self.users["ADMIN"])
+        NEWS.publish_news(apps, connection.schema_editor())
+        NEWS.publish_news(apps, connection.schema_editor())
+        rules, news, personal = bearer_client(self.users["STUDENT"]).get(POSTS).json()["results"]
+        self.assertTrue(rules["is_rules"])
+        self.assertEqual((personal["id"], personal["body"]), (user_post.pk, "Заметки"))
+        self.assertFalse(news["is_rules"])
+        self.assertIsNone(news["author"])
+        self.assertEqual(news["title"], "Защита, уклонение и побег. История начислений")
+        self.assertLessEqual(len(news["body"]), 10_000)
+        for phrase in ("кинжалом", "«Защита»", "«Уклонение»", "Побег", "«%»", "«История баллов»", "Codeforces"):
+            self.assertIn(phrase, news["body"])
+        entry = Post.objects.filter(pk=news["id"])
+        entry.update(body="Поправка", revision=2)
+        NEWS.publish_news(apps, connection.schema_editor())
+        self.assertEqual(Post.objects.count(), 3)
+        self.assertEqual(entry.values_list("body", "revision").get(), ("Поправка", 2))
 
     def test_authentication_and_admin_only_publication(self):
         session = Client()

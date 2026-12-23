@@ -13,8 +13,8 @@ from users.models import Role, User, codeforces_handle
 from users.serializers import AvatarSerializer, PositivePageField
 
 from .game_rules import midnight
-from .group_services import MAX_STEPS, describe_group
-from .models import Assignment, StepGrant, StudyGroup
+from .group_services import MAX_BALANCE, MAX_STEPS, describe_group
+from .models import Assignment, AutomaticGrant, StepGrant, StudyGroup
 
 
 class GroupListQuerySerializer(StrictSerializer):
@@ -209,17 +209,20 @@ class GrantHistoryQuerySerializer(StrictSerializer):
     page = PositivePageField(min_value=1, max_value=2**31 - 1, default=1)
     page_size = PositivePageField(min_value=1, max_value=100, default=10)
     resource = serializers.ChoiceField(choices=StepGrant.Resource.choices, required=False)
+    source = serializers.ChoiceField(choices=["MANUAL", "AUTO", "ALL"], default="MANUAL")
 
 
 class GrantEntrySerializer(serializers.Serializer):
     request_id = serializers.UUIDField()
-    created_at = serializers.DateTimeField()
+    created_at = serializers.DateTimeField(allow_null=True)
     student_id = serializers.IntegerField()
-    administrator = serializers.CharField(source="administrator.username")
+    administrator = serializers.CharField(source="issuer", allow_null=True)
+    source = serializers.ChoiceField(choices=["MANUAL", *AutomaticGrant.Source.values])
+    detail = serializers.CharField(allow_blank=True)
     group_id = serializers.IntegerField(allow_null=True)
-    group_name = serializers.CharField(source="group.name", allow_null=True)
+    group_name = serializers.CharField(allow_null=True)
     resource = serializers.ChoiceField(choices=StepGrant.Resource.choices)
-    amount = serializers.IntegerField(min_value=1, max_value=MAX_STEPS)
+    amount = serializers.IntegerField(min_value=1, max_value=MAX_BALANCE)
 
 
 class GrantHistoryPageSerializer(AdminPageSerializer):

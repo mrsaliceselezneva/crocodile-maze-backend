@@ -13,6 +13,7 @@ from users.models import Role, User, codeforces_handle
 
 from .codeforces import PAGE_SIZE, CodeforcesError, Submission, UnknownHandle, fetch_page
 from .formula import rewards_for, settled_status
+from .grants import record_solutions
 from .models import CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership
 from .stats import credit_points
 from .steps import credit_steps
@@ -194,6 +195,7 @@ def _settle(student: User, record: CodeforcesSync, start: datetime, end: datetim
             known[problem] = last
     days = record.staged["days"]
     steps = 0
+    payouts = []
     while start < end:
         accepted = _accepted(days.get(start.date().isoformat(), {}), known)
         # Пустые дни тоже влияют на серию и множитель. В профиле показываем
@@ -201,12 +203,15 @@ def _settle(student: User, record: CodeforcesSync, start: datetime, end: datetim
         start += DAY
         earned = rewards_for(record.bonus, accepted, start)
         record.bonus["earned"] = earned
+        if earned > 0:
+            payouts.append(((start - DAY).date(), len(accepted), earned))
         steps += earned
         record.solved += len(accepted)
 
     if steps:
         credit_steps(student, steps)
         credit_points(student.pk, steps, record.bonus["points"] // 10)
+        record_solutions(student.pk, payouts)
     solves.filter(accepted_at__lt=end - WINDOW).delete()
     CodeforcesSolve.objects.bulk_create(
         [

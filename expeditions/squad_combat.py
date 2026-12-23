@@ -10,6 +10,7 @@ from inventory.services import get_items
 from inventory.trade import receive_reward
 
 from . import combat, dice, tactics
+from .grants import record_victory_grants
 from .models import Progress
 from .pilot import PilotCounters
 from .stats import credit_points
@@ -132,6 +133,7 @@ def _victory(team: list[Progress], actor: Progress, monster: MonsterTemplate) ->
         if share.points:
             credit_points(uid, share.points)
         message = receive_reward(uid, share, progress=member)
+        record_victory_grants(member, share, shared=True)
         actor.log.append(f"{member.student.username} · {message}")
         member.battle = {}
 
@@ -150,7 +152,7 @@ def squad_fight(
         if actor.student_id == turn or now < datetime.fromisoformat(state["squad_until"]):
             raise StateConflict("Пока нельзя пропустить ход напарника.")
         skipped = by_id[turn]
-        skipped.battle.update(remaining=2, guard=0, dodging=False)
+        skipped.battle.update(remaining=2, guard=0, dodging=False, defending=False, defense_gain=0)
         actor.log = [f"{skipped.student.username} пропускает ход. Противник не атакует."]
         actor.turn_rolls = []
         event = "SKIP"

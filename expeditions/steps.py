@@ -1,6 +1,6 @@
 """Общий баланс ученика и ежедневные шаги за базовую ловкость."""
 
-from datetime import date
+from datetime import date, timedelta
 
 from django.db import transaction
 from django.db.models import Q
@@ -9,7 +9,7 @@ from rest_framework.exceptions import ValidationError
 from core.management_api import StateConflict
 from users.models import Role, User
 
-from .models import StepBalance, StudentStats
+from .models import AutomaticGrant, StepBalance, StepGrant, StudentStats
 
 MAX_STEPS = 2_147_483_647
 
@@ -34,6 +34,13 @@ def settle_dexterity(student: User, stats: StudentStats, today: date, *, gained:
     amount = days * (stats.dexterity // 10) + gained
     if amount:
         credit_steps(student, amount)
+        period = f"{today:%d.%m.%Y}"
+        if last and days > 1 and stats.dexterity >= 10:
+            period = f"{last + timedelta(days=1):%d.%m.%Y} — {period}"
+        AutomaticGrant.objects.create(
+            student=student, source=AutomaticGrant.Source.DEXTERITY, resource=StepGrant.Resource.STEPS,
+            amount=amount, detail=f"За {period}" + (" · повышение ловкости" if gained else ""),
+        )
         stats.dexterity_day = today
         stats.save(update_fields=["dexterity_day"])
 

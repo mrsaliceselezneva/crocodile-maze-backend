@@ -10,7 +10,7 @@ from inventory.services import get_items
 from inventory.starter import POTION, item
 from users.testing import bearer_client
 
-from .models import CodeforcesSync, MonsterExperience, Progress, StepBalance, StudentStats, StudyGroup
+from .models import AutomaticGrant, CodeforcesSync, MonsterExperience, Progress, StepBalance, StudentStats, StudyGroup
 from .patrol import advance, location
 from .test_action_integrity import act
 from .test_game import assign, move, path, student
@@ -108,6 +108,9 @@ class BossTests(TestCase):
         self.assertIn("Получено 19 мон. Баллы развития +7.", result["log"][-1])
         self.assertEqual(StepBalance.objects.get(student=self.player).steps, 7)
         self.assertEqual(MonsterReward.objects.get(player=self.player).points, 7)
+        history = AutomaticGrant.objects.filter(student=self.player, source="VICTORY", group=self.group)
+        self.assertCountEqual(history.values_list("resource", "amount"), [("POINTS", 7), ("COINS", 19)])
+        self.assertIn(self.boss.name, history.get(resource="POINTS").detail)
         stats = StudentStats.objects.get(student=self.player)
         self.assertEqual((stats.points, stats.revision), (14, 1))
         self.assertEqual(CodeforcesSync.objects.get(student=self.player).bonus, {"points": 79})

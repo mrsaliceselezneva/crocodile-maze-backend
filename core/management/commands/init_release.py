@@ -1,4 +1,6 @@
 """Настройка первого запуска. Не переносит данные из рабочей копии."""
+from importlib import import_module
+
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
@@ -23,7 +25,9 @@ class Command(BaseCommand):
         Role.objects.select_for_update().get(code=Role.Code.ADMIN)
         if any(model.objects.exists() for model in (User, StudyGroup, Maze, ItemTemplate, MonsterTemplate)):
             raise CommandError("База уже содержит данные. Первый запуск отменён. Для обновлений используйте migrate.")
-        if not Post.objects.filter(is_rules=True).exists() or Post.objects.exclude(is_rules=True).exists():
+        news = import_module("posts.migrations.0021_maneuvers_and_history")
+        others = list(Post.objects.filter(is_rules=False).values_list("author_id", "revision", "title", "body")[:2])
+        if not Post.objects.filter(is_rules=True).exists() or (others and others != [(None, 1, news.TITLE, news.BODY)]):
             raise CommandError("Проверьте миграции и содержимое ленты перед первым запуском.")
 
         self.stdout.write("Создайте свой аккаунт. Логин будет использоваться для входа в игру.")

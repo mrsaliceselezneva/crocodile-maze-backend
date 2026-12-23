@@ -25,6 +25,13 @@ from .checks import check_database_locale
 
 
 class ReleaseTests(TestCase):
+    def test_setup_refuses_custom_news(self):
+        Post.objects.get_or_create(is_rules=True, defaults={"title": "Правила", "body": "Правила"})
+        Post.objects.create(title="Новость", body="Соревнования открыты")
+        with self.assertRaisesMessage(CommandError, "содержимое ленты"):
+            call_command("init_release", without_catalog=True, stdout=StringIO())
+        self.assertFalse(User.objects.exists())
+
     def test_setup_one_owner_and_refuse_to_modify_existing_database(self):
         Post.objects.get_or_create(is_rules=True, defaults={"title": "Правила", "body": "Правила"})
         self.assertEqual(self.client.get("/api/ready/").status_code, 503)
