@@ -71,7 +71,9 @@ def _state(stats: StudentStats, assignment_id: int | None) -> StatsState:
     limit = health_limit(stats.max_health, armor)
     capacity = mana_limit(stats.max_mana, armor)
     now = timezone.now()
-    runs = list(active_runs(stats.student_id, now).only("assignment_id", "battle", "wounds", "mana_spent", "tent_day"))
+    runs = list(active_runs(stats.student_id, now).only(
+        "assignment_id", "battle", "wounds", "mana_spent", "tent_day", "camp_day",
+    ))
     for run in runs:
         run.apply_rest(now)
     fight = next((run for run in runs if run.battle), None)

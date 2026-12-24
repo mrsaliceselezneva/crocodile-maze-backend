@@ -230,7 +230,7 @@ def _state(
     }
 
 
-def _retreat(maze: Maze, progress: Progress) -> None:
+def _retreat(maze: Maze, progress: Progress, now: datetime) -> None:
     # visited содержит только первые посещения. Обратный проход задаёт последний шаг.
     back = OPPOSITE[progress.facing]
     previous = destination(maze, progress.position, back)
@@ -240,15 +240,18 @@ def _retreat(maze: Maze, progress: Progress) -> None:
         origin = progress.position
         progress.position = previous
         # На освободившуюся клетку за этот шаг мог перейти другой патруль.
-        enemy = _cell(maze, progress, entering=True).enemy
+        cell = _cell(maze, progress, entering=True)
         progress.position = origin
-        if not enemy:
+        if not cell.enemy:
             progress.arrive(previous, back)
+            if cell.kind == ObjectType.CAMP:
+                progress.camp_day = midnight(now).date()
             progress.facing = back
             progress.log.append("Ты сбежал на предыдущую клетку.")
             return
     if progress.checkpoint is not None:
         progress.arrive(progress.checkpoint)
+        progress.camp_day = midnight(now).date()
         progress.log.append("Ты сбежал к сохранённому костру.")
     else:
         progress.arrive(next(obj["index"] for obj in maze.placements if obj["type"] == ObjectType.START))
@@ -282,7 +285,7 @@ def _act(
         if event == "VICTORY":
             mark_victory(progress.assignment, cell.home, now)
         if event == "FLEE" and not progress.battle:
-            _retreat(maze, progress)
+            _retreat(maze, progress, now)
         return event
     if item_id is None:
         raise StateConflict("Выбери предмет для действия.")
@@ -406,6 +409,8 @@ def play(
         if action != "RESPAWN":
             raise StateConflict("Сначала подтверди возврат после поражения.")
         respawn(progress)
+        if progress.checkpoint is not None:
+            progress.camp_day = midnight(now).date()
         progress.actions += 1
         progress.save()
         return _state(assignment, progress, balance, now, action)
@@ -423,7 +428,7 @@ def play(
             progress.log = ["Точка возврата не изменилась."]
         progress.camp_membership_id = None
         progress.actions += 1
-        progress.save(update_fields=["camp_membership", "checkpoint", "actions", "log"])
+        progress.save(update_fields=["camp_membership", "checkpoint", "actions", "log", "wounds", "camp_day"])
         return _state(assignment, progress, balance, now, action)
     # Под блокировкой пользователя проверяем все группы, чтобы до решения о добыче
     # нельзя было освободить место расходованием вещи в другом бою.
@@ -493,9 +498,13 @@ def _cross(actor, team, balances, memberships, now, direction, target):
     assignment = progress.assignment
     maze = assignment.maze
     for member in team:
+        # Напарники могли встретить полночь, пока ждали подтверждения шага.
+        if member != actor:
+            member.apply_rest(now)
         member.log = []
         member.battle = {}
         member.tent_day = None
+        member.camp_day = None
         collect_keys(maze, member, target)
         member.arrive(target, direction)
         member.facing = direction
@@ -521,8 +530,9 @@ def _cross(actor, team, balances, memberships, now, direction, target):
     if cell.kind == ObjectType.CAMP:
         for member in team:
             member.camp_membership_id = memberships[member.student_id]
-            member.wounds = member.mana_spent = 0
-            member.log.append("Костёр восстановил всё здоровье.")
+            member.camp_day = midnight(now).date()
+            member.mana_spent = 0
+            member.log.append("Костёр восстановил ману.")
         event = "CAMP"
     if cell.kind == ObjectType.FINISH:
         for member in team:
@@ -609,7 +619,7 @@ def _squad_action(actor, balance, memberships, now, action, item_id, hand_id):
     if escaped or event == "DEATH":
         squads.separate(team, actor, now)
         if escaped:
-            _retreat(assignment.maze, actor)
+            _retreat(assignment.maze, actor, now)
     for member in team:
         member.actions += 1
         if member == actor:

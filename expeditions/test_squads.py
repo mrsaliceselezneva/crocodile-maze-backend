@@ -14,6 +14,7 @@ from users.services import change_account_activity
 from users.testing import RoleTransactionTestCase, bearer_client
 
 from .group_services import remove_student, save_group
+from .game_rules import midnight
 from .models import Membership, Progress, Squad, SquadInvitation, StepBalance, StudyGroup
 from .test_game import GAMES, assign, camp_answer, move, path, start, student
 
@@ -74,6 +75,25 @@ class TeamSetup:
 
 
 class SquadTests(TeamSetup, TestCase):
+    def test_every_member_rests_at_camp_before_crossing_at_midnight(self):
+        self.together()
+        Progress.objects.filter(student_id__in=self.ids[:2]).update(wounds=3, mana_spent=2)
+        tomorrow = midnight(timezone.now(), 1)
+        with patch("expeditions.game.current_time", return_value=tomorrow - timedelta(seconds=1)) as clock:
+            self.move(0)
+            self.call(1, "CONFIRM")
+            for i, action in enumerate(("SAVE_CAMP", "SKIP_CAMP")):
+                state = self.state(i)
+                self.assertEqual((state["hero"]["health"], state["hero"]["mana"]), (2, 5))
+                reply = camp_answer(self.clients[i], self.game, state["revision"], action)
+                self.assertEqual(reply.status_code, 200)
+            self.move(0, "RIGHT")
+            clock.return_value = tomorrow
+            self.call(1, "CONFIRM")
+            for i in range(2):
+                state = self.state(i)
+                self.assertEqual((state["position"], state["hero"]["health"]), (4, 5))
+
     def test_cellmates_only_include_current_students_on_this_cell_and_assignment(self):
         elsewhere = assign(StudyGroup.objects.create(name="Другая", allow_squads=True), self.game.maze)
         stranger = student("stranger", elsewhere.group, self.group)

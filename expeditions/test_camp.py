@@ -1,9 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from threading import Barrier
 from unittest.mock import patch
 
-from django.db import connections
+from django.apps import apps
+from django.db import connection, connections
 from django.test import TestCase, skipUnlessDBFeature
 from django.utils import timezone
 
@@ -11,7 +13,10 @@ from catalog.models import MonsterTemplate
 from users.testing import RoleTransactionTestCase, bearer_client
 
 from .models import Membership, Progress, StepBalance, StudyGroup
+from .stats import stats_state
 from .test_game import GAMES, assign, camp_answer, move, path, student
+
+MIDNIGHT = datetime(2027, 1, 19, 20, tzinfo=UTC)
 
 
 class CampTests(TestCase):
@@ -27,17 +32,19 @@ class CampTests(TestCase):
     def setUp(self):
         self.client = bearer_client(self.player)
 
-    def test_arrival_heals_and_reload_keeps_a_private_choice_on_last_step(self):
+    @patch("expeditions.game.current_time", return_value=MIDNIGHT - timedelta(seconds=1))
+    def test_arrival_only_restores_mana_and_declining_still_allows_overnight_healing(self, clock):
         StepBalance.objects.filter(student=self.player).update(steps=1)
         run = Progress.objects.create(
-            assignment=self.game, student=self.player, position=0, visited=[0], wounds=4,
+            assignment=self.game, student=self.player, position=0, visited=[0], wounds=4, mana_spent=3,
         )
         self.assertEqual(self.client.get(path(self.game)).json()["hero"]["health"], 1)
         self.assertNotIn("camp_assignment_id", self.client.get(GAMES).json())
         state = move(self.client, self.game).json()
         self.assertTrue(state["camp_pending"])
         self.assertEqual((state["event"], state["directions"], state["checkpoint"]), ("CAMP", [], None))
-        self.assertEqual((state["hero"]["health"], state["steps"], state["moves"]), (5, 0, 1))
+        self.assertEqual((state["hero"]["health"], state["hero"]["mana"]), (1, 5))
+        self.assertEqual((state["steps"], state["moves"]), (0, 1))
         self.assertEqual(self.client.get(GAMES).json()["camp_assignment_id"], self.game.pk)
         self.assertEqual(self.client.get(path(self.game)).json(), {**state, "event": None})
         other = bearer_client(self.other)
@@ -52,9 +59,60 @@ class CampTests(TestCase):
         self.assertNotIn("camp_assignment_id", self.client.get(GAMES).json())
         self.assertEqual((declined["revision"], declined["moves"], declined["steps"]), (2, 1, 0))
         run.refresh_from_db()
-        self.assertEqual((run.position, run.wounds, run.checkpoint, run.camp_membership_id), (3, 0, None, None))
+        self.assertEqual((run.position, run.wounds, run.checkpoint, run.camp_membership_id), (3, 4, None, None))
         self.assertEqual(camp_answer(self.client, self.game, 1).status_code, 409)
         self.assertEqual(camp_answer(self.client, self.game, 2).status_code, 409)
+        clock.return_value = MIDNIGHT
+        rested = self.client.get(path(self.game)).json()
+        self.assertEqual((rested["hero"]["health"], rested["steps"], rested["revision"]), (5, 0, 2))
+        self.assertIsNone(rested["checkpoint"])
+        self.assertEqual(self.client.get(path(self.game)).json(), rested)
+
+    @patch("expeditions.game.current_time", return_value=MIDNIGHT - timedelta(seconds=1))
+    def test_pending_choice_at_midnight_and_health_are_specific_to_the_map(self, clock):
+        run = Progress.objects.create(assignment=self.game, student=self.player, position=0, visited=[0], wounds=2)
+        Progress.objects.create(assignment=self.other_map, student=self.player, position=4, wounds=3)
+        move(self.client, self.game)
+        clock.return_value = MIDNIGHT
+        with patch("expeditions.stats.timezone.now", return_value=MIDNIGHT):
+            self.assertEqual(stats_state(self.player.pk, self.game.pk)["health"], 5)
+            self.assertEqual(stats_state(self.player.pk, self.other_map.pk)["health"], 2)
+        self.assertTrue(self.client.get(path(self.game)).json()["camp_pending"])
+        saved = camp_answer(self.client, self.game, 1).json()
+        self.assertEqual((saved["hero"]["health"], saved["checkpoint"]), (5, 3))
+        run.refresh_from_db()
+        self.assertEqual(run.wounds, 0)
+        # Новый урон в те же сутки не должен исчезнуть при повторном чтении.
+        Progress.objects.filter(pk=run.pk).update(wounds=1)
+        self.assertEqual(self.client.get(path(self.game)).json()["hero"]["health"], 4)
+        clock.return_value += timedelta(days=2)
+        left = move(self.client, self.game, "RIGHT", 2).json()
+        self.assertEqual((left["position"], left["hero"]["health"]), (4, 5))
+        run.refresh_from_db()
+        self.assertEqual((run.wounds, run.camp_day), (0, None))
+
+    @patch("expeditions.game.current_time", return_value=MIDNIGHT - timedelta(seconds=1))
+    def test_leaving_saved_camp_before_midnight_and_returning_at_midnight_does_not_heal(self, clock):
+        Progress.objects.create(assignment=self.game, student=self.player, position=0, visited=[0], wounds=3)
+        move(self.client, self.game)
+        saved = camp_answer(self.client, self.game, 1).json()
+        self.assertEqual((saved["checkpoint"], saved["hero"]["health"]), (3, 2))
+        move(self.client, self.game, "RIGHT", 2)
+        clock.return_value = MIDNIGHT
+        returned = move(self.client, self.game, "LEFT", 3).json()
+        self.assertEqual((returned["position"], returned["hero"]["health"]), (3, 2))
+
+    def test_existing_players_on_camps_are_marked_without_healing_on_deploy(self):
+        run = Progress.objects.create(assignment=self.game, student=self.player, position=1, wounds=3)
+        other = Progress.objects.create(assignment=self.game, student=self.other, position=4, checkpoint=3, wounds=1)
+        migration = import_module("expeditions.migrations.0035_progress_camp_day")
+        with patch.object(migration, "now", return_value=MIDNIGHT - timedelta(seconds=1)):
+            migration.mark_camps(apps, connection.schema_editor())
+        run.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual((run.camp_day, run.wounds, other.camp_day), (MIDNIGHT.date(), 3, None))
+        run.apply_rest(MIDNIGHT)
+        self.assertEqual(run.wounds, 0)
 
     def test_unanswered_camp_blocks_all_maps_and_rejects_spoofed_parameters(self):
         self.assertEqual(camp_answer(self.client, self.game, 0).status_code, 409)

@@ -294,6 +294,8 @@ class CombatTests(TestCase):
         for field in ("moves", "visited", "checkpoint"):
             self.assertEqual(escaped[field], before[field])
         self.assertEqual(escaped["hero"], {**before["hero"], "swaps": []})
+        with patch("expeditions.game.current_time", return_value=datetime.now(UTC) + timedelta(days=1)):
+            self.assertEqual(self.client.get(self.url).json()["hero"]["health"], 5)
         self.assertFalse(MonsterReward.objects.exists())
         self.act("FLEE", status=409)
         roll.assert_called_once_with(100)
@@ -376,7 +378,7 @@ class CombatTests(TestCase):
         self.assertEqual((used["hero"]["health"], used["steps"], used["hero"]["potions"]), (6, 18, []))
         self.act("USE", p2.pk, 409)
         camp = self.go("LEFT")
-        self.assertEqual((camp["event"], camp["hero"]["health"]), ("CAMP", 11))
+        self.assertEqual((camp["event"], camp["hero"]["health"]), ("CAMP", 6))
         self.act("SKIP_CAMP")
         self.assertEqual(self.go("RIGHT")["cell"], "EMPTY")
         self.act(status=409)

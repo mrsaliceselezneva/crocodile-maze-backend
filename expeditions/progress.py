@@ -43,6 +43,7 @@ class Progress(models.Model):
     wounds = models.PositiveBigIntegerField("Потерянное здоровье", default=0)
     mana_spent = models.PositiveBigIntegerField("Потраченная мана", default=0)
     tent_day = models.DateField("Дата установки палатки", null=True)
+    camp_day = models.DateField("День прибытия или последнего отдыха у костра", null=True)
     # Историческая отметка прежних выпадений. В игре используется Assignment.looted_mimics.
     mimic_looted = models.BooleanField(default=False)
     # Для старых сундуков без монстра. Победы над монстрами учитываются в Assignment.
@@ -84,7 +85,11 @@ class Progress(models.Model):
     def apply_rest(self, now: datetime) -> None:
         # Восстановление видно и без ночного процесса. При первом действии
         # после ночёвки нулевой урон сохранится вместе с результатом хода.
-        if self.tent_day and self.tent_day < midnight(now).date():
+        today = midnight(now).date()
+        if self.camp_day and self.camp_day < today:
+            self.wounds = 0
+            self.camp_day = today
+        if self.tent_day and self.tent_day < today:
             self.wounds = 0
             self.mana_spent = 0
 

@@ -19,6 +19,7 @@ JSON = "application/json"
 NEWS = import_module("posts.migrations.0021_maneuvers_and_history")
 ADVENTURES = import_module("posts.migrations.0022_adventures")
 GUIDES = import_module("posts.migrations.0023_maze_guides")
+CAMP_DAY = import_module("posts.migrations.0026_camp_day_rules")
 
 
 class PostTests(TestCase):
@@ -47,6 +48,7 @@ class PostTests(TestCase):
             NEWS.update_rules(apps, connection.schema_editor())
             ADVENTURES.update_rules(apps, connection.schema_editor())
             GUIDES.update_rules(apps, connection.schema_editor())
+            CAMP_DAY.update_rules(apps, connection.schema_editor())
         # Остальные тесты ленты работают с одной закреплённой записью.
         for news in (NEWS, ADVENTURES):
             Post.objects.filter(is_rules=False, author_id=None, title=news.TITLE, body=news.BODY).delete()
@@ -69,7 +71,7 @@ class PostTests(TestCase):
             self.assertEqual(page["count"], 1)
             [rules] = page["results"]
             self.assertEqual(set(rules), {"id", "title", "body", "author", "created_at", "is_rules", "revision"})
-            self.assertEqual(rules["revision"], 21)
+            self.assertEqual(rules["revision"], 22)
             for detail in (
                 "На картах с дверями ищи ключ с тем же знаком. Он доступен до двери.",
                 "Отряду хватит одного, после прохода он будет у всех.",
@@ -152,8 +154,10 @@ class PostTests(TestCase):
             self.assertIn("При интеллекте 3, 5, 7 и дальше каждые два уровня зелья", rules["body"])
             self.assertIn("При силе 3, 5, 7 и дальше каждые два уровня щит", rules["body"])
             self.assertIn("награды за все пропущенные дни по порядку", rules["body"])
-            self.assertIn("У костра здоровье полностью восстанавливается.", rules["body"])
-            self.assertIn("Если откажешься, прежняя точка возврата останется.", rules["body"])
+            self.assertIn("Костёр сразу восполнит всю ману.", rules["body"])
+            self.assertIn("Встреть полночь на его клетке, чтобы вернуть всё здоровье.", rules["body"])
+            self.assertIn("Сохранение меняет только точку возврата.", rules["body"])
+            self.assertNotIn("У костра здоровье полностью восстанавливается.", rules["body"])
             self.assertIn("Если учитель пригласил тебя в группу", rules["body"])
             self.assertIn("5 единиц здоровья, а сила, ловкость и интеллект равны 1", rules["body"])
             self.assertIn("наведи курсор на баланс или аватар, на телефоне нажми", rules["body"])
@@ -217,6 +221,7 @@ class PostTests(TestCase):
             (18, "0020_turn_and_memory_rules", "0021_maneuvers_and_history"),
             (19, "0021_maneuvers_and_history", "0022_adventures"),
             (20, "0022_adventures", "0023_maze_guides"),
+            (21, "0023_maze_guides", "0026_camp_day_rules"),
         ):
             migration = import_module(f"posts.migrations.{current}")
             seed = import_module(f"posts.migrations.{previous}").RULES.strip()
@@ -246,7 +251,7 @@ class PostTests(TestCase):
             "0007_shared_encounters", "0008_merchant_rules", "0009_progression_rules", "0010_adventure_rules", "0011_group_loot_rules",
             "0012_dragon_hoard", "0013_dragon_logo", "0014_boss_rules", "0015_magic_rules", "0016_defeat_rules",
             "0017_extra_day_rules", "0018_squad_victory_rules", "0019_stat_bonuses_rules", "0020_turn_and_memory_rules",
-            "0021_maneuvers_and_history", "0022_adventures", "0023_maze_guides",
+            "0021_maneuvers_and_history", "0022_adventures", "0023_maze_guides", "0026_camp_day_rules",
         ):
             import_module(f"posts.migrations.{name}").update_rules(apps, connection.schema_editor())
             self.assertFalse(Post.objects.exists())
