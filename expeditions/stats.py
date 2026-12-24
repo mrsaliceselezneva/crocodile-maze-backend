@@ -34,10 +34,14 @@ def stats_for(student_id: int) -> dict[str, int]:
     return {key: getattr(initial, key) for key in UPGRADES}
 
 
+def unspent_points(balance: int | None, legacy_tenths: int | None) -> int:
+    # Старые награды учитываем только до появления StudentStats. Нулевой баланс уже мог быть потрачен.
+    return balance if balance is not None else (legacy_tenths or 0) // 10
+
+
 def _initial_points(student_id: int) -> int:
-    # До первого изменения баланса все целые награды за задачи ещё не потрачены.
     points = CodeforcesSync.objects.filter(student_id=student_id).values_list("bonus__points", flat=True).first()
-    return (points or 0) // 10
+    return unspent_points(None, points)
 
 
 def lock_stats(student_id: int) -> StudentStats:

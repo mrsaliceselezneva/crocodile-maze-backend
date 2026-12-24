@@ -5,6 +5,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from config.game_time import GAME_ZONE
@@ -15,7 +16,7 @@ from .codeforces import PAGE_SIZE, CodeforcesError, Submission, UnknownHandle, f
 from .formula import rewards_for, settled_status
 from .grants import record_solutions
 from .models import CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership
-from .stats import credit_points
+from .stats import credit_points, unspent_points
 from .steps import credit_steps
 
 DAY = timedelta(days=1)
@@ -51,9 +52,9 @@ def _context(student_id: int) -> tuple[User | None, datetime | None]:
 
 def status(student: User) -> dict:
     """Локальный снимок всех счётчиков. Пустой кошелёк не создаёт рюкзак."""
-    user = User.objects.select_related("step_balance", "inventory", "codeforces_sync").defer(
-        "codeforces_sync__staged"
-    ).get(pk=student.pk)
+    user = User.objects.select_related("step_balance", "inventory", "codeforces_sync").annotate(
+        points=F("student_stats__points"),
+    ).defer("codeforces_sync__staged").get(pk=student.pk)
     record = getattr(user, "codeforces_sync", None)
     bonus = record.bonus if record else {}
     settled = record.settled_day if record else None
@@ -70,6 +71,7 @@ def status(student: User) -> dict:
         "handle": handle, "active": bool(handle),
         "earned": bonus.get("earned") if settled else None,
         "steps": balance.steps if balance else 0, "coins": inventory.coins if inventory else 0,
+        "points": unspent_points(user.points, bonus.get("points")),
         "solved": record.solved if record else 0,
         "settled_day": settled,
         "last_sync": record.last_sync if current else None,

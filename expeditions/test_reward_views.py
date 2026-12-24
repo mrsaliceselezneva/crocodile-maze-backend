@@ -13,7 +13,7 @@ from users.testing import bearer_client
 
 from .codeforces import CodeforcesError, fetch_page
 from .management.commands.sync_solutions import Command, SPREAD, schedule
-from .models import CodeforcesSync, StepBalance
+from .models import CodeforcesSync, StepBalance, StudentStats
 from .test_rewards import DAY, NOW, YESTERDAY, entry, student
 
 URL = "/api/game/rewards/"
@@ -30,12 +30,13 @@ class RewardViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("no-store", response.headers["Cache-Control"])
         self.assertEqual(response.json(), {
-            "handle": "pilot", "active": True, "steps": 0, "coins": 0, "solved": 0,
+            "handle": "pilot", "active": True, "steps": 0, "coins": 0, "points": 0, "solved": 0,
             "yesterday": 0, "earned": None, "settled_day": None, "last_sync": None, "pending": False,
             "error": "", "multiplier_tenths": 10, "remainder_tenths": 0, "streak": 0, "record_days": 0,
         })
         self.assertFalse(Inventory.objects.exists())
         self.assertFalse(CodeforcesSync.objects.exists())
+        self.assertFalse(StudentStats.objects.exists())
         self.assertEqual(self.client.post(URL + "sync/", {}).status_code, 404)
         self.assertEqual(self.client.post(URL, {}).status_code, 405)
         self.assertEqual(Client().get(URL).status_code, 401)
@@ -44,13 +45,44 @@ class RewardViewTests(TestCase):
             self.assertEqual(bearer_client(user).get(URL).status_code, 403)
         self.fetch.assert_not_called()
 
-    def test_step_and_gold_balances_are_personal(self):
+    def test_step_gold_and_point_balances_are_personal(self):
         other = student("other")
         for user, amount in ((self.student, 7), (other, 12)):
             Inventory.objects.create(owner=user, coins=amount)
             StepBalance.objects.create(student=user, steps=amount + 1)
+            StudentStats.objects.create(student=user, points=amount + 2)
         state = self.client.get(URL).json()
-        self.assertEqual((state["steps"], state["coins"]), (8, 7))
+        self.assertEqual((state["steps"], state["coins"], state["points"]), (8, 7, 9))
+        self.fetch.assert_not_called()
+
+    def test_legacy_points_match_stats_without_creating_a_balance_on_read(self):
+        CodeforcesSync.objects.create(student=self.student, handle="old_handle", bonus={"points": 109})
+        before = CodeforcesSync.objects.values().get()
+        for _ in range(2):
+            self.assertEqual(self.client.get(URL).json()["points"], 10)
+            self.assertEqual(self.client.get("/api/game/stats/").json()["points"], 10)
+        self.assertEqual(CodeforcesSync.objects.values().get(), before)
+        self.assertFalse(StudentStats.objects.exists())
+        self.assertFalse(StepBalance.objects.exists())
+        self.assertFalse(Inventory.objects.exists())
+        self.fetch.assert_not_called()
+
+    def test_rewards_show_remaining_points_even_after_spending_the_last_one(self):
+        CodeforcesSync.objects.create(student=self.student, handle="pilot", bonus={"points": 109})
+        stats_url = "/api/game/stats/"
+        for revision, expected in enumerate((5, 0)):
+            response = self.client.post(
+                stats_url, {"stat": "strength", "revision": revision}, content_type="application/json",
+            )
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response.json()["points"], expected)
+            before = StudentStats.objects.values().get()
+            points = self.client.get(URL).json()["points"]
+            self.assertIs(type(points), int)
+            self.assertEqual(points, expected)
+            self.assertEqual(points, self.client.get(stats_url).json()["points"])
+            self.assertEqual(StudentStats.objects.values().get(), before)
+        self.assertEqual(CodeforcesSync.objects.get().bonus, {"points": 109})
         self.fetch.assert_not_called()
 
     @patch("expeditions.rewards.timezone.now", return_value=NOW)
@@ -86,7 +118,8 @@ class RewardViewTests(TestCase):
             state = self.client.get(URL).json()
             stats = self.client.get("/api/game/stats/").json()
         http.assert_called_once()
-        self.assertEqual((state["yesterday"], state["earned"], state["steps"], stats["points"]), (2, 2, 2, 2))
+        self.assertEqual((state["yesterday"], state["earned"], state["steps"], state["points"]), (2, 2, 2, 2))
+        self.assertEqual(state["points"], stats["points"])
 
     @patch("expeditions.rewards.timezone.now", return_value=NOW)
     def test_start_in_the_afternoon_and_second_restart(self, clock):

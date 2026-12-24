@@ -18,7 +18,7 @@ from .game_rules import earlier_open, midnight
 from .invitations import pending_invitations
 from .models import Assignment, AssignmentWin, Membership, Progress, StepBalance, StepGrant, StudyGroup
 from .patrol import location, prepare_day
-from .stats import lock_stats
+from .stats import lock_stats, unspent_points
 from .steps import MAX_STEPS, credit_steps
 
 MAX_BALANCE = 2**53 - 1  # Максимальное точное целое на клиенте для полей PositiveBigIntegerField.
@@ -94,11 +94,6 @@ def describe_positions(
     return result
 
 
-def _points(student: User) -> int:
-    # Как в stats_state до первого изменения баланса. Нулевой остаток уже мог быть потрачен.
-    return student.points if student.points is not None else (student.legacy_points or 0) // 10
-
-
 def load_squad_winners(assignments: list[Assignment], *, students_only: bool = False) -> None:
     """Имена первого отряда одним запросом на всю очередь. Одиночки уже загружены по FK."""
     shared = {a.pk: a for a in assignments if a.won_at and not a.winner_id}
@@ -127,7 +122,7 @@ def describe_group(group: StudyGroup, *, students_only: bool = False) -> dict[st
         points=F("student_stats__points"), legacy_points=F("codeforces_sync__bonus__points"),
     ).order_by("last_name", "first_name", "username"))
     for student in students:
-        student.points = _points(student)
+        student.points = unspent_points(student.points, student.legacy_points)
     progress = Progress.objects.filter(student_id__in=[student.pk for student in students]).only(
         "assignment_id", "student_id", "moves", "finished_at"
     ).order_by("student_id")

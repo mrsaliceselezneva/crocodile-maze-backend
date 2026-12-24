@@ -12,6 +12,7 @@ class RewardSerializer(serializers.Serializer):
     active = serializers.BooleanField()
     steps = serializers.IntegerField()
     coins = serializers.IntegerField()
+    points = serializers.IntegerField(min_value=0, help_text="Текущий остаток баллов развития после всех трат.")
     solved = serializers.IntegerField()
     yesterday = serializers.IntegerField()
     earned = serializers.IntegerField(allow_null=True, help_text="Шаги и столько же баллов развития за settled_day.")
@@ -26,6 +27,9 @@ class RewardSerializer(serializers.Serializer):
 
 
 class RewardView(GameView):
-    @extend_schema(summary="Мои шаги, золото и ночные начисления", responses={200: RewardSerializer, **GAME_ERRORS})
+    @extend_schema(
+        summary="Мои шаги, золото, баллы развития и ночные начисления",
+        responses={200: RewardSerializer, **GAME_ERRORS},
+    )
     def get(self, request: Request) -> Response:
         return Response(RewardSerializer(status(request.user)).data)
