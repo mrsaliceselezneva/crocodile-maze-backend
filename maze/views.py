@@ -14,7 +14,7 @@ from core.management_api import (
 from expeditions.models import Assignment
 from users.models import Role
 
-from .generator import generate
+from .generator import NoMonsterSpace, generate
 from .models import Maze, MazeStatus
 from .serializers import (
     MazeCreateSerializer, MazeDeleteQuerySerializer, MazeDetailSerializer, MazeGenerateSerializer,
@@ -150,7 +150,8 @@ class MazeViewSet(AdminViewSet):
         description=(
             "min_path от 1 до width × height − 1. Старт и финиш занимают две клетки. "
             "Укажите каждый шаблон один раз. В monsters передавайте обычных монстров, "
-            "в mimics — мимиков для сундуков. Одинаковый seed воспроизводит результат."
+            "в mimics — мимиков для сундуков. Сильным монстрам нужны клетки ближе к финишу. "
+            "Одинаковый seed при тех же параметрах монстров воспроизводит результат."
         ),
         request=MazeGenerateSerializer,
         responses={200: MazeLayoutSerializer, 400: INVALID, **ACCESS_ERRORS},
@@ -159,7 +160,10 @@ class MazeViewSet(AdminViewSet):
     def generate_layout(self, request: Request) -> Response:
         form = MazeGenerateSerializer(data=request.data)
         form.is_valid(raise_exception=True)
-        layout = generate(**form.validated_data)
+        try:
+            layout = generate(**form.validated_data)
+        except NoMonsterSpace as exc:
+            raise ValidationError({"monsters": [str(exc)]}) from exc
         distance = check_layout(**layout, ready=True)
         if distance is None or distance < form.validated_data["min_path"]:
             raise ValidationError({"min_path": ["Не удалось построить путь заданной длины."]})

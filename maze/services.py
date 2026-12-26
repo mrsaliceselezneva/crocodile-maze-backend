@@ -2,12 +2,13 @@ from collections import Counter
 from typing import Any
 
 from django.db import transaction
-from django.db.models import Prefetch, QuerySet
+from django.db.models import F, Prefetch, QuerySet
 from rest_framework.exceptions import ValidationError
 
-from catalog.models import MonsterKind, MonsterTemplate
+from catalog.models import AttackEffect, MonsterAttack, MonsterKind, MonsterTemplate
 from core.management_api import StateConflict
 
+from .generator import patrol_limits
 from .models import Maze, MazeMonster, MazeStatus, ObjectType
 from .routes import RIGHT, TOP, place_doors, route
 
@@ -56,21 +57,52 @@ def check_layout(
     return distance
 
 
-def check_monsters(monsters: set[int], mimics: set[int], *, for_save: bool) -> None:
+def check_monsters(monsters: set[int], mimics: set[int], *, for_save: bool) -> dict[int, MonsterTemplate]:
+    """Проверить типы и вернуть сильных противников по текущим параметрам каталога."""
     ids = monsters | mimics
     if not ids:
-        return
+        return {}
     active = MonsterTemplate.objects.filter(pk__in=ids, is_active=True, is_archived=False)
     if for_save:
         # Обе группы блокируем за один запрос в порядке ID до записи всех связей.
         active = active.order_by("pk").select_for_update()
-    kinds = dict(active.values_list("pk", "kind"))
-    if any(kinds.get(pk) != MonsterKind.MONSTER for pk in monsters):
+    rows = {m.pk: m for m in active.only(
+        "kind", "name", "intelligence", "radius", "health", "defense", "strength", "dexterity", "intellect",
+    )}
+    if any(pk not in rows or rows[pk].kind != MonsterKind.MONSTER for pk in monsters):
         field = "objects" if for_save else "monsters"
         raise ValidationError({field: ["Выберите активного обычного монстра из каталога."]})
-    if any(kinds.get(pk) != MonsterKind.MIMIC for pk in mimics):
+    if any(pk not in rows or rows[pk].kind != MonsterKind.MIMIC for pk in mimics):
         field = "objects" if for_save else "mimics"
         raise ValidationError({field: ["Для сундука выберите активного мимика из каталога."]})
+
+    # У обычного монстра два действия. Опасен и один удар на 4 HP,
+    # и быстрый приём на 2 HP, который можно повторить дважды.
+    heavy_hits = set(MonsterAttack.objects.filter(
+        monster_id__in=monsters, value__gte=2 * F("speed"),
+    ).exclude(effect__in=[AttackEffect.HEAL, AttackEffect.DEFENSE]).values_list("monster_id", flat=True))
+    return {
+        pk: m for pk, m in rows.items() if pk in monsters and (
+            m.is_boss or m.health + m.defense >= 8 or max(m.strength, m.dexterity, m.intellect) >= 5
+            or pk in heavy_hits
+        )
+    }
+
+
+def _check_strong_positions(
+    width: int, walls: list[int], objects: list[dict[str, Any]], strong: dict[int, MonsterTemplate],
+) -> None:
+    points = {obj["type"]: obj["index"] for obj in objects}
+    limits = patrol_limits(width, walls, points[ObjectType.START], points[ObjectType.FINISH])
+    for obj in objects:
+        monster = strong.get(obj.get("monster_id"))
+        cell = obj["index"]
+        if monster and monster.radius > limits[cell]:
+            raise ValidationError({"objects": [
+                f"Переместите «{monster.name}» из клетки {cell} ближе к финишу. "
+                "До финиша должно быть меньше шагов, чем от старта. "
+                f"Число шагов от старта должно быть не меньше {monster.radius + 2}."
+            ]})
 
 
 def with_monsters() -> QuerySet[Maze]:
@@ -123,16 +155,19 @@ def save_maze(
     counts = Counter(obj["type"] for obj in objects)
     monsters = Counter(obj["monster_id"] for obj in objects if obj["type"] == ObjectType.MONSTER)
     mimics = Counter(obj["monster_id"] for obj in objects if obj["type"] == ObjectType.CHEST)
-    check_monsters(set(monsters), set(mimics), for_save=True)
+    strong = check_monsters(set(monsters), set(mimics), for_save=True)
     if instance is not None:
         check_revision(instance, fields.pop("revision"))
+    if strong and fields["status"] == MazeStatus.READY:
+        _check_strong_positions(fields["width"], fields["walls"], objects, strong)
     if fields.get("doors_enabled", instance.doors_enabled if instance else False):
         unchanged = instance and instance.walls == fields["walls"] and instance.placements == objects
         fields["doors"] = (instance.doors if unchanged and instance.doors
                            else place_doors(fields["width"], fields["walls"], objects))
         if fields["status"] == MazeStatus.READY and not fields["doors"]:
             raise ValidationError({"doors_enabled": [
-                "Нужна хотя бы одна доступная до финиша клетка для ключа. Измените проходы или отключите двери."
+                "Нужен короткий путь с более длинным обходом или вход в зону из нескольких клеток. "
+                "До двери оставьте место для ключа. Измените проходы или отключите двери."
             ]})
     else:
         fields["doors"] = []

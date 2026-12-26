@@ -45,7 +45,7 @@ class Board:
 
 def trials():
     m = Board("Тропа испытаний", 9)
-    # От центрального пути отходят шесть пар испытаний, у финиша два обхода.
+    # От центрального пути отходят боковые испытания, у финиша два обхода.
     m.path((5, 1), (5, 8))
     for y in range(1, 10):
         m.path((1, y), (9, y))
@@ -57,7 +57,7 @@ def trials():
     m.place(START=[(5, 1)], FINISH=[(5, 9)], MERCHANT=[(5, 2), (5, 6)],
             CAMP=[(5, 3), (5, 5), (5, 7)], slime=[(4, 1)], crab=[(6, 1)],
             snake=[(3, 2)], bat=[(7, 2)], jewel=[(4, 3)], chest=[(6, 3)],
-            beetle=[(4, 4)], wolf=[(8, 4)], owl=[(3, 5)], gatekeeper=[(7, 5)],
+            beetle=[(4, 4)], wolf=[(8, 4)], owl=[(3, 5)], gatekeeper=[(9, 9)],
             forge=[(3, 7)], frost=[(7, 7)])
     return m
 
@@ -67,7 +67,7 @@ def island():
     m.path((1, 1), (9, 1), (9, 9), (1, 9), (1, 2))
     for lo, hi in [(2, 8), (3, 7), (4, 6)]:
         m.path((lo, lo), (hi, lo), (hi, hi), (lo, hi), (lo, lo))
-    # Радиальные переходы между кольцами. Две дороги в обход гнезда в центре.
+    # Радиальные переходы между кольцами. Внешний путь обходит патруль у выхода.
     m.path((3, 1), (3, 3))
     m.path((1, 3), (2, 3))
     m.path((2, 6), (3, 6))
@@ -77,7 +77,7 @@ def island():
     m.path((5, 3), (5, 5), (6, 5))
     m.place(START=[(1, 1)], FINISH=[(8, 9)], MERCHANT=[(2, 1), (2, 7)],
             CAMP=[(3, 1), (5, 3), (7, 8)], slime=[(6, 1)], crab=[(8, 5)],
-            bat=[(1, 6)], snake=[(5, 7)], imp=[(7, 4)], jewel=[(1, 2)], forge=[(5, 5)])
+            bat=[(1, 6)], snake=[(5, 7)], imp=[(7, 4)], jewel=[(1, 2)], forge=[(8, 8)])
     return m
 
 
@@ -106,7 +106,7 @@ def bridges():
     m.place(START=[(1, 1)], FINISH=[(2, 12)], MERCHANT=[(1, 2), (4, 7), (5, 11)],
             CAMP=[(1, 3), (9, 4), (3, 6), (10, 9)], slime=[(6, 3)], snake=[(11, 1)],
             bat=[(5, 1)], scorpion=[(12, 5)], beetle=[(6, 6)], wraith=[(1, 9)],
-            owl=[(6, 9)], wolf=[(9, 9)], imp=[(12, 12)], jewel=[(2, 1)], chest=[(1, 6)],
+            owl=[(6, 9)], wolf=[(9, 9)], imp=[(12, 12)], satchel=[(2, 1)], icebox=[(1, 6)],
             frost=[(2, 10)])
     return m
 
@@ -143,13 +143,13 @@ def citadel():
             path((3, 8), (3, 9))
         sites = [
             dict(START=(8, 1), MERCHANT=(7, 1), CAMP=(6, 1), slime=(4, 2), wolf=(8, 6),
-                 jewel=(7, 6), forge=(4, 5), imp=(7, 4)),
-            dict(CAMP=(8, 3), MERCHANT=(3, 8), owl=(8, 6), crab=(4, 2), frost=(5, 5),
+                 jewel=(7, 6), imp=(7, 4)),
+            dict(CAMP=(8, 3), MERCHANT=(3, 8), owl=(8, 6), crab=(4, 2),
                  chest=(7, 5), scorpion=(6, 7)),
-            dict(CAMP=(8, 3), beetle=(4, 2), necromancer=(8, 7), gatekeeper=(4, 5),
-                 jewel=(6, 3), bat=(7, 6)),
+            dict(CAMP=(8, 3), beetle=(4, 2), necromancer=(8, 7), gatekeeper=(4, 5), forge=(8, 2),
+                 brazier=(6, 3), bat=(7, 6)),
             dict(CAMP=(8, 3), MERCHANT=(4, 2), FINISH=(3, 8), ranger=(8, 7), thunderlord=(5, 5),
-                 grimoire=(7, 6), scorpion=(7, 4), beetle=(3, 2)),
+                 grimoire=(7, 6), scorpion=(7, 4), beetle=(3, 2), frost=(6, 3)),
         ][quarter]
         m.place(**{name: [turn(*xy)] for name, xy in sites.items()})
     return m

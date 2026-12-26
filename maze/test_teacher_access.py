@@ -25,7 +25,7 @@ class TeacherMazeTests(TestCase):
         )
         cls.other = User.objects.create_user(username="other", role=teacher)
         cls.admin = User.objects.create_user(username="admin", role=Role.objects.get(code="ADMIN"))
-        cls.wolf = MonsterTemplate.objects.create(name="Волк", health=5, coins=1)
+        cls.wolf = MonsterTemplate.objects.create(name="Волк", health=5, coins=1, radius=2)
         cls.wolf.attacks.create(effect="DAMAGE", value=2, speed=1)
 
     def setUp(self):

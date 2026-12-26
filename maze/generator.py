@@ -1,10 +1,60 @@
 """Генерация заготовки без доступа к каталогу и без записи в базу."""
 
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from itertools import pairwise
 from random import Random
 
 from .limits import MAX_SIDE, MIN_SIDE
+from .routes import distances
+
+
+class NoMonsterSpace(ValueError):
+    """Запрошенный набор сильных противников не помещается у выхода."""
+
+
+def patrol_limits(width: int, walls: list[int], start: int, finish: int) -> list[int]:
+    """Для сильных монстров — допустимый радиус в каждой клетке, −1 запрещает размещение."""
+    # После финиша движение невозможно. Патруль не должен доставать
+    # до соседей старта, даже когда его радиус больше половины пути.
+    entered = distances(width, walls, start, blocked=finish)
+    remaining = distances(width, walls, finish)
+    return [a - 2 if 0 < b < a else -1 for a, b in zip(entered, remaining, strict=True)]
+
+
+def _place_strong(
+    monsters: Sequence[Mapping[str, int]], radii: Mapping[int, int], limits: list[int], rng: Random,
+) -> list[dict]:
+    # Чем шире патруль, тем меньше у него вариантов. Сначала выделяем
+    # клетки ему, затем расширяем выбор для меньших радиусов.
+    cells = defaultdict(list)
+    for cell, limit in enumerate(limits):
+        if limit >= 0:
+            cells[limit].append(cell)
+    needed = defaultdict(list)
+    for row in monsters:
+        pk = row["monster_id"]
+        if pk in radii:
+            needed[radii[pk]].extend([pk] * row["count"])
+
+    result = []
+    available = []
+    limit = len(limits) - 1
+    for radius in sorted(needed, reverse=True):
+        while limit >= radius:
+            available.extend(cells.get(limit, ()))
+            limit -= 1
+        for pk in needed[radius]:
+            if not available:
+                raise NoMonsterSpace(
+                    "У финиша не хватает клеток для сильных монстров. "
+                    "Уменьшите их количество или увеличьте длину пути."
+                )
+            # Удаляем случайную клетку без сдвига всего списка.
+            i = rng.randrange(len(available))
+            available[i], available[-1] = available[-1], available[i]
+            result.append({"index": available.pop(), "type": "MONSTER", "monster_id": pk})
+    return result
 
 
 def _open(walls: list[int], a: int, b: int) -> None:
@@ -107,6 +157,8 @@ def generate(
     monsters: Sequence[Mapping[str, int]] = (),
     mimics: Sequence[Mapping[str, int]] = (),
     seed: int | None = None,
+    *,
+    strong_radii: Mapping[int, int] | None = None,
 ) -> dict:
     """Сгенерировать связную карту с путём не короче min_path шагов."""
     size = width * height
@@ -135,12 +187,20 @@ def generate(
         start, finish = finish, start
     objects = [{"index": start, "type": "START"}, {"index": finish, "type": "FINISH"}]
     if total:
-        free = [i for i in range(size) if i != start and i != finish]
+        if strong_radii:
+            limits = patrol_limits(width, walls, start, finish)
+            strong = _place_strong(monsters, strong_radii, limits, rng)
+            objects.extend(strong)
+            total -= len(strong)
+        occupied = {obj["index"] for obj in objects}
+        free = [i for i in range(size) if i not in occupied]
         slots = iter(rng.sample(free, total))
         for kind, count in (("CAMP", camps), ("MERCHANT", merchants)):
             objects.extend({"index": next(slots), "type": kind} for _ in range(count))
         for kind, rows in groups:
             for row in rows:
+                if kind == "MONSTER" and strong_radii and row["monster_id"] in strong_radii:
+                    continue
                 objects.extend(
                     {"index": next(slots), "type": kind, "monster_id": row["monster_id"]}
                     for _ in range(row["count"])

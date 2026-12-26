@@ -143,7 +143,8 @@ class MazeGenerateSerializer(MazeDimensionsSerializer):
         # Старт и финиш занимают две отдельные клетки.
         if count + sum(row["count"] for row in monsters + mimics) > size - 2:
             raise serializers.ValidationError("На поле не хватает клеток для всех объектов.")
-        check_monsters(monster_ids, mimic_ids, for_save=False)
+        strong = check_monsters(monster_ids, mimic_ids, for_save=False)
+        attrs["strong_radii"] = {pk: monster.radius for pk, monster in strong.items()}
         return attrs
 
 
