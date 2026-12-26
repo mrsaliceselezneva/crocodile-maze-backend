@@ -16,6 +16,8 @@ from core.management_api import (
 from .models import (
     BOSS_MIN_INTELLECT,
     PLAYABLE_CATEGORIES,
+    SUMMONS,
+    SUMMON_COST,
     UTILITY_SPELLS,
     ActionType,
     ArmorPart,
@@ -160,7 +162,7 @@ class ItemWriteSerializer(StrictModelSerializer):
     )
     mana_cost = serializers.IntegerField(
         min_value=0, max_value=MAX_CATALOG_INTEGER, required=False,
-        help_text="Для свитка и снаряжения с чарами нужен положительный расход маны.",
+        help_text="Создание Кованого стоит 0 маны, остальные свитки призыва стоят 5.",
     )
     magic_effect = serializers.ChoiceField(choices=MagicEffect.choices, allow_blank=True, required=False)
     defense = serializers.IntegerField(
@@ -224,6 +226,11 @@ class ItemWriteSerializer(StrictModelSerializer):
         effect = attrs.get("magic_effect", getattr(self.instance, "magic_effect", ""))
         if not spell and effect in (*UTILITY_SPELLS, MagicEffect.DRAIN):
             raise serializers.ValidationError({"magic_effect": ["Этот эффект доступен только на свитках."]})
+        if effect in SUMMONS:
+            attrs["mana_cost"] = 0 if effect == MagicEffect.FORGED else SUMMON_COST
+        elif spell and getattr(self.instance, "magic_effect", "") == MagicEffect.FORGED:
+            # При смене рецепта на обычный свиток нельзя наследовать нулевую цену.
+            attrs.setdefault("mana_cost", 1)
         if effect in UTILITY_SPELLS:
             if attrs.get("damage", 0) != 0:
                 raise serializers.ValidationError({"damage": ["Этот свиток не наносит прямого урона. Укажите 0."]})
@@ -231,7 +238,7 @@ class ItemWriteSerializer(StrictModelSerializer):
         elif category in (ItemCategory.SPELL, ItemCategory.WEAPON):
             if not attrs.get("damage", getattr(self.instance, "damage", None)):
                 raise serializers.ValidationError({"damage": ["Урон должен быть не меньше 1."]})
-        if spell or effect:
+        if (spell or effect) and effect != MagicEffect.FORGED:
             if not attrs.get("mana_cost", getattr(self.instance, "mana_cost", 0)):
                 raise serializers.ValidationError({"mana_cost": ["Расход маны должен быть не меньше 1."]})
         elif attrs.get("mana_cost"):

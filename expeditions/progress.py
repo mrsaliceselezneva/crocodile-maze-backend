@@ -19,6 +19,15 @@ class Squad(models.Model):
     gift = models.JSONField("Предложение передать предмет", default=dict, db_default={})
 
 
+class CompanionKind(models.TextChoices):
+    SKELETON = "SKELETON", "Скелет"
+    ENT = "ENT", "Энт"
+    WOLF = "WOLF", "Волк"
+    GOLEM = "GOLEM", "Каменный голем"
+    FORGED = "FORGED", "Кованый"
+    BANSHEE = "BANSHEE", "Баньши"
+
+
 class Progress(models.Model):
     """Личное прохождение в рамках конкретного назначения, даже при повторе карты."""
 
@@ -40,9 +49,18 @@ class Progress(models.Model):
     moves = models.PositiveBigIntegerField("Сделано ходов", default=0)
     actions = models.PositiveBigIntegerField("Действия без перемещения", default=0)
     skeleton_turns = models.PositiveSmallIntegerField("Осталось ударов скелета", default=0, db_default=0)
+    companion = models.CharField(
+        "Компаньон", choices=CompanionKind.choices, max_length=8, blank=True, default="", db_default="",
+    )
+    companion_day = models.DateField("Последний день содержания компаньона", null=True)
+    forged_attack = models.PositiveIntegerField("Атака Кованого", default=0, db_default=0)
+    forged_defense = models.PositiveIntegerField("Защита Кованого", default=0, db_default=0)
+    banshee_saves = models.PositiveIntegerField("Спасения баньши", default=0, db_default=0)
+    after_victory = models.BooleanField("Герой на месте недавней победы", default=False, db_default=False)
     wounds = models.PositiveBigIntegerField("Потерянное здоровье", default=0)
     mana_spent = models.PositiveBigIntegerField("Потраченная мана", default=0)
     tent_day = models.DateField("Дата установки палатки", null=True)
+    tent_rest_day = models.DateField("Дата последнего отдыха в палатке", null=True)
     camp_day = models.DateField("День прибытия или последнего отдыха у костра", null=True)
     # Историческая отметка прежних выпадений. В игре используется Assignment.looted_mimics.
     mimic_looted = models.BooleanField(default=False)
@@ -82,16 +100,39 @@ class Progress(models.Model):
             for cell, mask in recent.items()
         ]
 
-    def apply_rest(self, now: datetime) -> None:
+    def apply_rest(self, now: datetime, *, limit: int | None = None, mana: int | None = None) -> None:
         # Восстановление видно и без ночного процесса. При первом действии
         # после ночёвки нулевой урон сохранится вместе с результатом хода.
         today = midnight(now).date()
-        if self.camp_day and self.camp_day < today:
+        # Отдельная дата отдыха не даёт повторному чтению отменить сегодняшние расходы.
+        camp = self.camp_day and self.camp_day < today
+        tent = self.tent_day and self.tent_day < today and self.tent_rest_day != today
+        if camp or tent:
             self.wounds = 0
+        if camp:
             self.camp_day = today
-        if self.tent_day and self.tent_day < today:
-            self.wounds = 0
+        if tent:
+            self.tent_rest_day = today
             self.mana_spent = 0
+        if not self.companion_day or self.companion_day >= today:
+            return
+        days = (today - self.companion_day).days
+        if self.companion in (CompanionKind.SKELETON, CompanionKind.BANSHEE):
+            if limit is None:
+                from .stats import equipped_limits
+
+                limit = equipped_limits(self.student_id)[0]
+            daily = 1 + self.banshee_saves if self.companion == CompanionKind.BANSHEE else 1
+            self.wounds += min(daily * (1 if camp or tent else days), max(0, limit - self.wounds - 1))
+        elif self.companion == CompanionKind.FORGED:
+            if mana is None:
+                from .stats import equipped_limits
+
+                mana = equipped_limits(self.student_id)[1]
+            self.mana_spent += min(1 if tent else days, max(0, mana - self.mana_spent))
+        else:
+            return
+        self.companion_day = today
 
     @property
     def respawn_pending(self) -> bool:
@@ -106,6 +147,9 @@ class Progress(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["assignment", "student"], name="progress_unique_student_assignment"
+            ),
+            models.UniqueConstraint(
+                fields=["student"], condition=~models.Q(companion=""), name="one_companion_per_student",
             ),
             models.CheckConstraint(
                 condition=models.Q(facing__in=DIRECTION_CHOICES), name="progress_valid_facing"

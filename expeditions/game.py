@@ -17,11 +17,10 @@ from inventory.trade import active_loot, loot_offer, merchant, offered_item, res
 from maze.models import Maze, MazeStatus, ObjectType
 from users.models import User
 
-from . import squads
+from . import companions, squads
 from .busy import is_busy, other_players, warn_if_busy
 from .chests import open_chest
 from .combat import battle_state, engage, fight, hero, respawn
-from .magic import raise_skeleton
 from .doors import collect as collect_keys, door_between, require_key, view as door_view
 from .game_rules import CAMP_ACTIONS, DIRECTIONS, OPPOSITE, destination, earlier_open, exit_mask, midnight
 from .group_services import load_squad_winners
@@ -93,7 +92,7 @@ def game_list(student_id: int) -> dict[str, Any]:
                 camp = assignment.pk
             pending.add(assignment.group_id)
     steps = StepBalance.objects.filter(student_id=student_id).values_list("steps", flat=True).first()
-    listing = {"steps": steps or 0, "results": results}
+    listing = {"steps": companions.preview_steps({student_id: steps or 0}, now)[student_id], "results": results}
     if camp is not None:
         listing["camp_assignment_id"] = camp
     decision = active_loot(student_id, now).values_list("progress__assignment_id", flat=True).first()
@@ -218,6 +217,7 @@ def _state(
         "memory": progress.memory(player["intellect"], maze.width),
         "tracks": footprints(assignment, progress.position),
         "fallen": progress.position in assignment.fallen_cells,
+        "after_victory": progress.after_victory,
         "encounter": enemy,
         "can_open": cell.can_open and not paused,
         "battle": battle_state(enemy, progress, player) if enemy else None,
@@ -261,11 +261,13 @@ def _retreat(maze: Maze, progress: Progress, now: datetime) -> None:
 
 def _act(
     maze: Maze, progress: Progress, action: str, item_id: int | None, hand_id: int | None, now: datetime,
-    offer_index: int | None, metrics: PilotCounters,
+    offer_index: int | None, metrics: PilotCounters, sword_id: int | None, shield_id: int | None, confirmed: bool,
 ) -> str:
     cell = _cell(maze, progress, lock=True, opening=action == "OPEN")
     if action == "CAST" or not cell.enemy or progress.battle.get("remaining") != 1:
         progress.log = []
+    if action in ("OPEN", "PITCH"):
+        progress.after_victory = False
     if action == "OPEN":
         if cell.kind != ObjectType.CHEST or not cell.enemy or cell.home is None or progress.battle:
             raise StateConflict("Здесь нет закрытого сундука.")
@@ -273,13 +275,16 @@ def _act(
         warn_if_busy(progress, progress.position)
         open_chest([progress], cell.enemy, cell.home, now)
         return action
-    if action in ("ATTACK", "CAST", "USE", "SWAP", "GUARD", "DODGE", "DEFEND", "FLEE", "END_TURN"):
+    if action in (
+        "ATTACK", "CAST", "USE", "SWAP", "GUARD", "DODGE", "DEFEND", "FLEE", "END_TURN",
+        "COMPANION_ATTACK", "COMPANION_GUARD",
+    ):
         if cell.enemy and progress.battle and cell.home is not None:
             progress.battle["home"] = cell.home
         event = fight(progress, cell.enemy, action, item_id, hand_id, metrics=metrics)
         if cell.enemy and event == "DEATH":
             metrics.result("DEATH", cell.enemy.pk)
-        if cell.enemy and action == "FLEE":
+        if cell.enemy and (action == "FLEE" or event == "FLEE"):
             escaped = event == "FLEE" and not progress.battle
             metrics.result("ESCAPE" if escaped else "FAILED_ESCAPE", cell.enemy.pk)
         if event == "VICTORY":
@@ -287,15 +292,16 @@ def _act(
         if event == "FLEE" and not progress.battle:
             _retreat(maze, progress, now)
         return event
-    if item_id is None:
-        raise StateConflict("Выбери предмет для действия.")
     if cell.enemy:
         raise StateConflict("Сначала заверши бой.")
-    if action == "RAISE":
-        if not progress.pk or progress.tent_day:
-            raise StateConflict("Скелета можно поднять только в начатом лабиринте вне палатки.")
-        raise_skeleton(progress, hero(progress.student_id, progress), item_id)
+    if action in ("RAISE", "SUMMON", "DISMISS", "FORGE"):
+        companions.command(
+            progress, hero(progress.student_id, progress), action, item_id, now,
+            sword_id=sword_id, shield_id=shield_id, confirmed=confirmed,
+        )
         return action
+    if item_id is None:
+        raise StateConflict("Выбери предмет для действия.")
     if action == "PITCH":
         if progress.tent_day or progress.battle or not progress.pk:
             raise StateConflict("Сейчас нельзя поставить палатку.")
@@ -339,6 +345,7 @@ def _save_turn(progress: Progress, balance: StepBalance, now: datetime, event: s
 def play(
     student: User, assignment_id: int, *, direction: str | None = None, revision: int | None = None,
     action: str | None = None, item_id: int | None = None, hand_id: int | None = None,
+    sword_id: int | None = None, shield_id: int | None = None,
     confirmed: bool = False, discard_ids: list[int] | None = None, offer_index: int | None = None,
     entering: bool = False, squad_command: str | None = None, target_id: int | None = None,
     note: str | None = None,
@@ -357,6 +364,9 @@ def play(
         memberships = squads.lock_players(assignment, student, squad_command, target_id)
         membership_id = memberships[student.pk]
 
+    now = current_time()
+    if changing:
+        companions.settle_locked(memberships, now)
     balances = StepBalance.objects.filter(student_id=student.pk)
     records = Progress.objects.filter(assignment=assignment, student_id=student.pk)
     if changing:
@@ -364,7 +374,6 @@ def play(
         records = records.select_for_update()
     balance = balances.first() or StepBalance(student=student)
     progress = records.first()
-    now = current_time()
     if balance.movement_locked_until and now >= balance.movement_locked_until:
         balance.movement_locked_until = None
     maze = assignment.maze
@@ -376,7 +385,10 @@ def play(
         progress.assignment = assignment
     # Кубики показываются только в ответ на новый ход. Журнал доступен и после перезагрузки.
     progress.turn_rolls = []
-    progress.apply_rest(now)
+    if not progress.finished_at and not assignment.is_closed(now):
+        progress.apply_rest(now)
+    if not changing:
+        balance.steps = companions.preview_steps({student.pk: balance.steps}, now)[student.pk]
     finished = progress.finished_at
     if _locked(assignment, now):
         raise StateConflict("Дождись закрытия предыдущей карты. После первого финиша есть ещё весь следующий день.")
@@ -467,7 +479,7 @@ def play(
         if action in ("PITCH", "OPEN") and progress.pk and assignment.group.allow_squads:
             squads.clear_invitations([progress])
         metrics = PilotCounters()
-        event = _act(maze, progress, action, item_id, hand_id, now, offer_index, metrics)
+        event = _act(maze, progress, action, item_id, hand_id, now, offer_index, metrics, sword_id, shield_id, confirmed)
         progress.actions += 1
         _save_turn(progress, balance, now, event, moved=False)
         result = _state(assignment, progress, balance, now, event)
@@ -503,7 +515,8 @@ def _cross(actor, team, balances, memberships, now, direction, target):
             member.apply_rest(now)
         member.log = []
         member.battle = {}
-        member.tent_day = None
+        member.after_victory = False
+        member.tent_day = member.tent_rest_day = None
         member.camp_day = None
         collect_keys(maze, member, target)
         member.arrive(target, direction)
@@ -521,12 +534,14 @@ def _cross(actor, team, balances, memberships, now, direction, target):
     event = "MOVE"
     cell = _cell(maze, progress, lock=True, entering=True)
     if cell.enemy and cell.home is not None:
-        dead = (start_battle(team, cell.enemy, cell.home, now, monster_first=caught) if len(team) > 1
-                else engage(progress, cell.enemy, cell.home, monster_first=caught))
-        if dead:
-            event = "DEATH"
+        outcome = (start_battle(team, cell.enemy, cell.home, now, monster_first=caught) if len(team) > 1
+                   else engage(progress, cell.enemy, cell.home, monster_first=caught))
+        if outcome:
+            event = outcome
             if len(team) > 1:
                 squads.separate(team, progress, now)
+            if outcome == "FLEE":
+                _retreat(maze, progress, now)
     if cell.kind == ObjectType.CAMP:
         for member in team:
             member.camp_membership_id = memberships[member.student_id]
@@ -536,6 +551,7 @@ def _cross(actor, team, balances, memberships, now, direction, target):
         event = "CAMP"
     if cell.kind == ObjectType.FINISH:
         for member in team:
+            companions.dismiss(member)
             member.finished_at = now
         if len(team) > 1:
             squads.separate(team, None, now)
@@ -546,14 +562,14 @@ def _cross(actor, team, balances, memberships, now, direction, target):
             assignment.save(update_fields=["winner", "won_at"])
             assignment.winners.add(*(member.student_id for member in team))
     for member in team:
-        personal = "MOVE" if event == "DEATH" and member != progress else event
+        personal = "MOVE" if event in ("DEATH", "FLEE") and member != progress else event
         _save_turn(member, balances[member.student_id], now, personal, moved=True)
-    if event == "DEATH" and cell.enemy:
+    if event in ("DEATH", "FLEE") and cell.enemy:
         metrics = PilotCounters()
-        metrics.result("DEATH", cell.enemy.pk)
+        metrics.result("DEATH" if event == "DEATH" else "ESCAPE", cell.enemy.pk)
         metrics.save(now)
     return _state(assignment, actor, balances[actor.student_id], now,
-                  "MOVE" if event == "DEATH" and actor != progress else event,
+                  "MOVE" if event in ("DEATH", "FLEE") and actor != progress else event,
                   camp=assignment.pk if event == "CAMP" else None)
 
 
@@ -592,6 +608,9 @@ def _joint_move(actor, balance, memberships, now, command, direction):
     team.sort(key=lambda member: member.student_id != decision["proposer_id"])
     if direction != "OPEN":
         return _cross(actor, team, balances, memberships, now, direction, target)
+    for member in team:
+        member.apply_rest(now)
+        member.after_victory = False
     open_chest(team, cell.enemy, cell.home, now)
     for member in team:
         member.actions += 1
@@ -606,25 +625,33 @@ def _squad_action(actor, balance, memberships, now, action, item_id, hand_id):
     if not cell.enemy or cell.home is None or len(team) < 2:
         raise StateConflict("Совместный бой уже завершён.")
     metrics = PilotCounters()
-    event = squad_fight(team, actor, cell.enemy, action, item_id, hand_id, now, metrics)
-    if event == "VICTORY":
+    for member in team:
+        member.apply_rest(now)
+    result = squad_fight(team, actor, cell.enemy, action, item_id, hand_id, now, metrics)
+    if result.victory:
         mark_victory(assignment, cell.home, now)
-        if not assignment.group.allow_squads:
-            squads.separate(team, None, now)
-    escaped = event == "FLEE" and not actor.battle
-    if action == "FLEE":
-        metrics.result("ESCAPE" if escaped else "FAILED_ESCAPE", cell.enemy.pk)
-    if event == "DEATH":
-        metrics.result("DEATH", cell.enemy.pk)
-    if escaped or event == "DEATH":
-        squads.separate(team, actor, now)
-        if escaped:
-            _retreat(assignment.maze, actor, now)
+    # Ответ монстра приходится на конец круга. Его целью может быть не тот,
+    # чей запрос завершил раунд. Последний игрок также мог успеть сбежать.
+    leaving = [p for p in team if p.student_id in result.departures]
+    if len(team) - len(leaving) < 2 or (result.victory and not assignment.group.allow_squads):
+        squads.separate(team, None, now)
+    elif leaving:
+        squads.separate(team, leaving[0], now)
+    if action == "FLEE" and result.event == "FLEE" and actor not in leaving:
+        metrics.result("FAILED_ESCAPE", cell.enemy.pk)
     for member in team:
         member.actions += 1
-        if member == actor:
-            _save_turn(member, balance, now, event, moved=False)
+        outcome = result.departures.get(member.student_id)
+        if outcome == "FLEE":
+            metrics.result("ESCAPE", cell.enemy.pk)
+            _retreat(assignment.maze, member, now)
+        if outcome == "DEATH":
+            metrics.result("DEATH", cell.enemy.pk)
+            personal = balance if member == actor else StepBalance.objects.select_for_update().get_or_create(
+                student_id=member.student_id,
+            )[0]
+            _save_turn(member, personal, now, outcome, moved=False)
         else:
             member.save()
     metrics.save(now)
-    return _state(assignment, actor, balance, now, event)
+    return _state(assignment, actor, balance, now, result.event)

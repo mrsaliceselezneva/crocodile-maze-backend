@@ -114,6 +114,26 @@ class ResetInventoriesTests(TestCase):
         self.assertEqual(PendingLoot.objects.get(), prize)
         self.assertTrue(self.potion.image.storage.exists(self.potion.image.name))
 
+    def test_companion_items_included_even_with_unchanged_starter_kit(self):
+        starter = get_items(self.unopened.pk)
+        entry = self.unopened.inventory.companion_items.create(slot="bag_1", snapshot=POTION)
+        entry.image.save("carried.png", ContentFile(b"picture"))
+        before = list(self.unopened.inventory.companion_items.values())
+        self.assertIn("предметов у компаньонов 1", reset())
+        self.assertEqual(self.unopened.inventory.companion_items.get(), entry)
+        with self.captureOnCommitCallbacks(execute=True):
+            reset(apply=True, backup_dir=self.directory)
+        [archive] = self.directory.glob("*.applied.zip")
+        with ZipFile(archive) as backup:
+            manifest = json.loads(backup.read("manifest.json"))
+            change = next(c for c in manifest["changes"] if c["student_id"] == self.unopened.pk)
+            self.assertEqual(change["before"]["companion"], before)
+            self.assertEqual(change["after"]["companion"], [])
+            self.assertEqual(backup.read(manifest["images"][entry.image.name]), b"picture")
+        self.assertFalse(entry.image.storage.exists(entry.image.name))
+        self.assertFalse(self.unopened.inventory.companion_items.exists())
+        self.assertEqual(get_items(self.unopened.pk), starter)
+
 
 @skipUnlessDBFeature("has_select_for_update")
 class ConcurrentResetTests(RoleTransactionTestCase):

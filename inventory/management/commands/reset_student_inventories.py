@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from users.models import Role, User
 
-from ...models import Inventory, InventoryItem, PendingLoot
+from ...models import CompanionItem, Inventory, InventoryItem, PendingLoot
 from ...starter import STARTER, starter_items
 
 
@@ -34,7 +34,7 @@ def save_backup(directory: Path, changes: list[dict]) -> Path:
                     old = change["before"]
                     if old is None:
                         continue
-                    for key, model in (("items", InventoryItem), ("pending", PendingLoot)):
+                    for key, model in (("items", InventoryItem), ("pending", PendingLoot), ("companion", CompanionItem)):
                         storage = model._meta.get_field("image").storage
                         for row in old[key]:
                             name = row["image"]
@@ -105,15 +105,16 @@ class Command(BaseCommand):
                         (new if created else existing)[pk] = row
             items = rows_for(InventoryItem, owners, apply)
             pending = rows_for(PendingLoot, owners, apply)
+            carried = rows_for(CompanionItem, owners, apply)
             changes = []
             for pk in owners:
                 replace = pk not in existing or not is_starter(items[pk])
-                if not replace and not pending[pk]:
+                if not replace and not pending[pk] and not carried[pk]:
                     continue
                 old = existing.get(pk)
                 before = None if old is None else {
                     "issued_at": timezone.localtime(old.issued_at).isoformat(), "coins": old.coins,
-                    "items": items[pk], "pending": pending[pk],
+                    "items": items[pk], "pending": pending[pk], "companion": carried[pk],
                 }
                 change = {"student_id": pk, "before": before}
                 changes.append(change)
@@ -121,12 +122,14 @@ class Command(BaseCommand):
                     inventory = old or new[pk]
                     if pending[pk]:
                         inventory.pending.all().delete()
+                    if carried[pk]:
+                        inventory.companion_items.all().delete()
                     if replace:
                         inventory.items.all().delete()
                         InventoryItem.objects.bulk_create(starter_items(inventory))
                     change["after"] = {
                         "issued_at": timezone.localtime(inventory.issued_at).isoformat(), "coins": inventory.coins,
-                        "items": list(inventory.items.values()), "pending": [],
+                        "items": list(inventory.items.values()), "pending": [], "companion": [],
                     }
             if apply and changes:
                 # Обработчики удаления фотографий сработают только после commit.
@@ -147,5 +150,6 @@ class Command(BaseCommand):
         self.stdout.write(
             f"{'Применено' if apply else 'План без изменений в БД'}. "
             f"Учеников {len(owners)}, к замене {len(changes)}, из них новых {len(owners) - len(existing)}, "
-            f"без изменений {len(owners) - len(changes)}, отложенных предметов {sum(map(len, pending.values()))}."
+            f"без изменений {len(owners) - len(changes)}, отложенных предметов {sum(map(len, pending.values()))}, "
+            f"предметов у компаньонов {sum(map(len, carried.values()))}."
         )

@@ -36,14 +36,21 @@ class MagicEffect(models.TextChoices):
     FEAR = "FEAR", "Страх"
     DRAIN = "DRAIN", "Кража жизни"
     RAISE = "RAISE", "Поднять скелета"
+    ENT = "ENT", "Призыв энта"
+    WOLF = "WOLF", "Призыв волка"
+    GOLEM = "GOLEM", "Призыв каменного голема"
+    FORGED = "FORGED", "Создание Кованого"
+    BANSHEE = "BANSHEE", "Призыв баньши"
     BONE = "BONE", "Костяной щит"
 
 
+SUMMONS = (MagicEffect.RAISE, MagicEffect.ENT, MagicEffect.WOLF, MagicEffect.GOLEM, MagicEffect.FORGED, MagicEffect.BANSHEE)
+SUMMON_COST = 5
 ELEMENTS = (MagicEffect.FIRE, MagicEffect.COLD, MagicEffect.POISON, MagicEffect.THUNDER)
 UTILITY_SPELLS = (
     MagicEffect.ECHO, MagicEffect.WEAKNESS, MagicEffect.SILENCE, MagicEffect.CURSE,
     MagicEffect.LUCK, MagicEffect.CRIT, MagicEffect.FUMBLE, MagicEffect.JINX, MagicEffect.FEAR,
-    MagicEffect.RAISE, MagicEffect.BONE,
+    *SUMMONS, MagicEffect.BONE,
 )
 
 
@@ -136,7 +143,11 @@ class ItemTemplate(models.Model):
             models.CheckConstraint(
                 condition=(
                     ~models.Q(category=ItemCategory.SPELL) & models.Q(magic_effect="", mana_cost=0)
-                    | models.Q(category=ItemCategory.SPELL, magic_effect__in=["", *MagicEffect.values], mana_cost__gte=1)
+                    | models.Q(category=ItemCategory.SPELL, magic_effect=MagicEffect.FORGED, mana_cost=0)
+                    | models.Q(
+                        category=ItemCategory.SPELL, mana_cost__gte=1,
+                        magic_effect__in=["", *(effect for effect in MagicEffect.values if effect != MagicEffect.FORGED)],
+                    )
                     | models.Q(
                         category__in=[ItemCategory.WEAPON, ItemCategory.SHIELD, ItemCategory.ARMOR],
                         magic_effect__in=ELEMENTS, mana_cost__gte=1,

@@ -3,11 +3,11 @@ from collections.abc import Iterator
 from itertools import chain, permutations
 from typing import Any
 
-from catalog.models import ActionType, ArmorPart, ItemCategory, ItemSize
+from catalog.models import SUMMONS, SUMMON_COST, ActionType, ArmorPart, ItemCategory, ItemSize
 from catalog.stats import weapon_stats
 from core.management_api import StateConflict
 
-from .models import ARMOR, BAG, BAG_PATTERN, HANDS, POCKETS, SPELLBOOK, InventoryItem
+from .models import ARMOR, BAG, BAG_PATTERN, HANDS, POCKETS, SPELLBOOK, CompanionItem, InventoryItem
 from .starter import POTION
 
 ARMOR_SLOTS = {ArmorPart.HELMET: ARMOR[2], ArmorPart.BODY: ARMOR[0], ArmorPart.BOOTS: ARMOR[1]}
@@ -30,6 +30,10 @@ def _bag_cells(count: int) -> Iterator[str]:
 def playable_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Дополняем старые снимки без обращения к изменяемому каталогу."""
     data = {"magic_effect": "", "mana_cost": 0, **snapshot, "allowed_stats": weapon_stats(snapshot)}
+    if data["magic_effect"] in SUMMONS:
+        data["mana_cost"] = 0 if data["magic_effect"] == "FORGED" else SUMMON_COST
+        if data.get("description") == "У останков отдай 1 здоровье за союзника. До трёх раз он нанесёт 2 урона за 1 здоровье.":
+            data["description"] = "Подними у останков. Теряешь 1 HP за призыв, каждый день, вход в бой и действие скелета."
     if data.get("category") == ItemCategory.ARMOR:
         data.setdefault("armor_part", "")
     if data.get("category") == ItemCategory.CONSUMABLE:
@@ -44,7 +48,7 @@ def playable_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def footprint(entry: InventoryItem, slot: str, bag_slots: int = len(BAG)) -> tuple[str, ...]:
+def footprint(entry: InventoryItem | CompanionItem, slot: str, bag_slots: int = len(BAG)) -> tuple[str, ...]:
     category = entry.snapshot["category"]
     large = entry.snapshot["size"] == ItemSize.LARGE
     if category == ItemCategory.ACCESSORY:
@@ -92,7 +96,7 @@ def footprint(entry: InventoryItem, slot: str, bag_slots: int = len(BAG)) -> tup
     raise StateConflict("Такой ячейки нет.")
 
 
-def free_slot(items: list[InventoryItem], incoming: InventoryItem, bag_slots: int = len(BAG)) -> str | None:
+def free_slot(items: list[InventoryItem], incoming: InventoryItem | CompanionItem, bag_slots: int = len(BAG)) -> str | None:
     """Сначала ищем место в рюкзаке, затем в карманах. Экипировку не переставляем."""
     occupied = {cell for entry in items for cell in footprint(entry, entry.slot, bag_slots)}
     slots = SPELLBOOK if incoming.snapshot["category"] == ItemCategory.SPELL else chain(

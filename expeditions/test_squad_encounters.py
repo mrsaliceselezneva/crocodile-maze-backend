@@ -61,6 +61,30 @@ class SquadEncounterTests(TestCase):
     def hit(self, player, **kwargs):
         return self.post(player, "action", action="ATTACK", item_id=self.bows[player], **kwargs)
 
+    def test_skeleton_acts_with_owner_and_only_one_monster_response_after_both_players(self):
+        self.enemy.health = 12
+        self.enemy.save()
+        self.attack.value = 1
+        self.attack.save()
+        Progress.objects.filter(student=self.alice).update(companion="SKELETON")
+        squad = self.enter()["squad"]
+        self.assertEqual(squad["order"], [self.alice.pk, self.bob.pk])
+        self.assertEqual(squad["members"][0]["companion_kind"], "SKELETON")
+        self.assertIn("avatar", squad["members"][0])
+        self.assertIsNone(squad["members"][1]["companion_kind"])
+        self.post(self.alice, "action", action="COMPANION_GUARD")
+        strike = self.post(self.alice, "action", action="COMPANION_ATTACK")
+        self.assertEqual((strike["battle"]["remaining"], strike["hero"]["health"]), (2, 2))
+        self.assertEqual(strike["hero"]["companion"]["remaining"], 0)
+        self.assertEqual(self.hit(self.alice)["hero"]["health"], 2)
+        self.assertEqual(self.state(self.bob)["squad"]["turn_id"], self.bob.pk)
+        self.hit(self.bob)
+        first = self.state(self.alice)
+        self.assertEqual(first["squad"]["turn_id"], self.alice.pk)
+        self.assertEqual(first["hero"]["companion"]["remaining"], 2)
+        self.assertEqual(first["battle"]["round"], 2)
+        self.assertEqual(sum("Ход противника" in row for row in first["log"]), 1)
+
     def test_vote_starts_one_fight_and_a_replayed_command_cannot_repeat_the_reward(self):
         entered = self.enter()
         self.assertEqual((entered["position"], entered["steps"], entered["battle"]["health"]), (1, 4, 4))
@@ -68,7 +92,7 @@ class SquadEncounterTests(TestCase):
         self.hit(self.bob, status=409)
         self.post(self.eve, "move", direction="RIGHT", status=409)
         hit = self.hit(self.alice)
-        self.assertEqual((hit["battle"]["health"], hit["hero"]["health"]), (2, 3))
+        self.assertEqual((hit["battle"]["health"], hit["hero"]["health"]), (2, 5))
         self.hit(self.bob, revision=entered["revision"], status=409)
         partner = self.state(self.bob)
         self.assertEqual((partner["battle"]["health"], partner["hero"]["health"]), (2, 5))
@@ -81,6 +105,7 @@ class SquadEncounterTests(TestCase):
         self.assertEqual(sorted([won["hero"]["coins"], alice["hero"]["coins"]]), [2, 3])
         self.assertEqual((won["steps"], alice["steps"]), (4, 4))
         self.assertEqual(MonsterReward.objects.count(), 1)
+        self.assertEqual(Progress.objects.filter(assignment=self.game, after_victory=True).count(), 2)
         self.game.refresh_from_db()
         self.assertEqual((self.game.patrol_turn, self.game.slain), (1, [1]))
 
@@ -136,15 +161,75 @@ class SquadEncounterTests(TestCase):
         self.assertFalse(Squad.objects.exists())
         self.post(self.bob, "move", direction="RIGHT", status=409)
         self.assertEqual(self.state(self.alice)["battle"]["health"], 2)
+        self.assertEqual(self.state(self.alice)["hero"]["health"], 3)
         self.assertEqual(self.hit(self.alice)["hero"]["coins"], 5)
         self.assertEqual(self.state(self.bob)["hero"]["coins"], 0)
+
+    @patch("expeditions.combat.randrange", return_value=0)
+    def test_last_player_escapes_and_first_player_dies_in_one_request(self, roll):
+        self.attack.value = 7
+        self.attack.save()
+        self.enter()
+        self.hit(self.alice)
+        escaped = self.post(self.bob, "action", action="FLEE")
+        self.assertEqual((escaped["event"], escaped["position"], escaped["battle"]), ("FLEE", 0, None))
+        self.assertFalse(escaped["respawn_pending"])
+        self.assertIsNone(escaped["movement_locked_until"])
+        lost = self.state(self.alice)
+        self.assertTrue(lost["respawn_pending"])
+        self.assertIsNotNone(lost["movement_locked_until"])
+        self.assertFalse(Squad.objects.exists())
+        self.assertFalse(MonsterReward.objects.exists())
+        self.game.refresh_from_db()
+        self.assertEqual((self.game.fallen_cells, self.game.slain), ([1], []))
+        roll.assert_called_once_with(100)
+
+    @patch("expeditions.companion_combat.randrange", return_value=0)
+    def test_banshee_releases_only_her_owner_and_keeps_the_final_hit(self, chance):
+        Progress.objects.filter(student=self.alice).update(companion="BANSHEE")
+        self.attack.value = 10
+        self.attack.save()
+        self.enter()
+        self.hit(self.alice)
+        reply = self.post(self.bob, "action", action="END_TURN")
+        self.assertEqual((reply["event"], reply["position"], reply["hero"]["health"]), ("END_TURN", 1, 5))
+        escaped = self.state(self.alice)
+        self.assertEqual((escaped["position"], escaped["battle"]), (0, None))
+        self.assertEqual((escaped["hero"]["health"], escaped["hero"]["companion"]["daily_cost"]), (1, 2))
+        self.assertFalse(Squad.objects.exists())
+        self.assertEqual(self.state(self.bob)["battle"]["health"], 2)
+        self.assertEqual(self.hit(self.bob)["hero"]["coins"], 5)
+        self.assertFalse(Progress.objects.get(student=self.alice).after_victory)
+        chance.assert_called_once_with(100)
+
+    @patch("expeditions.companion_combat.randrange", return_value=0)
+    def test_banshee_rescues_proposer_from_patrol_and_ally_remains_in_battle(self, chance):
+        Progress.objects.filter(student=self.alice).update(companion="BANSHEE")
+        self.enemy.intelligence, self.enemy.radius, self.enemy.health = "SMART", 2, 2
+        self.enemy.save()
+        self.attack.value = 7
+        self.attack.save()
+        maze = self.game.maze
+        maze.placements[-1] = instance(2, self.enemy)
+        maze.save(update_fields=["placements"])
+        confirmed = self.enter()
+        self.assertEqual((confirmed["event"], confirmed["position"], confirmed["steps"]), ("MOVE", 1, 4))
+        self.assertTrue(confirmed["battle"]["monster_first"])
+        rescued = self.state(self.alice)
+        self.assertEqual((rescued["position"], rescued["steps"], rescued["hero"]["health"]), (0, 4, 1))
+        self.assertIsNone(rescued["battle"])
+        self.assertIsNone(rescued["movement_locked_until"])
+        self.assertEqual(self.hit(self.bob)["event"], "VICTORY")
+        chance.assert_called_once_with(100)
 
     def test_only_the_defeated_player_returns_to_start_and_waits_until_midnight(self):
         self.attack.value = 7
         self.attack.save()
         self.enter()
-        lost = self.hit(self.alice)
-        self.assertEqual((lost["event"], lost["respawn_pending"]), ("DEATH", True))
+        self.hit(self.alice)
+        self.post(self.bob, "action", action="END_TURN")
+        lost = self.state(self.alice)
+        self.assertTrue(lost["respawn_pending"])
         self.assertFalse(Squad.objects.exists())
         returned = self.post(self.alice, "action", action="RESPAWN")
         self.assertEqual(returned["position"], 0)
@@ -164,7 +249,10 @@ class SquadEncounterTests(TestCase):
         route = [{"index": 0, "path": 8}, {"index": 1, "path": 4}]
         self.assertEqual(self.state(self.alice)["memory"], route)
 
-        self.assertEqual(self.hit(self.alice)["event"], "DEATH")
+        order = self.hit(self.alice)["squad"]["order"]
+        by_id = {p.pk: p for p in (self.bob, self.eve)}
+        for uid in order[1:]:
+            self.post(by_id[uid], "action", action="END_TURN")
         self.assertEqual(Progress.objects.get(assignment=self.game, student=self.alice).trail, [])
         returned = self.post(self.alice, "action", action="RESPAWN")
         self.assertEqual(returned["memory"], [{"index": 0, "path": 0}])

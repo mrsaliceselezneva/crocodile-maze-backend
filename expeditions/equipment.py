@@ -5,6 +5,8 @@ from typing import Any
 
 from .models import Progress
 
+DAMAGE_EFFECTS = ("attack", "fire", "cold_damage", "poison")
+
 
 def effect(item: dict[str, Any], *codes: str) -> int:
     # Каталог допускает дробные эффекты. В бою очки целые.

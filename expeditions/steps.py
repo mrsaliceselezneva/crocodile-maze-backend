@@ -26,10 +26,14 @@ def credit_steps(student: User, amount: int) -> int:
     return balance.steps
 
 
+def dexterity_days(last: date | None, today: date) -> int:
+    return max(0, (today - last).days) if last else 1
+
+
 def settle_dexterity(student: User, stats: StudentStats, today: date, *, gained: int = 0) -> None:
     """Под блокировкой User. При улучшении stats ещё хранит старое значение."""
     last = stats.dexterity_day
-    days = max(0, (today - last).days) if last else 1
+    days = dexterity_days(last, today)
     # Новый десяток даёт один шаг сегодня. Пропущенные дни оплачиваются по прежней ставке.
     amount = days * (stats.dexterity // 10) + gained
     if amount:

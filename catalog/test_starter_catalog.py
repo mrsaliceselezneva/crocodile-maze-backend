@@ -50,6 +50,29 @@ class StarterCatalogTests(TestCase):
         self.assertEqual(MonsterTemplate.objects.exclude(pk=earlier.pk).get().health, 15)
         self.assertEqual(len(list(self.root.rglob("*.png"))), 4)
 
+    def test_upgrade_adds_druid_spells_and_preserves_custom_text(self):
+        install = import_module("catalog.migrations.0023_druid_spells").install
+        editor = connection.schema_editor()
+        install(apps, editor)
+        self.assertFalse(ItemTemplate.objects.exists())
+        MonsterTemplate.objects.create(name="Страж", health=5, coins=1)
+        import_module("catalog.migrations.0021_necromancy_catalog").install(apps, editor)
+        ItemTemplate.objects.filter(magic_effect="RAISE").update(description="Авторский текст")
+        install(apps, editor)
+        install(apps, editor)
+        for _ in range(2):
+            import_module("catalog.migrations.0024_forged_and_banshee").install(apps, editor)
+        for effect in ("RAISE", "ENT", "WOLF", "GOLEM", "FORGED", "BANSHEE"):
+            item = ItemTemplate.objects.get(magic_effect=effect)
+            self.assertEqual((item.damage, item.mana_cost, item.category), (0, 0 if effect == "FORGED" else 5, "SPELL"))
+            with Image.open(item.image.path) as art:
+                art.verify()
+            if effect == "RAISE":
+                self.assertEqual(item.description, "Авторский текст")
+            else:
+                expected = next(i for i in build_items() if i.magic_effect == effect)
+                self.assertEqual((item.name, item.description), (expected.name, expected.description))
+
     def test_upgrade_adds_mimics_once_with_matching_drops_and_attacks(self):
         install = import_module("catalog.migrations.0022_new_mimics").install
         editor = connection.schema_editor()
@@ -73,7 +96,7 @@ class StarterCatalogTests(TestCase):
 
     def test_seed_matches_duels_including_drops_stats_and_art(self):
         self.load()
-        self.assertEqual(ItemTemplate.objects.count(), 37)
+        self.assertEqual(ItemTemplate.objects.count(), 42)
         self.assertEqual(MonsterTemplate.objects.count(), 22)
         for example in [*build_items(), *build_monsters()]:
             row = type(example).objects.get(name=example.name)
@@ -110,7 +133,7 @@ class StarterCatalogTests(TestCase):
         self.load()
         self.assertEqual(MonsterTemplate.objects.filter(health=42).count(), 3)
         self.assertEqual(set(self.root.rglob("*.png")), files)
-        self.assertEqual(len(files), 59)
+        self.assertEqual(len(files), 64)
 
     def test_incompatible_existing_drop_aborts_the_whole_import(self):
         old = ItemTemplate.objects.create(name="Каменный молот", category="CONSUMABLE")

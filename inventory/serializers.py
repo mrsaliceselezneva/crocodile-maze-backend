@@ -6,8 +6,10 @@ from rest_framework import serializers
 
 from catalog.serializers import PLAYABLE_CATEGORIES, ItemSerializer, check_json_types
 from core.management_api import StrictSerializer
+from expeditions.progress import CompanionKind
 
-from .models import BAG, FIXED_SLOTS, InventoryItem
+from .companions import OPERATIONS
+from .models import BAG, FIXED_SLOTS, CompanionItem, InventoryItem
 from .rules import destinations, is_bag, playable_snapshot
 
 
@@ -41,9 +43,9 @@ class InventoryItemSerializer(serializers.ModelSerializer):
         fields = ("id", "slot", "item", "destinations", "bag_ranges")
         read_only_fields = fields
 
-    def to_representation(self, entry: InventoryItem) -> dict[str, Any]:
+    def to_representation(self, entry: InventoryItem | CompanionItem) -> dict[str, Any]:
         data = super().to_representation(entry)
-        if self.context.get("in_battle"):
+        if self.context.get("in_battle") or isinstance(entry, CompanionItem):
             return {**data, "destinations": []}
         data["destinations"], ranges = destinations(self.context["items"], entry, self.context["bag_slots"])
         if ranges:
@@ -51,18 +53,38 @@ class InventoryItemSerializer(serializers.ModelSerializer):
         return data
 
     @extend_schema_field(SnapshotSerializer)
-    def get_item(self, entry: InventoryItem) -> dict[str, Any]:
+    def get_item(self, entry: InventoryItem | CompanionItem) -> dict[str, Any]:
         url = None
         if entry.image:
-            url = reverse("inventory-image", kwargs={"pk": entry.pk})
+            route = "companion-image" if isinstance(entry, CompanionItem) else "inventory-image"
+            url = reverse(route, kwargs={"pk": entry.pk})
             url = self.context["request"].build_absolute_uri(url)
         return {**playable_snapshot(entry.snapshot), "image": url}
 
 
+class CompanionInventorySerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=CompanionKind.choices, allow_blank=True)
+    items = InventoryItemSerializer(many=True)
+    pending_loot = serializers.BooleanField()
+    equip = serializers.ListField(child=serializers.IntegerField(), help_text="Предметы героя для рук скелета.")
+    pack = serializers.ListField(child=serializers.IntegerField(), help_text="Предметы героя для рюкзака компаньона.")
+    take = serializers.ListField(child=serializers.IntegerField(), help_text="Предметы компаньона для возврата герою.")
+
+
 class InventorySerializer(serializers.Serializer):
     items = InventoryItemSerializer(many=True)
+    companion = CompanionInventorySerializer(required=False)
     bag_slots = serializers.IntegerField(min_value=len(BAG), help_text="Ячейки рюкзака с учётом постоянной силы.")
     in_battle = serializers.BooleanField(required=False, help_text="В бою инвентарь доступен для просмотра.")
+
+
+class TransferSerializer(StrictSerializer):
+    id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+    operation = serializers.ChoiceField(choices=OPERATIONS)
+
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
+        check_json_types(data, id=(int,), operation=(str,))
+        return super().to_internal_value(data)
 
 
 class DiscardSerializer(StrictSerializer):

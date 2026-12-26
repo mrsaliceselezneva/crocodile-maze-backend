@@ -10,6 +10,7 @@ from maze.serializers import JsonInteger
 from users.serializers import AvatarSerializer
 
 from .game_rules import CAMP_ACTIONS, DIRECTION_CHOICES, GAME_ZONE, SQUAD_DIRECTIONS
+from .progress import CompanionKind
 from .stats import MAX_STAT
 
 
@@ -51,7 +52,9 @@ class SquadPlayerSerializer(serializers.Serializer):
 
 
 class SquadMemberSerializer(SquadPlayerSerializer):
+    companion_kind = serializers.ChoiceField(choices=CompanionKind.choices, allow_null=True)
     steps = serializers.IntegerField()
+    avatar = AvatarSerializer(allow_null=True)
 
 
 class CellmateSerializer(SquadPlayerSerializer):
@@ -102,7 +105,7 @@ class SquadSerializer(serializers.Serializer):
 
 
 ACTIONS = [
-    "RAISE",
+    "RAISE", "SUMMON", "FORGE", "DISMISS", "COMPANION_ATTACK", "COMPANION_GUARD",
     "OPEN", "ATTACK", "CAST", "GUARD", "DEFEND", "DODGE", "FLEE", "SWAP", "END_TURN", "USE", "PITCH", "BUY", "TAKE", "LEAVE", "RESPAWN", *CAMP_ACTIONS,
 ]
 
@@ -118,6 +121,9 @@ class GameActionSerializer(StrictSerializer):
         min_value=0, max_value=6, required=False,
         help_text="Для BUY номер конкретной позиции из shop.buy, в том числе при одинаковых предметах.",
     )
+    sword_id = JsonInteger(min_value=1, max_value=2**63 - 1, required=False)
+    shield_id = JsonInteger(min_value=1, max_value=2**63 - 1, required=False)
+    confirmed = serializers.BooleanField(required=False, help_text="Подтверждение уничтожения меча и щита при ковке.")
     hand_id = JsonInteger(min_value=1, max_value=2**63 - 1, required=False)
     discard_ids = serializers.ListField(
         child=JsonInteger(min_value=1, max_value=2**63 - 1), max_length=2, required=False,
@@ -125,11 +131,21 @@ class GameActionSerializer(StrictSerializer):
     )
 
     def validate(self, attrs):
+        if attrs["action"] == "FORGE":
+            if self.initial_data.get("confirmed") is not True:
+                raise serializers.ValidationError({"confirmed": ["Подтверди уничтожение меча и щита."]})
+            if not attrs.get("sword_id") or not attrs.get("shield_id") or attrs["sword_id"] == attrs["shield_id"]:
+                raise serializers.ValidationError({"sword_id": ["Выбери меч и щит."]})
+        elif {"sword_id", "shield_id", "confirmed"}.intersection(attrs):
+            raise serializers.ValidationError({"confirmed": ["Материалы передают только для ковки."]})
         if "offer_index" in attrs and attrs["action"] != "BUY":
             raise serializers.ValidationError({"offer_index": ["Позицию торговца указывают только при покупке."]})
         if ("hand_id" in attrs) != (attrs["action"] == "SWAP"):
             raise serializers.ValidationError({"hand_id": ["Предмет в руке указывается только для обмена."]})
-        if attrs["action"] in ("OPEN", "DODGE", "DEFEND", "FLEE", "END_TURN", "RESPAWN", *CAMP_ACTIONS):
+        if attrs["action"] in (
+            "OPEN", "DODGE", "DEFEND", "FLEE", "END_TURN", "RESPAWN", *CAMP_ACTIONS,
+            "DISMISS", "COMPANION_ATTACK", "COMPANION_GUARD",
+        ):
             if "item_id" in attrs:
                 raise serializers.ValidationError({"item_id": ["Для этого действия предмет не нужен."]})
         elif "item_id" not in attrs:
@@ -258,7 +274,7 @@ class SpellOptionSerializer(WeaponOptionSerializer):
 
 
 class RollSerializer(serializers.Serializer):
-    side = serializers.ChoiceField(choices=["HERO", "MONSTER"])
+    side = serializers.ChoiceField(choices=["HERO", "MONSTER", "COMPANION"])
     face = serializers.IntegerField(min_value=1, max_value=20)
     stat = serializers.CharField()
     bonus = serializers.IntegerField(min_value=-4, max_value=MAX_STAT + 4)
@@ -301,8 +317,29 @@ class OfferSerializer(LootSerializer):
     allowed_stats = serializers.ListField(child=serializers.CharField(), required=False)
 
 
+class ForgeMaterialSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    value = serializers.IntegerField(min_value=1)
+
+
+class ForgeSerializer(serializers.Serializer):
+    swords = ForgeMaterialSerializer(many=True)
+    shields = ForgeMaterialSerializer(many=True)
+
+
+class CompanionSerializer(serializers.Serializer):
+    daily_cost = serializers.IntegerField(min_value=0)
+    kind = serializers.ChoiceField(choices=CompanionKind.choices)
+    remaining = serializers.IntegerField(min_value=0, max_value=2)
+    attack = serializers.IntegerField(min_value=0)
+    defense = serializers.IntegerField(min_value=0)
+
+
 class HeroSerializer(serializers.Serializer):
-    skeleton_turns = serializers.IntegerField(min_value=0, max_value=3, help_text="Оставшиеся удары скелета.")
+    companion = CompanionSerializer(allow_null=True)
+    forge = ForgeSerializer(allow_null=True)
+    skeleton_turns = serializers.IntegerField(min_value=0, max_value=0, help_text="Устаревшее поле. Всегда 0.")
     mana = serializers.IntegerField(min_value=0)
     max_mana = serializers.IntegerField(min_value=1)
     spells = SpellOptionSerializer(many=True)
@@ -371,6 +408,7 @@ class GameStateSerializer(GameSummarySerializer):
     visited = serializers.ListField(child=serializers.IntegerField())
     memory = RememberedCellSerializer(many=True, help_text="Последние разные клетки, текущая в конце.")
     tracks = FootprintSerializer(many=True, help_text="Отпечатки на текущей клетке, направление абсолютное.")
+    after_victory = serializers.BooleanField()
     fallen = serializers.BooleanField(help_text="На клетке погиб игрок из этой группы.")
     visited_exits = serializers.ListField(
         child=serializers.IntegerField(min_value=0, max_value=15),

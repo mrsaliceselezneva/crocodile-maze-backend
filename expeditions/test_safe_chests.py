@@ -11,7 +11,8 @@ from catalog.models import ItemTemplate, MonsterReward, MonsterTemplate
 from inventory.models import BAG, Inventory, InventoryItem, PendingLoot
 from inventory.starter import POTION
 
-from .models import AutomaticGrant, StudentStats
+from .game_rules import midnight
+from .models import AutomaticGrant, Progress, StudentStats
 from .test_action_integrity import act
 from .test_squads import TeamSetup
 
@@ -69,6 +70,40 @@ class SafeChestTests(TeamSetup, TestCase):
         self.roll.assert_called_once_with(10_000)
         self.assertEqual(self.prizes.count(), 1)
         self.assert_only_item()
+
+    def test_skeleton_pays_only_for_a_real_encounter(self):
+        before = self.move(0)
+        Progress.objects.filter(student_id=self.ids[0]).update(
+            companion="SKELETON", companion_day=midnight(self.clock.return_value).date(),
+        )
+        opened = self.action(0, "OPEN")
+        self.assert_peaceful(opened)
+        self.assertEqual(opened["hero"]["health"], before["hero"]["health"])
+        self.clock.return_value += timedelta(days=1)
+        self.move(1)
+        Progress.objects.filter(student_id=self.ids[1]).update(
+            companion="SKELETON", companion_day=midnight(self.clock.return_value).date(),
+        )
+        health = self.state(1)["hero"]["health"]
+        attack = self.action(1, "OPEN")
+        self.assertEqual((attack["encounter"]["kind"], attack["hero"]["health"]), ("MIMIC", health - 1))
+
+    @patch("expeditions.companion_combat.randrange", return_value=0)
+    @patch("expeditions.dice.randint", return_value=15)
+    def test_banshee_escape_does_not_turn_revealed_mimic_back_into_a_chest(self, die, chance):
+        self.roll.return_value = 9999
+        MonsterTemplate.objects.get(kind="MIMIC").attacks.create(effect="DAMAGE", value=10, speed=2)
+        self.move(0)
+        Progress.objects.filter(student_id=self.ids[0]).update(companion="BANSHEE")
+        opened = self.action(0, "OPEN")
+        self.assertEqual(opened["hero"]["health"], 4)
+        escaped = self.action(0, "END_TURN")
+        self.assertEqual((escaped["event"], escaped["position"], escaped["hero"]["health"]), ("FLEE", 0, 1))
+        self.assertFalse(self.prizes.exists())
+        self.move(0)
+        self.assertEqual(self.action(0, "OPEN")["encounter"]["kind"], "MIMIC")
+        self.roll.assert_called_once_with(10_000)
+        chance.assert_called_once_with(100)
 
     def test_upgrade_preserves_mimic_in_an_existing_battle(self):
         self.roll.return_value = 9999

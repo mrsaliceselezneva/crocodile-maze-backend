@@ -12,6 +12,7 @@ BAG_PATTERN = r"^bag_[1-9][0-9]{0,8}$"
 ARMOR = ("armor_1", "armor_2", "armor_3")
 SPELLBOOK = ("spell_1", "spell_2", "spell_3", "spell_4")
 FIXED_SLOTS = (*HANDS, *POCKETS, *ARMOR, *SPELLBOOK)
+COMPANION_BAG = BAG[:2]
 
 
 class Inventory(models.Model):
@@ -44,6 +45,26 @@ class InventoryItem(models.Model):
         ]
 
 
+class CompanionItem(models.Model):
+    """Вещь остаётся у владельца даже после исчезновения компаньона."""
+
+    inventory = models.ForeignKey(Inventory, on_delete=models.CASCADE, related_name="companion_items")
+    slot = models.CharField("Место", max_length=16)
+    snapshot = models.JSONField("Характеристики при выдаче", editable=False)
+    image = models.ImageField("Изображение", upload_to="inventory/", blank=True)
+
+    class Meta:
+        ordering = ["id"]
+        verbose_name = "Предмет компаньона"
+        verbose_name_plural = "Предметы компаньонов"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(slot__in=(*HANDS, *COMPANION_BAG)), name="companion_valid_slot",
+            ),
+            models.UniqueConstraint(fields=("inventory", "slot"), name="companion_unique_slot"),
+        ]
+
+
 class PendingLoot(models.Model):
     """Выбор сразу после победы. Прежние записи без прохождения остаются архивными."""
 
@@ -65,15 +86,16 @@ class PendingLoot(models.Model):
 
 @receiver(post_delete, sender=InventoryItem)
 @receiver(post_delete, sender=PendingLoot)
-def clear_unused_image(sender, instance: InventoryItem | PendingLoot, using: str, **kwargs) -> None:
+@receiver(post_delete, sender=CompanionItem)
+def clear_unused_image(sender, instance: InventoryItem | PendingLoot | CompanionItem, using: str, **kwargs) -> None:
     name = instance.image.name
     if not name or not name.startswith("inventory/"):
         return
     storage = instance.image.storage
 
     def remove() -> None:
-        # При получении отложенной добычи файл переходит к экземпляру игрока.
-        for model in (InventoryItem, PendingLoot):
+        # При получении добычи и при обмене один и тот же файл переходит между таблицами.
+        for model in (InventoryItem, PendingLoot, CompanionItem):
             if model.objects.using(using).filter(image=name).exists():
                 return
         storage.delete(name)

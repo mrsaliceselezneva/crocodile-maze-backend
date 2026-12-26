@@ -76,6 +76,19 @@ class PatrolTests(TestCase):
         self.assertIsNone(result["battle"])
         self.assertEqual(result["hero"]["health"], 5)
 
+    @patch("expeditions.companion_combat.randrange", return_value=0)
+    def test_banshee_escapes_ambush_before_first_action_and_charges_one_step(self, chance):
+        self.enemy.attacks.update(value=10)
+        game = assign(self.group, board(4, [instance(2, self.enemy)]))
+        Progress.objects.create(assignment=game, student=self.alice, position=0, visited=[0], companion="BANSHEE")
+        result = move(self.client, game, "RIGHT", 0).json()
+        self.assertEqual((result["event"], result["position"], result["steps"]), ("FLEE", 0, 19))
+        self.assertEqual((result["hero"]["health"], result["hero"]["companion"]["daily_cost"]), (1, 2))
+        self.assertIsNone(result["battle"])
+        self.assertFalse(result["respawn_pending"])
+        self.assertIsNone(result["movement_locked_until"])
+        chance.assert_called_once_with(100)
+
     def test_radius_uses_corridors_and_chase_routes_around_walls(self):
         # Между 1 и 2 стена. Обход проходит через 5 и 6.
         maze = board(4, [instance(2, self.enemy)], walls=[0, 1, 0, 0, 0, 0, 0, 0])

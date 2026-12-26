@@ -13,15 +13,14 @@ from inventory.rules import bag_capacity, is_bag, move_plan, playable_snapshot
 from inventory.services import get_items
 from inventory.trade import receive_reward, wallet
 
-from . import dice, magic, maneuvers, tactics
-from .equipment import current_health, current_mana, effect, health_limit, mana_limit
+from . import companion_combat, companions, dice, forge, magic, maneuvers, tactics
+from .equipment import DAMAGE_EFFECTS, current_health, current_mana, effect, health_limit, mana_limit
 from .grants import record_victory_grants
 from .models import MonsterExperience, Progress
 from .pilot import PilotCounters
 from .stats import credit_points, stats_for
 
 SAFE_ACTIONS = (AttackEffect.HEAL, AttackEffect.DEFENSE)
-DAMAGE_EFFECTS = ("attack", "fire", "cold_damage", "poison")
 
 
 def equipment(items: list[InventoryItem], progress: Progress) -> dict[str, Any]:
@@ -100,7 +99,8 @@ def hero(student_id: int, progress: Progress) -> dict[str, Any]:
     player = equipment(items, progress)
     player["defense"] += progress.battle.get("guard", 0)
     return {
-        **player, **wallet(student_id), "skeleton_turns": progress.skeleton_turns,
+        **player, **wallet(student_id), "skeleton_turns": 0, "companion": companion_combat.view(progress),
+        "forge": forge.options(items) if any(s["magic_effect"] == "FORGED" for s in player["spells"]) else None,
         "tent_id": next((entry.pk for entry in items if is_bag(entry.slot) and entry.snapshot["category"] == "TENT"), None)
         if not progress.battle and not progress.tent_day else None,
         "swaps": [swap for swap, _ in _swaps(items, player["strength"])]
@@ -130,12 +130,10 @@ def _remember(monster: MonsterTemplate, progress: Progress, memory: dict) -> Non
 
 def engage(
     progress: Progress, monster: MonsterTemplate, home: int, *, monster_first: bool = False,
-) -> bool:
-    """Начинает тот, кто вошёл в клетку. Возвращает True при гибели игрока."""
-    dead = begin_battle(progress, monster, home, prepare_fighter(progress), monster_first=monster_first)
-    if dead:
-        _defeat(progress)
-    return dead
+) -> str | None:
+    """Начинает тот, кто вошёл в клетку. Засада может закончиться гибелью или побегом."""
+    result = begin_battle(progress, monster, home, prepare_fighter(progress), monster_first=monster_first)
+    return leave_battle(progress, result) if result else None
 
 
 def prepare_fighter(progress: Progress) -> dict[str, Any]:
@@ -148,7 +146,7 @@ def prepare_fighter(progress: Progress) -> dict[str, Any]:
 
 def begin_battle(
     progress: Progress, monster: MonsterTemplate, home: int, player: dict, *, monster_first: bool,
-) -> bool:
+) -> str | None:
     """Разыграть засаду. Состояние врага нужно пережившим её напарникам."""
     memory = _memory(monster, progress)
     chances = tactics.probabilities(monster, memory, player, {"health": monster.health})
@@ -156,12 +154,13 @@ def begin_battle(
         "home": home, "attack_index": tactics.choose(chances), "round": 1, "remaining": 2,
         "attacks": [a.pk for a in monster.attacks.all()], "monster_first": monster_first,
     }
+    companion_combat.enter(progress, player, progress.log)
     if not monster_first:
-        return False
+        return None
     progress.battle = _current_battle(monster, progress)
-    dead = _enemy_turn(progress, monster, player, memory)
+    result = _enemy_turn(progress, monster, player, memory)
     _remember(monster, progress, memory)
-    return dead
+    return result
 
 
 def _current_battle(monster: MonsterTemplate, progress: Progress) -> dict[str, Any]:
@@ -180,6 +179,7 @@ def _current_battle(monster: MonsterTemplate, progress: Progress) -> dict[str, A
         "defense_gain": saved.get("defense_gain", 0),
         "dodging": saved.get("dodging", False),
         "remaining": saved.get("remaining", 2) if "round" in saved else 2,
+        "companion_remaining": saved.get("companion_remaining"),
         "attacks": attacks,
         "uses": saved.get("uses", {}) if unchanged else {},
         "health": min(saved.get("health", monster.health), monster.health),
@@ -219,8 +219,8 @@ def _enchant(progress: Progress, effects: list[str], item: dict) -> None:
 
 
 def _enemy_turn(
-    progress: Progress, monster: MonsterTemplate, player: dict[str, Any], memory: dict,
-) -> bool:
+    progress: Progress, monster: MonsterTemplate, player: dict[str, Any], memory: dict, *, squad: bool = False,
+) -> str | None:
     """Босс получает четыре единицы действий, остальные две. Убивший удар завершает бой сразу."""
     attacks = list(monster.attacks.all())
     battle = progress.battle
@@ -308,8 +308,10 @@ def _enemy_turn(
         # Старые раны сами по себе не смертельны при промахе, лечении или блоке.
         if attack.effect not in (AttackEffect.HEAL, AttackEffect.DEFENSE) and benefit and progress.wounds >= player["max_health"]:
             # В отряде бой продолжается, но ход противника уже закончился.
+            if squad:
+                magic.poison(progress)
             battle["enemy_effects"] = reflected + [c for c in active if c in magic.ENEMY_LUCK]
-            return True
+            return "SAVED" if companion_combat.rescue(progress, player["max_health"]) else "DEATH"
         if budget:
             index = tactics.choose(tactics.probabilities(monster, memory, player, battle, budget))
 
@@ -320,10 +322,26 @@ def _enemy_turn(
     if not battle["monster_first"]:
         battle["round"] += 1
     battle["remaining"] = 2
+    companion_combat.next_turn(battle)
     player["defense"] -= battle["guard"]
     battle.update(guard=0, defending=False, defense_gain=0)
-    battle["attack_index"] = tactics.choose(tactics.probabilities(monster, memory, player, battle))
-    return False
+    if not squad:
+        battle["attack_index"] = tactics.choose(tactics.probabilities(monster, memory, player, battle))
+    return None
+
+
+def round_reply(target: Progress, monster: MonsterTemplate, *, squad: bool = True) -> str | None:
+    """Один полный ход врага против выбранной цели с её личной защитой и чарами."""
+    target.battle = _current_battle(monster, target)
+    player = equipment(get_items(target.student_id), target)
+    player["defense"] += target.battle["guard"]
+    memory = _memory(monster, target)
+    next_round = target.battle["round"] + 1
+    outcome = _enemy_turn(target, monster, player, memory, squad=squad)
+    # При засаде и смертельном ударе счётчик внутри _enemy_turn не увеличивается.
+    target.battle["round"] = next_round
+    _remember(monster, target, memory)
+    return outcome
 
 
 def record_victory(progress: Progress, monster: MonsterTemplate) -> MonsterReward:
@@ -345,6 +363,7 @@ def record_victory(progress: Progress, monster: MonsterTemplate) -> MonsterRewar
 def _victory(progress: Progress, monster: MonsterTemplate) -> str:
     reward = record_victory(progress, monster)
     progress.battle = {}
+    progress.after_victory = True
     progress.log.append(f"Победа над противником «{monster.name}»!")
     if reward.points:
         credit_points(progress.student_id, reward.points)
@@ -353,12 +372,17 @@ def _victory(progress: Progress, monster: MonsterTemplate) -> str:
     return "VICTORY"
 
 
-def _defeat(progress: Progress) -> None:
+def leave_battle(progress: Progress, result: str) -> str:
+    """После передачи состояния врага отряду оформляем личный исход смертельного удара."""
+    if result == "SAVED":
+        progress.battle = {}
+        return "FLEE"
     # Оставляем прохождение заблокированным до подтверждения, даже при перезагрузке.
     progress.battle = {"defeated": True}
-    progress.skeleton_turns = 0
+    companions.dismiss(progress)
     progress.trail = []
     progress.log.append("Поражение.")
+    return "DEATH"
 
 
 def respawn(progress: Progress) -> None:
@@ -374,12 +398,19 @@ def respawn(progress: Progress) -> None:
     progress.log = [f"Ты вернулся {place} с полным здоровьем."]
 
 
-def _hit(progress: Progress, monster: MonsterTemplate, player: dict, weapon: dict, memory: dict, charged: bool) -> bool:
+def _hit(
+    progress: Progress, monster: MonsterTemplate, player: dict, weapon: dict, memory: dict, charged: bool,
+    *, companion: bool = False,
+) -> bool:
     """Один d20. Эхо повторяет удар по уже изменённой защите, пока цель жива."""
     battle = progress.battle
     effects = battle["enemy_effects"]
     defense = magic.defense(battle["defense"], effects)
-    roll = magic.strike(battle["hero_effects"], "HERO", weapon["stat"], weapon["bonus"], defense, weapon["value"])
+    if companion:
+        # Личные чары героя на следующий удар не переходят к спутнику.
+        roll = dice.strike("COMPANION", weapon["stat"], weapon["bonus"], defense, weapon["value"])
+    else:
+        roll = magic.strike(battle["hero_effects"], "HERO", weapon["stat"], weapon["bonus"], defense, weapon["value"])
     progress.turn_rolls.append(roll)
     damage = roll["damage"]
     if battle["shield"] is not None:
@@ -400,6 +431,8 @@ def _hit(progress: Progress, monster: MonsterTemplate, player: dict, weapon: dic
     progress.log.append(f"{weapon['name']} · {dice.describe(roll)}. Нанесено {damage} ед. урона.")
     if charged and damage and battle["health"] > 0:
         _enchant(progress, effects, weapon)
+    if companion and damage and battle["health"] > 0:
+        companion_combat.frighten(progress, monster, player)
     return battle["health"] <= 0
 
 
@@ -407,22 +440,27 @@ def fight(
     progress: Progress, monster: MonsterTemplate | None, action: str,
     item_id: int | None, hand_id: int | None, *, metrics: PilotCounters | None = None,
 ) -> str:
-    event = resolve_action(progress, monster, action, item_id, hand_id, metrics=metrics)
+    if monster and progress.battle.get("enemy_pending"):
+        # Учитель убрал последнего бойца круга. Оставшийся игрок ещё не ходит.
+        event = round_reply(progress, monster, squad=False)
+        event = event or ("VICTORY" if progress.battle["health"] <= 0 else "END_TURN")
+    else:
+        event = resolve_action(progress, monster, action, item_id, hand_id, metrics=metrics)
     if event == "VICTORY":
         return _victory(progress, monster)
-    if event == "DEATH":
-        _defeat(progress)
+    if event in ("DEATH", "SAVED"):
+        return leave_battle(progress, event)
     return event
 
 
 def resolve_action(
     progress: Progress, monster: MonsterTemplate | None, action: str,
-    item_id: int | None, hand_id: int | None, *, metrics: PilotCounters | None = None,
+    item_id: int | None, hand_id: int | None, *, metrics: PilotCounters | None = None, defer_enemy: bool = False,
 ) -> str:
-    """Выполнить команду и ответ врага. Награду и поражение оформляет вызывающий код."""
+    """В отряде заканчиваем личный ход. Общий ответ врага разыгрывает squad_fight."""
     if action != "USE" and not monster:
         raise StateConflict("На этой клетке нет противника.")
-    if action in ("DODGE", "DEFEND", "FLEE", "CAST") and not progress.battle:
+    if action in ("DODGE", "DEFEND", "FLEE", "CAST", *companion_combat.ACTIONS) and not progress.battle:
         raise StateConflict("Это действие доступно только в бою.")
     items = get_items(progress.student_id)
     player = equipment(items, progress)
@@ -442,12 +480,21 @@ def resolve_action(
                 raise StateConflict("Осталось одно действие. Выбери быстрый приём.")
             progress.battle["remaining"] -= cost
 
-    if action in ("ATTACK", "CAST") and monster:
+    if action in companion_combat.ACTIONS:
+        if item_id is not None or hand_id is not None:
+            raise StateConflict("Спутник использует только снаряжение в руках.")
+        weapon = companion_combat.act(progress, player, action)
+        if weapon and _hit(progress, monster, player, weapon, memory, charged=False, companion=True):
+            _remember(monster, progress, memory)
+            return "VICTORY"
+    elif action in ("ATTACK", "CAST") and monster:
         casting = action == "CAST"
         options = player["spells" if casting else "weapons"]
         weapon = next((w for w in options if w["id"] == item_id), None)
         if not weapon:
             raise StateConflict("Выбери заклинание из книги." if casting else "Возьми это оружие в руку.")
+        if casting and weapon["magic_effect"] in magic.SUMMONS:
+            raise StateConflict("Спутника можно призвать только вне боя.")
         spend(weapon["speed"])
         battle = progress.battle
         if casting and not weapon["value"]:
@@ -489,7 +536,7 @@ def resolve_action(
         if randrange(100) < maneuvers.options(player, monster, progress.battle)["flee_chance"]:
             progress.battle = {}
             return action
-        progress.log.append("Не удалось сбежать. Противник ходит.")
+        progress.log.append("Не удалось сбежать." if defer_enemy else "Не удалось сбежать. Противник ходит.")
     elif action == "GUARD":
         shield = next((s for s in player["shields"] if s["id"] == item_id), None)
         if not shield:
@@ -544,17 +591,15 @@ def resolve_action(
 
     if not monster:
         return action
-    dead = False
+    result = None
     if progress.battle["remaining"] == 0:
-        if progress.battle["monster_first"]:
+        if progress.battle["monster_first"] and not defer_enemy:
             progress.battle["round"] += 1
-        dead = magic.poison(progress, hero_max=player["max_health"])
-        if not dead:
-            magic.skeleton_strike(progress, player["max_health"])
-            if progress.battle["health"] > 0:
-                dead = _enemy_turn(progress, monster, player, memory)
-        if not dead and progress.battle["health"] <= 0:
-            _remember(monster, progress, memory)
-            return "VICTORY"
+        if magic.poison(progress, hero_max=player["max_health"]):
+            result = "DEATH"
+        elif not defer_enemy:
+            result = _enemy_turn(progress, monster, player, memory)
+        if not result and progress.battle["health"] <= 0:
+            result = "VICTORY"
     _remember(monster, progress, memory)
-    return "DEATH" if dead else action
+    return result or action

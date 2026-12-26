@@ -64,6 +64,14 @@ def credit_points(student_id: int, amount: int, total: int | None = None) -> Non
         StudentStats.objects.create(student_id=student_id, points=total, revision=1)
 
 
+def equipped_limits(student_id: int) -> tuple[int, int]:
+    armor = InventoryItem.objects.filter(
+        inventory_id=student_id, slot__in=ARMOR,
+    ).values_list("snapshot", flat=True)
+    stats = stats_for(student_id)
+    return health_limit(stats["max_health"], armor), mana_limit(stats["max_mana"], armor)
+
+
 def _state(stats: StudentStats, assignment_id: int | None) -> StatsState:
     armor = InventoryItem.objects.filter(
         inventory_id=stats.student_id, slot__in=ARMOR,
@@ -72,10 +80,10 @@ def _state(stats: StudentStats, assignment_id: int | None) -> StatsState:
     capacity = mana_limit(stats.max_mana, armor)
     now = timezone.now()
     runs = list(active_runs(stats.student_id, now).only(
-        "assignment_id", "battle", "wounds", "mana_spent", "tent_day", "camp_day",
+        "assignment_id", "companion", "companion_day", "banshee_saves", "tent_rest_day", "battle", "wounds", "mana_spent", "tent_day", "camp_day",
     ))
     for run in runs:
-        run.apply_rest(now)
+        run.apply_rest(now, limit=limit, mana=capacity)
     fight = next((run for run in runs if run.battle), None)
     if assignment_id is not None:
         selected = next((run for run in runs if run.assignment_id == assignment_id), None)

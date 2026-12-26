@@ -69,6 +69,8 @@ class SpellCatalogTests(TestCase):
                 self.assertEqual(self.client.post(ITEMS, data, content_type=JSON).status_code, 400)
                 item = self.create({**data, "damage": 0})
                 self.assertEqual((item["damage"], item["magic_effect"]), (0, effect))
+                if effect in ("GOLEM", "RAISE", "BANSHEE", "ENT", "WOLF", "FORGED"):
+                    self.assertEqual(item["mana_cost"], 0 if effect == "FORGED" else 5)
                 url = f"{ITEMS}{item['id']}/"
                 self.assertEqual(self.client.patch(url, {"magic_effect": "FIRE"}, content_type=JSON).status_code, 400)
                 change = {"magic_effect": "FIRE", "damage": 2}

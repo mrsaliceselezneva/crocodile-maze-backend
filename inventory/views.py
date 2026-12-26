@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
@@ -15,8 +16,9 @@ from users.authentication import SessionJWTAuthentication
 from users.models import Role
 from users.serializers import DetailErrorSerializer
 
-from .models import InventoryItem
-from .serializers import DiscardSerializer, InventorySerializer, MoveSerializer
+from .companions import companion_state, transfer
+from .models import CompanionItem, InventoryItem
+from .serializers import DiscardSerializer, InventorySerializer, MoveSerializer, TransferSerializer
 from .services import discard_item, get_items, in_combat, move_item, player_bag_slots
 
 PLAYER_ERRORS = {
@@ -29,6 +31,8 @@ def inventory_response(request: Request, items: list[InventoryItem]) -> Response
     data = {"items": items, "bag_slots": player_bag_slots(request.user.pk)}
     if in_combat(request.user.pk):
         data["in_battle"] = True
+    if companion := companion_state(request.user.pk, items, data["bag_slots"], data.get("in_battle", False)):
+        data["companion"] = companion
     return Response(InventorySerializer(data, context={"request": request, **data}).data)
 
 
@@ -52,8 +56,27 @@ class InventoryView(PlayerView):
         summary="Свой рюкзак и экипировка",
         responses={200: InventorySerializer, **PLAYER_ERRORS},
     )
+    @transaction.atomic
     def get(self, request: Request) -> Response:
         items = get_items(request.user.pk)
+        return inventory_response(request, items)
+
+
+class CompanionTransferView(PlayerView):
+    @extend_schema(
+        summary="Передать предмет компаньону или забрать его вне боя",
+        request=TransferSerializer,
+        responses={
+            200: InventorySerializer, 400: INVALID, 404: DETAIL_ERRORS[404],
+            409: CONFLICT, **PLAYER_ERRORS,
+        },
+    )
+    @transaction.atomic
+    def post(self, request: Request) -> Response:
+        form = TransferSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        data = form.validated_data
+        items = transfer(request.user.pk, data["id"], data["operation"])
         return inventory_response(request, items)
 
 
@@ -91,6 +114,7 @@ class DiscardView(PlayerView):
 
 class InventoryImageView(PlayerView):
     content_negotiation_class = ImageNegotiation
+    model = InventoryItem
 
     @extend_schema(
         summary="Изображение своего экземпляра",
@@ -102,6 +126,10 @@ class InventoryImageView(PlayerView):
         },
     )
     def get(self, request: Request, pk: int) -> FileResponse:
-        entries = InventoryItem.objects.exclude(snapshot__category=ItemCategory.ACCESSORY)
+        entries = self.model.objects.exclude(snapshot__category=ItemCategory.ACCESSORY)
         entry = get_object_or_404(entries, inventory_id=request.user.pk, pk=pk)
         return read_image(entry.image, request)
+
+
+class CompanionImageView(InventoryImageView):
+    model = CompanionItem

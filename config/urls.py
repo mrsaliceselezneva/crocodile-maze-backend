@@ -9,7 +9,7 @@ from rest_framework.routers import SimpleRouter
 
 from catalog.views import ItemViewSet, MonsterViewSet
 from expeditions.group_views import GroupViewSet
-from inventory.views import DiscardView, InventoryImageView, InventoryView, MoveView
+from inventory.views import CompanionImageView, CompanionTransferView, DiscardView, InventoryImageView, InventoryView, MoveView
 from maze.views import MazeViewSet
 from posts.views import PostDetailView, PostsView, ReadPostsView, UnreadPostsView
 from users.management_views import UserManagementViewSet
@@ -31,6 +31,8 @@ urlpatterns = [
     path("api/inventory/", InventoryView.as_view(), name="inventory"),
     path("api/inventory/move/", MoveView.as_view(), name="inventory-move"),
     path("api/inventory/discard/", DiscardView.as_view(), name="inventory-discard"),
+    path("api/inventory/companion/", CompanionTransferView.as_view(), name="inventory-companion"),
+    path("api/inventory/companion/<int:pk>/image/", CompanionImageView.as_view(), name="companion-image"),
     path("api/inventory/<int:pk>/image/", InventoryImageView.as_view(), name="inventory-image"),
     path("api/game/", include("expeditions.game_urls")),
     path("api/admin/", include(admin_api.urls)),

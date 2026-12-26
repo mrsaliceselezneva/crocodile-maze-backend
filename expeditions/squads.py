@@ -16,7 +16,7 @@ from inventory.services import active_runs
 from inventory.trade import active_loot
 from users.models import Role, User
 
-from . import squad_gifts
+from . import companions, squad_gifts
 from .models import Assignment, Membership, Progress, Squad, SquadInvitation, StepBalance
 
 MAX_SIZE = 3
@@ -79,9 +79,14 @@ def state(me: Progress, now: datetime):
         return None
     squad = Squad.objects.filter(pk=me.squad_id).first() if me.squad_id else None
     players = _players(assignment).select_related("student")
-    team = list(players.filter(squad=squad).select_related("student__step_balance").order_by("student_id")) if squad else []
-    members = [{**_identity(p), "steps": p.student.step_balance.steps if hasattr(p.student, "step_balance") else 0}
-               for p in team]
+    team = list(players.filter(squad=squad).select_related("student__step_balance", "student__avatar").order_by("student_id")) if squad else []
+    balances = companions.preview_steps({
+        p.student_id: p.student.step_balance.steps if hasattr(p.student, "step_balance") else 0 for p in team
+    }, now)
+    members = [{
+        **_identity(p), "steps": balances[p.student_id], "avatar": getattr(p.student, "avatar", None),
+        "companion_kind": p.companion or None,
+    } for p in team]
     # Опрос может начаться до чужого хода и закончиться после него. Не показываем
     # новое предложение с ревизией, которая ещё не позволяет подтвердить его.
     current = any(p.pk == me.pk and p.revision == me.revision for p in team)

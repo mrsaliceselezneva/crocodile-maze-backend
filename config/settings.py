@@ -64,6 +64,8 @@ SIMPLE_JWT = {
 
 SPECTACULAR_SETTINGS = {
     "ENUM_NAME_OVERRIDES": {
+        "CompanionKindEnum": "expeditions.progress.CompanionKind",
+        "MonsterKindEnum": "catalog.models.MonsterKind",
         "CategoryEnum": "catalog.serializers.PLAYABLE_CATEGORIES",
         "InventoryCategoryEnum": "inventory.serializers.SNAPSHOT_CATEGORIES",
         "GameDirectionEnum": "expeditions.game_rules.DIRECTION_CHOICES",

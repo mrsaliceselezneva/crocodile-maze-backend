@@ -13,6 +13,7 @@ from config.game_time import GAME_ZONE
 from users.models import Role, User
 
 from ...rewards import DAY, INTERVAL, sync
+from ...companions import daily_upkeep
 from ...steps import daily_steps
 
 # Оставляем конец часа для продолжения длинных историй и повторов после ошибок.
@@ -101,6 +102,7 @@ class Command(BaseCommand):
     def run_day(self, start: datetime, watch: bool, *, session: BaseDatabaseWrapper | None = None) -> None:
         for pk in daily_steps(start.date()):
             self.stderr.write(f"Ученик {pk} — не удалось начислить шаги за ловкость, баланс переполнен.")
+        daily_upkeep(start)
         self.run_queue(start, watch, session=session)
 
     def run_queue(self, start: datetime, watch: bool, *, session: BaseDatabaseWrapper | None = None) -> None:
