@@ -122,7 +122,7 @@ class GroupApiTests(TestCase):
         self.assertFalse(StudyGroup.objects.filter(pk=self.group.pk).exists())
         self.assertFalse(Membership.objects.exists())
         self.assertFalse(in_combat(self.student.pk))
-        self.assertEqual(game_list(self.student.pk)["results"], [])
+        self.assertEqual(game_list(self.student)["results"], [])
         self.assertEqual(bearer_client(self.student).get(f"/api/game/{assignment.pk}/").status_code, 404)
         self.assertEqual(Assignment.objects.filter(group=None, ended_at__isnull=False).count(), 3)
         run.refresh_from_db()
@@ -189,7 +189,7 @@ class GroupApiTests(TestCase):
         details = self.post(url, {"maze_ids": [second.pk, first.pk]})
         self.assertEqual([a["maze_id"] for a in details["assignments"]], [second.pk, first.pk])
         self.assertEqual(details["assignments"][0], {
-            "id": details["assignments"][0]["id"], "maze_id": second.pk, "code": second.code,
+            "id": details["assignments"][0]["id"], "maze_id": second.pk, "code": second.code, "name": second.name,
             "width": 2, "height": 2, "path_length": 1, "winner": None, "winners": [], "won_at": None,
             "closed": False, "closes_at": None, "progress": [],
         })
@@ -218,12 +218,12 @@ class GroupApiTests(TestCase):
                 patch("expeditions.game.current_time", return_value=moment),
             ):
                 assignments = self.client.get(self.url).json()["assignments"]
-                queue = game_list(self.student.pk)["results"]
+                queue = game_list(self.student)["results"]
                 self.assertEqual(assignments[0]["closes_at"], "2027-01-02T00:00:00+04:00")
                 self.assertEqual(assignments[0]["closed"], closed)
                 self.assertEqual(assignments[0]["closed"], queue[0]["closed"])
                 self.assertEqual(queue[1]["locked"], not closed)
-                self.assertEqual(game_list(leader.pk)["results"][1]["locked"], not closed)
+                self.assertEqual(game_list(leader)["results"][1]["locked"], not closed)
                 self.assertIsNone(assignments[1]["closes_at"])
                 self.assertFalse(assignments[1]["closed"])
 
@@ -491,7 +491,7 @@ class GroupApiTests(TestCase):
                     self.assertEqual(data["closed"], closed and game == first)
                     rows = {r["id"]: r for r in data["students"]}
                     for child in (self.student, leader):
-                        summary = game_list(child.pk)["results"][index]
+                        summary = game_list(child)["results"][index]
                         self.assertEqual(rows[child.pk]["locked"], summary["locked"])
                     if game == first:
                         self.assertTrue(rows[leader.pk]["finished_at"])

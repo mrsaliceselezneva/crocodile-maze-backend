@@ -46,6 +46,7 @@ class Progress(models.Model):
         "expeditions.Membership", on_delete=models.SET_NULL, null=True, related_name="+",
         verbose_name="Ожидается ответ у костра",
     )
+    private_camp_pending = models.BooleanField("Вопрос у костра в личной игре", default=False, db_default=False)
     moves = models.PositiveBigIntegerField("Сделано ходов", default=0)
     actions = models.PositiveBigIntegerField("Действия без перемещения", default=0)
     skeleton_turns = models.PositiveSmallIntegerField("Осталось ударов скелета", default=0, db_default=0)

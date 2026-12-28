@@ -7,7 +7,7 @@ from django.utils import timezone
 from catalog.models import MonsterTemplate
 from catalog.test_monsters import MONSTERS
 from catalog.tests import ITEMS, png
-from expeditions.models import StudyGroup
+from expeditions.models import Assignment, Progress, StudyGroup
 from expeditions.test_game import assign
 from users.models import Role, User
 from users.testing import bearer_client
@@ -85,6 +85,9 @@ class TeacherMazeTests(TestCase):
             url = f"{MAZES}{pk}/"
             self.assertEqual(self.client.put(url, {**DRAFT, "revision": 1}, content_type=JSON).status_code, 404)
             self.assertEqual(self.client.post(url + "copy/", {"revision": 1}, content_type=JSON).status_code, 404)
+            self.assertEqual(self.client.post(
+                url + "rename/", {"revision": 1, "name": "Чужая"}, content_type=JSON,
+            ).status_code, 404)
             self.assertEqual(self.client.delete(url).status_code, 404)
         self.assertEqual(Maze.objects.count(), 3)
         first.ended_at = timezone.now()
@@ -94,6 +97,62 @@ class TeacherMazeTests(TestCase):
         second.group.save()
         self.assertEqual(self.client.get(f"{MAZES}{foreign}/").status_code, 404)
         self.assertEqual(self.client.get(MAZES).json()["count"], 1)
+
+    def test_rename_in_use_changes_only_name_and_revision_and_updates_group(self):
+        pk = self.create(self.client, {**READY, "name": "Старое название"})
+        Maze.objects.filter(pk=pk).update(status=MazeStatus.IN_USE)
+        group = StudyGroup.objects.create(name="Класс", teacher=self.other)
+        assignment = assign(group, Maze.objects.get(pk=pk))
+        user = User.objects.create_user(username="student", role=Role.objects.get(code="STUDENT"))
+        group.memberships.create(student=user)
+        Progress.objects.create(assignment=assignment, student=user, position=1, moves=1)
+        group_before = Assignment.objects.values().get()
+        progress_before = Progress.objects.values().get()
+        url = f"{MAZES}{pk}/"
+        before = self.client.get(url).json()
+        data = {"revision": 1, "name": "   Зимний лес  "}
+        reply = self.client.post(url + "rename/", data, content_type=JSON)
+        self.assertEqual(reply.status_code, 200, reply.content)
+        self.assertEqual(reply.json(), {**before, "revision": 2, "name": "Зимний лес"})
+        self.assertEqual(self.client.get(url).json(), reply.json())
+        group_url = f"/api/admin/groups/{group.pk}/"
+        self.assertEqual(bearer_client(self.other).get(group_url).json()["assignments"][0]["name"], "Зимний лес")
+        stale = self.admin_client.post(url + "rename/", {**data, "name": "Другое"}, content_type=JSON)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.client.get(url).json(), reply.json())
+        cleared = self.admin_client.post(url + "rename/", {"revision": 2, "name": "  "}, content_type=JSON)
+        self.assertEqual(cleared.json(), {**before, "revision": 3, "name": ""})
+        self.assertEqual(Assignment.objects.values().get(), group_before)
+        self.assertEqual(Progress.objects.values().get(), progress_before)
+
+    def test_create_update_copy_and_search_maze_names(self):
+        pk = self.create(self.client, {**DRAFT, "name": "  Долина ёлок  "})
+        self.create(self.admin_client, {**DRAFT, "name": "Ёлки"})
+        url = f"{MAZES}{pk}/"
+        for term in ("ЁЛ", f"MZ-{pk:04d}", str(pk)):
+            page = self.client.get(MAZES, {"search": term}).json()
+            self.assertEqual([(row["id"], row["name"]) for row in page["results"]], [(pk, "Долина ёлок")])
+        saved = self.client.put(url, {**READY, "revision": 1}, content_type=JSON)
+        self.assertEqual(saved.json()["name"], "Долина ёлок")
+        name = "Я" * 100
+        changed = self.client.put(url, {**READY, "revision": 2, "name": f" {name} "}, content_type=JSON)
+        self.assertEqual(changed.json()["name"], name)
+        for data, expected in (({}, name), ({"name": "  Копия  "}, "Копия"), ({"name": ""}, "")):
+            copy = self.client.post(url + "copy/", {"revision": 3, **data}, content_type=JSON)
+            self.assertEqual(copy.status_code, 201, copy.content)
+            self.assertEqual(copy.json()["name"], expected)
+        self.assertEqual(self.client.get(url).json(), changed.json())
+
+    def test_rename_requires_only_text_and_current_integer_revision(self):
+        pk = self.create(self.client, DRAFT)
+        url = f"{MAZES}{pk}/rename/"
+        valid = {"revision": 1, "name": "Болото"}
+        for data in (
+            {"revision": 1}, {"name": "Мост"}, {**valid, "revision": True}, {**valid, "walls": []},
+            *({**valid, "name": bad} for bad in (None, True, 7, ["Лес"], "я" * 101)),
+        ):
+            self.assertEqual(self.client.post(url, data, content_type=JSON).status_code, 400, data)
+        self.assertEqual(Maze.objects.values_list("name", "revision").get(pk=pk), ("", 1))
 
     def test_mine_filters_before_pagination_and_keeps_unfiltered_admin_access(self):
         ours = self.create(self.client, READY)

@@ -111,7 +111,7 @@ def with_monsters() -> QuerySet[Maze]:
     ).order_by("monster_id")
     return Maze.objects.select_related("owner").only(
         "owner__username", "owner__first_name", "owner__last_name",
-        "width", "height", "status", "generation", "min_path", "revision", "walls", "placements",
+        "name", "width", "height", "status", "generation", "min_path", "revision", "walls", "placements",
         "path_length", "camps", "chests", "merchants", "doors_enabled", "doors",
     ).prefetch_related(Prefetch("monsters", queryset=rows))
 
@@ -122,10 +122,11 @@ def check_revision(maze: Maze, revision: int) -> None:
         raise StateConflict("Лабиринт уже изменён. Откройте свежую версию.")
 
 
-def copy_maze(source: Maze, *, owner_id: int) -> Maze:
+def copy_maze(source: Maze, *, owner_id: int, name: str | None = None) -> Maze:
     """Создать черновик по сохранённой схеме под блокировкой исходной карты."""
     draft = Maze.objects.create(
         owner_id=owner_id,
+        name=source.name if name is None else name,
         status=MazeStatus.DRAFT,
         width=source.width,
         height=source.height,
@@ -148,6 +149,20 @@ def copy_maze(source: Maze, *, owner_id: int) -> Maze:
     return with_monsters().defer("walls", "placements").get(pk=draft.pk)
 
 
+def _keep_doors(maze: Maze, walls: list[int], objects: list[dict]) -> bool:
+    if not maze.doors or maze.walls != walls:
+        return False
+    # Доступность ключей зависит от проходов и концов маршрута. Пересчитываем
+    # также при ручном изменении содержимого самой клетки с ключом.
+    keys = {door["key"] for door in maze.doors}
+
+    def fixed(rows: list[dict]) -> dict[int, dict]:
+        return {obj["index"]: obj for obj in rows
+                if obj["type"] in (ObjectType.START, ObjectType.FINISH) or obj["index"] in keys}
+
+    return fixed(maze.placements) == fixed(objects)
+
+
 @transaction.atomic
 def save_maze(
     instance: Maze | None, *, objects: list[dict[str, Any]], **fields: Any
@@ -161,8 +176,7 @@ def save_maze(
     if strong and fields["status"] == MazeStatus.READY:
         _check_strong_positions(fields["width"], fields["walls"], objects, strong)
     if fields.get("doors_enabled", instance.doors_enabled if instance else False):
-        unchanged = instance and instance.walls == fields["walls"] and instance.placements == objects
-        fields["doors"] = (instance.doors if unchanged and instance.doors
+        fields["doors"] = (instance.doors if instance and _keep_doors(instance, fields["walls"], objects)
                            else place_doors(fields["width"], fields["walls"], objects))
         if fields["status"] == MazeStatus.READY and not fields["doors"]:
             raise ValidationError({"doors_enabled": [
@@ -181,6 +195,14 @@ def save_maze(
     if instance is None:
         instance = Maze.objects.create(**fields)
     else:
+        # Не меняем поле под ногами у уже играющих сотрудников. Копия нужна
+        # только при первой правке схемы, а не при старте или переименовании.
+        layout = {"walls": instance.walls, "placements": instance.placements,
+                  "doors": instance.doors, "path_length": instance.path_length}
+        if any(fields[key] != value for key, value in layout.items()):
+            instance.assignments.filter(
+                private_owner__isnull=False, ended_at=None, private_layout__isnull=True,
+            ).update(private_layout=layout)
         for key, value in fields.items():
             setattr(instance, key, value)
         instance.revision += 1

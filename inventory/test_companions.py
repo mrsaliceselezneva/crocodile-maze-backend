@@ -167,7 +167,7 @@ class CompanionInventoryTests(TestCase):
 
     def test_request_validates_owner_and_operation(self):
         self.assertEqual(exchange(Client(), self.bow.pk, "PACK").status_code, 401)
-        self.assertEqual(exchange(bearer_client(player("TEACHER")), self.bow.pk, "PACK").status_code, 403)
+        self.assertEqual(exchange(bearer_client(player("GUEST")), self.bow.pk, "PACK").status_code, 403)
         foreign = get_items(student("other").pk)[0]
         self.send(foreign.pk, "EQUIP", 404)
         for body in (

@@ -1,7 +1,9 @@
+from random import Random
 from typing import Any
 
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.utils import timezone
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -14,12 +16,12 @@ from core.management_api import (
 from expeditions.models import Assignment
 from users.models import Role
 
-from .generator import NoMonsterSpace, generate
+from .generator import NoMonsterSpace, NoObjectSpace, generate, place_objects
 from .models import Maze, MazeStatus
 from .serializers import (
-    MazeCreateSerializer, MazeDeleteQuerySerializer, MazeDetailSerializer, MazeGenerateSerializer,
-    MazeLayoutSerializer, MazeListQuerySerializer, MazePageSerializer, MazeRevisionSerializer,
-    MazeRowSerializer, MazeUpdateSerializer,
+    MazeAdditionsSerializer, MazeCreateSerializer, MazeDeleteQuerySerializer, MazeDetailSerializer,
+    MazeGenerateSerializer, MazeLayoutSerializer, MazeListQuerySerializer, MazePageSerializer,
+    MazePopulateSerializer, MazeRenameSerializer, MazeRevisionSerializer, MazeRowSerializer, MazeUpdateSerializer,
 )
 from .services import check_layout, check_revision, copy_maze, with_monsters
 
@@ -55,7 +57,7 @@ from .services import check_layout, check_revision, copy_maze, with_monsters
         description=(
             "Передайте актуальную revision и новый статус DRAFT или READY. "
             "Для READY обязательны старт, финиш и путь между ними. "
-            "ID и размеры карты сохраняются. Используемые карты (IN_USE) менять нельзя."
+            "ID и размеры карты сохраняются. Для переименования карты в игре используйте rename."
         ),
         request=MazeUpdateSerializer,
         responses={200: MazeDetailSerializer, 400: INVALID, 409: CONFLICT, **DETAIL_ERRORS},
@@ -95,19 +97,36 @@ class MazeViewSet(AdminViewSet):
             rows = rows.filter(status__in=statuses)
         if term := params["search"]:
             code = term.upper().removeprefix("MZ-").lstrip("0")
-            if not code.isascii() or not code.isdecimal():
-                return rows.none()
-            if term.upper().startswith("MZ-"):
-                rows = rows.filter(pk=int(code))
-            else:
-                rows = rows.filter(pk__contains=code)
+            matches = Q(name__icontains=term)
+            if code.isascii() and code.isdecimal():
+                matches |= Q(pk=int(code)) if term.upper().startswith("MZ-") else Q(pk__contains=code)
+            rows = rows.filter(matches)
         return order_rows(rows, params["ordering"])
 
     def get_editable_object(self) -> Maze:
         maze: Maze = self.get_object()
         if maze.status == MazeStatus.IN_USE:
-            raise StateConflict("Используемый лабиринт нельзя изменить или удалить. Можно создать копию.")
+            raise StateConflict("Лабиринт уже в игре. Можно изменить название или создать копию.")
         return maze
+
+    @extend_schema(
+        summary="Переименовать лабиринт в любом статусе без изменения схемы и прохождений",
+        request=MazeRenameSerializer,
+        responses={200: MazeDetailSerializer, 400: INVALID, 409: CONFLICT, **DETAIL_ERRORS},
+    )
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def rename(self, request: Request, pk: int) -> Response:
+        form = MazeRenameSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        maze = self.get_object()
+        check_revision(maze, form.validated_data["revision"])
+        name = form.validated_data["name"]
+        if maze.name != name:
+            maze.name = name
+            maze.revision += 1
+            maze.save(update_fields=["name", "revision"])
+        return Response(self.get_serializer(with_monsters().get(pk=maze.pk)).data)
 
     @extend_schema(
         summary="Скопировать лабиринт в новый черновик",
@@ -127,7 +146,7 @@ class MazeViewSet(AdminViewSet):
         # Копирование блокирует исходную строку для сверки версии, но не изменяет её.
         source = self.get_object()
         check_revision(source, form.validated_data["revision"])
-        draft = copy_maze(source, owner_id=request.user.pk)
+        draft = copy_maze(source, owner_id=request.user.pk, name=form.validated_data.get("name"))
         return Response(MazeRowSerializer(draft, context=self.get_serializer_context()).data, status=201)
 
     @extend_schema(
@@ -142,8 +161,32 @@ class MazeViewSet(AdminViewSet):
         maze = self.get_editable_object()
         if "revision" in query.validated_data:
             check_revision(maze, query.validated_data["revision"])
+        maze.assignments.filter(private_owner__isnull=False, ended_at=None).update(ended_at=timezone.now())
         maze.delete()
         return Response(status=204)
+
+    @extend_schema(
+        summary="Расставить дополнительные объекты на текущей сетке без сохранения",
+        description=(
+            "Передайте стены, уже занятые клетки, позиции ключей и количество новых объектов. "
+            "Нужен путь от старта до финиша. В ответе только новые объекты для редактора."
+        ),
+        request=MazePopulateSerializer,
+        responses={200: MazeAdditionsSerializer, 400: INVALID, **ACCESS_ERRORS},
+    )
+    @action(detail=False, methods=["post"])
+    def populate(self, request: Request) -> Response:
+        form = MazePopulateSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        params = form.validated_data.copy()
+        params.pop("height")
+        try:
+            added = place_objects(rng=Random(params.pop("seed", None)), **params)
+        except NoMonsterSpace as exc:
+            raise ValidationError({"monsters": [str(exc)]}) from exc
+        except NoObjectSpace as exc:
+            raise ValidationError({"objects": [str(exc)]}) from exc
+        return Response({"objects": added})
 
     @extend_schema(
         summary="Получить заготовку без сохранения",
@@ -164,6 +207,8 @@ class MazeViewSet(AdminViewSet):
             layout = generate(**form.validated_data)
         except NoMonsterSpace as exc:
             raise ValidationError({"monsters": [str(exc)]}) from exc
+        except NoObjectSpace as exc:
+            raise ValidationError({"objects": [str(exc)]}) from exc
         distance = check_layout(**layout, ready=True)
         if distance is None or distance < form.validated_data["min_path"]:
             raise ValidationError({"min_path": ["Не удалось построить путь заданной длины."]})

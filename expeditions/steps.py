@@ -1,4 +1,4 @@
-"""Общий баланс ученика и ежедневные шаги за базовую ловкость."""
+"""Общий баланс игрока и ежедневные шаги за базовую ловкость."""
 
 from datetime import date, timedelta
 
@@ -7,9 +7,10 @@ from django.db.models import Q
 from rest_framework.exceptions import ValidationError
 
 from core.management_api import StateConflict
-from users.models import Role, User
+from users.models import User
 
 from .models import AutomaticGrant, StepBalance, StepGrant, StudentStats
+from .players import PLAYER_ROLES
 
 MAX_STEPS = 2_147_483_647
 
@@ -62,7 +63,7 @@ def daily_steps(today: date) -> list[int]:
                 stats = due.filter(student_id=pk).first()
                 if not student or not stats:
                     continue
-                if student.is_active and student.role.code == Role.Code.STUDENT:
+                if student.is_active and student.role.code in PLAYER_ROLES:
                     settle_dexterity(student, stats, today)
                 else:
                     # После возвращения в игру нельзя получить шаги за дни без доступа.

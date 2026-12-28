@@ -50,11 +50,9 @@ class StudentStatsTests(TestCase):
     def test_only_own_stats_and_strict_commands(self):
         self.assertEqual(Client().get(URL).status_code, 401)
         self.assertEqual(improve(Client()).status_code, 401)
-        for code in ("GUEST", "ADMIN", "TEACHER"):
-            user = User.objects.create_user(username=code, role=Role.objects.get(code=code))
-            client = bearer_client(user)
-            self.assertEqual(client.get(URL).status_code, 403)
-            self.assertEqual(improve(client).status_code, 403)
+        guest = bearer_client(User.objects.create_user(username="guest", role=Role.objects.get(code="GUEST")))
+        self.assertEqual(guest.get(URL).status_code, 403)
+        self.assertEqual(improve(guest).status_code, 403)
         other = student("other")
         StudentStats.objects.create(student=other, points=50, strength=3)
         self.assertEqual(self.client.get(URL, {"student_id": other.pk}).json(), INITIAL)

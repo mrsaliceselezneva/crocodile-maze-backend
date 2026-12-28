@@ -44,6 +44,7 @@ def report(start: date, end: date) -> dict:
     # шаблонов и число побед, включая победы над удалёнными монстрами.
     monsters = defaultdict(_counts)
     wins = MonsterReward.objects.filter(
+        is_private=False,
         created_at__gte=datetime.combine(start, time.min, GAME_ZONE),
         created_at__lt=datetime.combine(end + timedelta(days=1), time.min, GAME_ZONE),
     ).values("monster_id").annotate(n=Count("*"))

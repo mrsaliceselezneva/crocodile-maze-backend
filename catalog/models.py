@@ -447,6 +447,8 @@ class MonsterReward(models.Model):
     player = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="monster_rewards"
     )
+    # Статистика пилота не должна меняться при смене роли или удалении игрока.
+    is_private = models.BooleanField("Личное прохождение", default=False, db_default=False)
     monster_id = models.PositiveBigIntegerField("ID монстра")
     monster_name = models.CharField("Монстр", max_length=150)
     coins = models.PositiveIntegerField("Монеты", validators=[MinValueValidator(1)])

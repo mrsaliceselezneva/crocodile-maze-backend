@@ -167,18 +167,20 @@ class InventoryTests(TestCase):
     def test_permissions_and_ownership(self) -> None:
         session = Client()
         session.force_login(self.admin)
-        for client, expected in (
-            (Client(), 401), (session, 401),
-            (bearer_client(player("TEACHER")), 403), (bearer_client(player("GUEST")), 403),
-        ):
+        for client, expected in ((Client(), 401), (session, 401), (bearer_client(player("GUEST")), 403)):
             self.assertEqual(client.get(INVENTORY).status_code, expected)
             self.assertEqual(client.post(MOVE, {}, content_type=JSON).status_code, expected)
             self.assertEqual(client.get(f"{INVENTORY}1/image/").status_code, expected)
         self.assertFalse(Inventory.objects.exists())
         student = self.contents()
-        other = bearer_client(self.admin)
-        body = {"id": student[0]["id"], "slot": "bag_2"}
-        self.assertEqual(other.post(MOVE, body, content_type=JSON).status_code, 404)
+        for user in (self.admin, player("TEACHER")):
+            other = bearer_client(user)
+            items = other.get(INVENTORY).json()["items"]
+            self.assertEqual(len(items), 3)
+            body = {"id": student[0]["id"], "slot": "bag_2"}
+            self.assertEqual(other.post(MOVE, body, content_type=JSON).status_code, 404)
+            body["id"] = items[0]["id"]
+            self.assertEqual(other.post(MOVE, body, content_type=JSON).status_code, 200)
         self.assertEqual(student, self.contents())
         self.assertEqual(self.client.post(INVENTORY, {}, content_type=JSON).status_code, 405)
 

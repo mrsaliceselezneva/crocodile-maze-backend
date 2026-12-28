@@ -40,9 +40,6 @@ class RewardViewTests(TestCase):
         self.assertEqual(self.client.post(URL + "sync/", {}).status_code, 404)
         self.assertEqual(self.client.post(URL, {}).status_code, 405)
         self.assertEqual(Client().get(URL).status_code, 401)
-        for code in ("ADMIN", "GUEST", "TEACHER"):
-            user = User.objects.create_user(username=code, role=Role.objects.get(code=code))
-            self.assertEqual(bearer_client(user).get(URL).status_code, 403)
         self.fetch.assert_not_called()
 
     def test_step_gold_and_point_balances_are_personal(self):
@@ -54,6 +51,36 @@ class RewardViewTests(TestCase):
         state = self.client.get(URL).json()
         self.assertEqual((state["steps"], state["coins"], state["points"]), (8, 7, 9))
         self.fetch.assert_not_called()
+
+    @patch("expeditions.rewards.timezone.now", return_value=NOW)
+    def test_personal_rewards_and_dragon_for_all_player_roles(self, clock):
+        teacher, admin, guest = [
+            User.objects.create_user(username=code, role=Role.objects.get(code=code), date_joined=YESTERDAY)
+            for code in ("TEACHER", "ADMIN", "GUEST")
+        ]
+        self.assertEqual([pk for _, pk in schedule(NOW)], [self.student.pk, teacher.pk, admin.pk])
+        self.assertEqual(bearer_client(guest).get(URL).status_code, 403)
+        self.assertEqual(bearer_client(admin).post(URL, {}).status_code, 405)
+        self.assertEqual(bearer_client(teacher).get(URL).json()["streak"], 0)
+        self.assertFalse(CodeforcesSync.objects.exists())
+        self.fetch.assert_not_called()
+
+        self.fetch.side_effect = [[entry("A")], [entry("A"), entry("B")], [entry("A"), entry("B"), entry("C")]]
+        clock.return_value += timedelta(hours=1)
+        for _ in range(3):
+            call_command("sync_solutions")
+            clock.return_value += timedelta(seconds=2)
+        self.assertEqual(schedule(NOW), [])
+        for amount, user in enumerate((self.student, teacher, admin), 1):
+            response = bearer_client(user).get(URL, {"user_id": teacher.pk})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("no-store", response.headers["Cache-Control"])
+            state = response.json()
+            self.assertEqual((state["streak"], state["record_days"]), (1, 1))
+            self.assertEqual((state["steps"], state["points"]), (amount, amount))
+            self.assertEqual(bearer_client(user).get("/api/game/stats/").json()["points"], amount)
+        self.assertEqual(self.fetch.call_count, 3)
+        self.assertFalse(Inventory.objects.exists())
 
     def test_legacy_points_match_stats_without_creating_a_balance_on_read(self):
         CodeforcesSync.objects.create(student=self.student, handle="old_handle", bonus={"points": 109})
@@ -167,7 +194,7 @@ class RewardViewTests(TestCase):
     @patch("expeditions.rewards.timezone.now", return_value=NOW)
     def test_watch_spreads_students_and_retries_with_stable_slots_after_restart(self, clock):
         other = student("second")
-        User.objects.create_user(username="admin", role=Role.objects.get(code="ADMIN"))
+        User.objects.create_user(username="guest", role=Role.objects.get(code="GUEST"), date_joined=YESTERDAY)
         inactive = student("inactive")
         User.objects.filter(pk=inactive.pk).update(is_active=False)
         self.assertEqual(schedule(NOW), [(NOW, self.student.pk), (NOW + SPREAD / 2, other.pk)])

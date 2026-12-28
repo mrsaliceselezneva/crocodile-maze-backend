@@ -1,7 +1,7 @@
-"""Постоянные характеристики ученика и баллы за решения задач и победы над боссами."""
+"""Постоянные характеристики игрока и баллы за решения задач и победы над боссами."""
 
 from django.db import transaction
-from django.db.models import F
+from django.db.models import Case, F, When
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
@@ -9,10 +9,11 @@ from config.game_time import GAME_ZONE
 from core.management_api import StateConflict
 from inventory.models import ARMOR, InventoryItem
 from inventory.services import active_runs, in_combat
-from users.models import Role, User
+from users.models import User
 
 from .equipment import current_health, current_mana, health_limit, mana_limit
 from .models import CodeforcesSync, StudentStats
+from .players import PLAYER_ROLES
 from .steps import settle_dexterity
 
 MAX_STAT = 2**31 - 1  # PositiveIntegerField
@@ -79,14 +80,20 @@ def _state(stats: StudentStats, assignment_id: int | None) -> StatsState:
     limit = health_limit(stats.max_health, armor)
     capacity = mana_limit(stats.max_mana, armor)
     now = timezone.now()
-    runs = list(active_runs(stats.student_id, now).only(
+    # В личной игре клиент выбирает карту по ID лабиринта, в группе — по ID назначения.
+    runs = list(active_runs(stats.student_id, now).annotate(
+        game_id=Case(
+            When(assignment__private_owner__isnull=False, then=F("assignment__maze_id")),
+            default=F("assignment_id"),
+        ),
+    ).only(
         "assignment_id", "companion", "companion_day", "banshee_saves", "tent_rest_day", "battle", "wounds", "mana_spent", "tent_day", "camp_day",
     ))
     for run in runs:
         run.apply_rest(now, limit=limit, mana=capacity)
     fight = next((run for run in runs if run.battle), None)
     if assignment_id is not None:
-        selected = next((run for run in runs if run.assignment_id == assignment_id), None)
+        selected = next((run for run in runs if run.game_id == assignment_id), None)
     elif fight or len(runs) <= 1:
         selected = fight or next(iter(runs), None)
     else:
@@ -115,7 +122,7 @@ def upgrade(
 ) -> StatsState:
     # Та же блокировка ученика, что при начале боя и расчёте задач.
     if not User.objects.select_for_update(of=("self",)).filter(
-        pk=student.pk, role__code=Role.Code.STUDENT, is_active=True, session_version=student.session_version,
+        pk=student.pk, role__code__in=PLAYER_ROLES, is_active=True, session_version=student.session_version,
     ).exists():
         raise PermissionDenied("Доступ к игре изменился.")
     if in_combat(student.pk):

@@ -52,6 +52,7 @@ class MazeApiTests(TestCase):
             (MAZES, ("GET", "POST")),
             (f"{MAZES}{pk}/", ("GET", "PUT", "DELETE")),
             (f"{MAZES}{pk}/copy/", ("POST",)),
+            (f"{MAZES}{pk}/rename/", ("POST",)),
             (GENERATE, ("POST",)),
         ):
             for method in methods:
@@ -63,6 +64,7 @@ class MazeApiTests(TestCase):
     def test_manual_draft_reopens_and_becomes_ready(self) -> None:
         empty = self.create(DRAFT)
         self.assertEqual(empty["revision"], 1)
+        self.assertEqual(empty["name"], "")
         self.assertEqual(empty["code"], f"MZ-{empty['id']:04d}")
         self.assertIsNone(empty["path_length"])
         self.assertEqual(empty["generation"], "MANUAL")

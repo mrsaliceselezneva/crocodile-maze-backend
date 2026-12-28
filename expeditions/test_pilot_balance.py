@@ -12,13 +12,16 @@ from django.db import connections, transaction
 from django.test import TestCase
 
 from catalog.models import MonsterReward, MonsterTemplate
+from catalog.rewards import monster_loot
 from inventory.models import InventoryItem
 from inventory.services import get_items
 from inventory.starter import MANA_POTION, item
+from users.models import Role, User
 from users.testing import RoleTransactionTestCase, bearer_client
 
+from .combat import record_victory
 from .management.commands.pilot_balance import report
-from .models import PilotMetric, StudyGroup
+from .models import Assignment, PilotMetric, Progress, StudyGroup
 from .pilot import PilotCounters
 from .test_action_integrity import act, arena
 from .test_game import assign, move, path, student
@@ -53,6 +56,25 @@ class PilotBalanceTests(TestCase):
         self.assertEqual(MonsterReward.objects.count(), 1)
         data = report(row.day, row.day)
         self.assertEqual((data["totals"]["wins"], data["totals"]["win_pct"]), (1, 100))
+
+    def test_private_victory_keeps_personal_reward_but_never_enters_pilot_report(self):
+        public = arena(self.group)
+        monster = MonsterTemplate.objects.get()
+        teacher = User.objects.create_user(username="teacher", role=Role.objects.get(code="TEACHER"))
+        personal = Assignment.objects.create(private_owner=teacher, maze=public.maze, maze_code=public.maze_code)
+        for game, player in ((personal, teacher), (public, self.player)):
+            run = Progress(assignment=game, student=player, position=3, battle={"home": 3})
+            record_victory(run, monster)
+        MonsterReward.objects.update(created_at=MIDNIGHT)
+        self.assertEqual(monster_loot(player_id=teacher.pk).coins, monster.coins)
+        self.assertEqual(report(DAY, DAY)["totals"]["wins"], 1)
+        # Источник обеих побед сохраняется независимо от последующих изменений аккаунтов.
+        teacher.role = self.player.role
+        teacher.save(update_fields=["role"])
+        self.assertEqual(report(DAY, DAY)["totals"]["wins"], 1)
+        teacher.delete()
+        self.assertEqual(MonsterReward.objects.count(), 2)
+        self.assertEqual(report(DAY, DAY)["totals"]["wins"], 1)
 
     def test_failed_escape_and_death_are_one_outcome_and_respawn_is_not_another(self):
         game = arena(self.group)

@@ -107,6 +107,7 @@ class GroupAssignmentSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     maze_id = serializers.IntegerField()
     code = serializers.CharField(source="maze.code")
+    name = serializers.CharField(source="maze.name", allow_blank=True)
     width = serializers.IntegerField(source="maze.width")
     height = serializers.IntegerField(source="maze.height")
     path_length = serializers.IntegerField(source="maze.path_length")

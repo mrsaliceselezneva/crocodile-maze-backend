@@ -129,7 +129,7 @@ def describe_group(group: StudyGroup, *, students_only: bool = False) -> dict[st
     assignments = list(
         group.assignments.filter(ended_at=None)
         .select_related("maze").annotate(winner_name=winner)
-        .only("group_id", "winner_id", "won_at", "extra_day", "maze__width", "maze__height", "maze__path_length")
+        .only("group_id", "winner_id", "won_at", "extra_day", "maze__name", "maze__width", "maze__height", "maze__path_length")
         .prefetch_related(Prefetch("progress", queryset=progress))
         .order_by("id")
     )
@@ -211,7 +211,7 @@ def assign_mazes(group: StudyGroup, maze_ids: list[int], *, teacher_id: int | No
     if set(maps) != set(maze_ids) or any(m.status == MazeStatus.DRAFT for m in maps.values()):
         raise ValidationError({"maze_ids": ["Выберите готовые или уже используемые лабиринты."]})
 
-    active = Assignment.objects.filter(maze_id__in=maze_ids, ended_at=None)
+    active = Assignment.objects.filter(maze_id__in=maze_ids, ended_at=None, private_owner=None)
     existing = set(active.filter(group=group).values_list("maze_id", flat=True))
     ready = {pk for pk, maze in maps.items() if maze.status == MazeStatus.READY}
     # Наследуем право снять IN_USE от других назначений этой же карты. Для старого
@@ -239,7 +239,7 @@ def unassign_maze(group: StudyGroup, maze_id: int | None = None) -> None:
     locked = Maze.objects.select_for_update().filter(pk__in=managed).order_by("pk")
     ids = [pk for pk in locked.values_list("pk", flat=True) if managed[pk]]
     active.update(ended_at=timezone.now())
-    other = Assignment.objects.filter(maze_id=OuterRef("pk"), ended_at=None)
+    other = Assignment.objects.filter(maze_id=OuterRef("pk"), ended_at=None, private_owner=None)
     Maze.objects.filter(~Exists(other), pk__in=ids, status=MazeStatus.IN_USE).update(
         status=MazeStatus.READY, revision=F("revision") + 1,
     )

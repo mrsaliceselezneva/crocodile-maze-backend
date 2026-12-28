@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, QuerySet
+from django.db.models import Exists, F, OuterRef, Q, QuerySet
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
@@ -9,6 +9,7 @@ from catalog.models import ItemCategory
 from core.management_api import StateConflict
 from expeditions.game_rules import closed_assignments, earlier_open
 from expeditions.models import Progress, StudentStats
+from expeditions.personal import private_access
 from maze.models import MazeStatus
 from users.models import Role, User
 
@@ -18,19 +19,20 @@ from .starter import starter_items
 
 
 def active_runs(user_id: int | OuterRef, now: datetime) -> QuerySet[Progress]:
-    """Доступные ученику незавершённые карты, на которых ещё можно играть."""
-    runs = Progress.objects.filter(
-        student_id=user_id, student__is_active=True, student__role__code=Role.Code.STUDENT,
-        finished_at__isnull=True, assignment__ended_at__isnull=True,
-        assignment__maze__status=MazeStatus.IN_USE,
-        assignment__group__memberships__student_id=user_id,
-    ).exclude(closed_assignments(now, "assignment__"))
+    """Только доступные игроку карты. Личное прохождение не участвует в очереди группы."""
     earlier = earlier_open(OuterRef("assignment__group_id"), OuterRef("assignment_id"), now)
-    return runs.filter(~Exists(earlier))
+    group = Q(
+        student__role__code=Role.Code.STUDENT, assignment__maze__status=MazeStatus.IN_USE,
+        assignment__group__memberships__student_id=F("student_id"),
+    ) & ~closed_assignments(now, "assignment__") & ~Exists(earlier)
+    return Progress.objects.filter(
+        group | private_access(), student_id=user_id, student__is_active=True,
+        finished_at__isnull=True, assignment__ended_at__isnull=True,
+    )
 
 
 def in_combat(user_id: int, *, exclude_assignment: int | None = None) -> bool:
-    """Личный рюкзак общий для всех доступных ученику карт."""
+    """Личный рюкзак общий для всех доступных игроку карт."""
     fights = active_runs(user_id, timezone.now()).exclude(battle={})
     if exclude_assignment is not None:
         fights = fights.exclude(assignment_id=exclude_assignment)

@@ -1,7 +1,7 @@
 from typing import Any
 
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.db.models.deletion import ProtectedError
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.decorators import action
@@ -111,7 +111,7 @@ class UserManagementViewSet(AdminViewSet):
     def delete_account(self, request: Request, pk: int) -> Response:
         # Как при совместном ходе, блокируем назначения и участие до строки User.
         list(Assignment.objects.select_for_update(of=("self",)).filter(
-            group__memberships__student_id=pk, ended_at=None,
+            Q(group__memberships__student_id=pk) | Q(private_owner_id=pk), ended_at=None,
         ).order_by("pk").values_list("pk", flat=True))
         list(Membership.objects.select_for_update().filter(student_id=pk).order_by("pk").values_list("pk", flat=True))
         user = self.get_object()

@@ -64,6 +64,11 @@ class Membership(models.Model):
 class Assignment(models.Model):
     # После удаления группы сохраняем пройденные карты с прогрессом и победителями.
     group = models.ForeignKey(StudyGroup, on_delete=models.SET_NULL, null=True, related_name="assignments")
+    # У личной игры нет группы. Патрули, сундуки и торговцы принадлежат только её владельцу.
+    private_owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, related_name="private_games",
+    )
+    private_layout = models.JSONField("Схема личной игры до правки карты", null=True)
     # После снятия карта может быть удалена. История прохождения остаётся у группы.
     maze = models.ForeignKey(Maze, on_delete=models.SET_NULL, null=True, related_name="assignments")
     maze_code = models.CharField("Код при назначении", max_length=32)
@@ -110,8 +115,20 @@ class Assignment(models.Model):
                 name="assignment_active_has_maze",
             ),
             models.CheckConstraint(
-                condition=models.Q(ended_at__isnull=False) | models.Q(group__isnull=False),
-                name="assignment_active_has_group",
+                condition=(models.Q(ended_at__isnull=False) | models.Q(group__isnull=False)
+                           | models.Q(private_owner__isnull=False)),
+                name="assignment_active_has_owner",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(private_owner__isnull=True) | models.Q(
+                    group__isnull=True, manages_status=False, won_at__isnull=True,
+                ),
+                name="assignment_private_is_solo",
+            ),
+            models.UniqueConstraint(
+                fields=["private_owner", "maze"],
+                condition=models.Q(ended_at=None, private_owner__isnull=False),
+                name="assignment_one_private_game",
             ),
             models.CheckConstraint(
                 condition=models.Q(winner=None) | models.Q(won_at__isnull=False),

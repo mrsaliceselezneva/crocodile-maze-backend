@@ -9,7 +9,11 @@ from .limits import MAX_SIDE, MIN_SIDE
 from .routes import distances
 
 
-class NoMonsterSpace(ValueError):
+class NoObjectSpace(ValueError):
+    """На карте недостаточно свободных доступных клеток."""
+
+
+class NoMonsterSpace(NoObjectSpace):
     """Запрошенный набор сильных противников не помещается у выхода."""
 
 
@@ -148,6 +152,44 @@ def _long_route(width: int, height: int, rng: Random) -> list[int]:
     return route
 
 
+def place_objects(
+    width: int, walls: list[int], objects: list[dict], *, rng: Random,
+    camps: int, merchants: int, monsters: Sequence[Mapping[str, int]], mimics: Sequence[Mapping[str, int]],
+    strong_radii: Mapping[int, int] | None, keys: Sequence[int] = (),
+) -> list[dict]:
+    """Вернуть только добавленные объекты, не меняя исходную сетку."""
+    points = {obj["type"]: obj["index"] for obj in objects}
+    start, finish = points["START"], points["FINISH"]
+    occupied = {obj["index"] for obj in objects} | set(keys)
+    entered = distances(width, walls, start, blocked=finish)
+    free = [i for i, steps in enumerate(entered) if steps > 0 and i not in occupied]
+    groups = (("MONSTER", monsters), ("CHEST", mimics))
+    total = camps + merchants + sum(row["count"] for _, rows in groups for row in rows)
+    if total > len(free):
+        raise NoObjectSpace(f"Свободных клеток до финиша — {len(free)}. Выберите меньше объектов.")
+
+    added = []
+    if strong_radii:
+        limits = patrol_limits(width, walls, start, finish)
+        for cell in occupied:
+            limits[cell] = -1
+        added = _place_strong(monsters, strong_radii, limits, rng)
+        taken = {obj["index"] for obj in added}
+        free = [i for i in free if i not in taken]
+    slots = iter(rng.sample(free, total - len(added)))
+    for kind, count in (("CAMP", camps), ("MERCHANT", merchants)):
+        added.extend({"index": next(slots), "type": kind} for _ in range(count))
+    for kind, rows in groups:
+        for row in rows:
+            if kind == "MONSTER" and strong_radii and row["monster_id"] in strong_radii:
+                continue
+            added.extend(
+                {"index": next(slots), "type": kind, "monster_id": row["monster_id"]}
+                for _ in range(row["count"])
+            )
+    return added
+
+
 def generate(
     width: int,
     height: int,
@@ -166,8 +208,7 @@ def generate(
         raise ValueError("Недопустимый размер поля.")
     if not 1 <= min_path < size:
         raise ValueError("Недопустимая длина пути.")
-    groups = (("MONSTER", monsters), ("CHEST", mimics))
-    counts = [camps, merchants, *(row["count"] for _, rows in groups for row in rows)]
+    counts = [camps, merchants, *(row["count"] for rows in (monsters, mimics) for row in rows)]
     total = sum(counts)
     if min(counts) < 0 or total > size - 2:
         raise ValueError("Недопустимое количество объектов.")
@@ -187,22 +228,8 @@ def generate(
         start, finish = finish, start
     objects = [{"index": start, "type": "START"}, {"index": finish, "type": "FINISH"}]
     if total:
-        if strong_radii:
-            limits = patrol_limits(width, walls, start, finish)
-            strong = _place_strong(monsters, strong_radii, limits, rng)
-            objects.extend(strong)
-            total -= len(strong)
-        occupied = {obj["index"] for obj in objects}
-        free = [i for i in range(size) if i not in occupied]
-        slots = iter(rng.sample(free, total))
-        for kind, count in (("CAMP", camps), ("MERCHANT", merchants)):
-            objects.extend({"index": next(slots), "type": kind} for _ in range(count))
-        for kind, rows in groups:
-            for row in rows:
-                if kind == "MONSTER" and strong_radii and row["monster_id"] in strong_radii:
-                    continue
-                objects.extend(
-                    {"index": next(slots), "type": kind, "monster_id": row["monster_id"]}
-                    for _ in range(row["count"])
-                )
+        objects.extend(place_objects(
+            width, walls, objects, rng=rng, camps=camps, merchants=merchants,
+            monsters=monsters, mimics=mimics, strong_radii=strong_radii,
+        ))
     return {"width": width, "height": height, "walls": walls, "objects": objects}

@@ -47,9 +47,9 @@ class ActionIntegrityTests(TestCase):
 
     def test_only_current_group_students_can_act(self):
         self.assertEqual(act(Client(), self.game, **self.attack).status_code, 401)
-        for role in ("ADMIN", "GUEST", "TEACHER"):
+        for role, expected in (("GUEST", 403), ("ADMIN", 404), ("TEACHER", 404)):
             user = User.objects.create_user(username=role, role=Role.objects.get(code=role))
-            self.assertEqual(act(bearer_client(user), self.game, **self.attack).status_code, 403)
+            self.assertEqual(act(bearer_client(user), self.game, **self.attack).status_code, expected)
         other = arena(StudyGroup.objects.create(name="Чужая группа"))
         self.assertEqual(act(self.client, other, **self.attack).status_code, 404)
         self.group.memberships.filter(student=self.player).delete()

@@ -28,6 +28,7 @@ class ObjectType(models.TextChoices):
 
 
 class Maze(models.Model):
+    name = models.CharField("Название", max_length=100, blank=True, default="", db_default="")
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, editable=False,
         related_name="created_mazes", verbose_name="Создатель",

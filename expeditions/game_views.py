@@ -19,8 +19,13 @@ from .game import game_list, play, visible_image
 from .game_serializers import (
     GameActionSerializer, GameListSerializer, GameMoveSerializer, GameStateSerializer, SquadCommandSerializer,
 )
+from .players import PLAYER_ROLES
 
 GAME_ERRORS = {
+    401: ACCESS_ERRORS[401],
+    403: OpenApiResponse(DetailErrorSerializer, description="Требуется роль STUDENT, TEACHER или ADMIN."),
+}
+STUDENT_ERRORS = {
     401: ACCESS_ERRORS[401],
     403: OpenApiResponse(DetailErrorSerializer, description="Требуется роль STUDENT."),
 }
@@ -30,28 +35,35 @@ STATE_RESPONSES = {
 
 
 class IsStudent(BasePermission):
-    message = "Игра доступна ученикам."
+    message = "Это действие доступно только ученикам."
 
     def has_permission(self, request: Request, view: APIView) -> bool:
         return request.user.is_authenticated and request.user.role.code == Role.Code.STUDENT
+
+
+class IsPlayer(BasePermission):
+    message = "Игра доступна ученикам, учителям и администраторам."
+
+    def has_permission(self, request: Request, view: APIView) -> bool:
+        return request.user.is_authenticated and request.user.role.code in PLAYER_ROLES
 
 
 @method_decorator(never_cache, name="dispatch")
 @extend_schema(tags=["Прохождение"])
 class GameView(APIView):
     authentication_classes = [SessionJWTAuthentication]
-    permission_classes = [IsStudent]
+    permission_classes = [IsPlayer]
     parser_classes = [JSONParser]
 
 
 class GameListView(GameView):
     @extend_schema(
         operation_id="game_list",
-        summary="Назначения моих групп и общий баланс шагов",
+        summary="Игровая очередь ученика или личные карты сотрудника и баланс шагов",
         responses={200: GameListSerializer, **GAME_ERRORS},
     )
     def get(self, request: Request) -> Response:
-        return Response(GameListSerializer(game_list(request.user.pk)).data)
+        return Response(GameListSerializer(game_list(request.user)).data)
 
 
 class GameStateView(GameView):
@@ -96,9 +108,11 @@ class GameActionView(GameView):
 
 
 class SquadView(GameView):
+    permission_classes = [IsStudent]
+
     @extend_schema(
         summary="Управление отрядом, выбор лидера, голосование, пометки и передача предметов",
-        request=SquadCommandSerializer, responses={400: INVALID, **STATE_RESPONSES},
+        request=SquadCommandSerializer, responses={400: INVALID, **STATE_RESPONSES, **STUDENT_ERRORS},
     )
     def post(self, request: Request, pk: int) -> Response:
         form = SquadCommandSerializer(data=request.data)
@@ -121,4 +135,4 @@ class GameImageView(GameView):
         },
     )
     def get(self, request: Request, pk: int, item_id: int | None = None) -> FileResponse:
-        return read_image(visible_image(request.user.pk, pk, item_id), request)
+        return read_image(visible_image(request.user, pk, item_id), request)

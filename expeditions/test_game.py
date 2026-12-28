@@ -20,7 +20,7 @@ from .models import Assignment, Membership, Progress, StepBalance, StudentStats,
 
 GAMES = "/api/game/"
 SUMMARY = {
-    "id", "group_id", "group_name", "code", "width", "height", "path_length",
+    "id", "group_id", "group_name", "code", "name", "width", "height", "path_length",
     "moves", "started", "finished_at", "winner", "winners", "won_at", "closes_at", "closed", "locked",
 }
 
@@ -90,11 +90,9 @@ class GameTests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         return response.json()
 
-    def test_only_students_with_valid_bearer_and_current_membership(self) -> None:
-        clients = [(Client(), 401)]
-        for role in ("ADMIN", "GUEST", "TEACHER"):
-            user = User.objects.create_user(username=role, role=Role.objects.get(code=role))
-            clients.append((bearer_client(user), 403))
+    def test_student_queue_requires_valid_bearer_and_current_membership(self) -> None:
+        guest = User.objects.create_user(username="guest", role=Role.objects.get(code="GUEST"))
+        clients = [(Client(), 401), (bearer_client(guest), 403)]
         for client, expected in clients:
             self.assertEqual(client.get(GAMES).status_code, expected)
             self.assertEqual(client.get(path(self.first)).status_code, expected)

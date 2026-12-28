@@ -38,9 +38,9 @@ class DiscardTests(TestCase):
 
     def test_only_own_items_and_strict_json(self):
         self.assertEqual(discard(Client(), self.bow).status_code, 401)
-        for role in ("GUEST", "TEACHER"):
-            self.assertEqual(discard(bearer_client(player(role)), self.bow).status_code, 403)
-        self.assertEqual(discard(bearer_client(player("ADMIN")), self.bow).status_code, 404)
+        self.assertEqual(discard(bearer_client(player("GUEST")), self.bow).status_code, 403)
+        for role in ("TEACHER", "ADMIN"):
+            self.assertEqual(discard(bearer_client(player(role)), self.bow).status_code, 404)
         for body in (
             {}, {"id": self.bow.pk, "owner": self.student.pk},
             *({"id": value} for value in (True, "1", 1.0, -1, 0, None)),

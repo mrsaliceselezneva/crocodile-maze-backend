@@ -164,10 +164,11 @@ class GameActionSerializer(StrictSerializer):
 
 
 class GameSummarySerializer(serializers.Serializer):
-    id = serializers.IntegerField(help_text="ID назначения карты группе.")
+    id = serializers.IntegerField(help_text="ID назначения для ученика или ID карты в личной игре сотрудника.")
     group_id = serializers.IntegerField()
     group_name = serializers.CharField()
     code = serializers.CharField()
+    name = serializers.CharField(allow_blank=True)
     width = serializers.IntegerField()
     height = serializers.IntegerField()
     path_length = serializers.IntegerField()

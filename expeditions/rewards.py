@@ -16,6 +16,7 @@ from .codeforces import PAGE_SIZE, CodeforcesError, Submission, UnknownHandle, f
 from .formula import rewards_for, settled_status
 from .grants import record_solutions
 from .models import CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership
+from .players import PLAYER_ROLES
 from .stats import credit_points, unspent_points
 from .steps import credit_steps
 
@@ -42,12 +43,14 @@ def _context(student_id: int) -> tuple[User | None, datetime | None]:
     since = Membership.objects.select_for_update().filter(student_id=student_id).order_by(
         "created_at", "pk"
     ).values_list("created_at", flat=True).first()
-    student = User.objects.select_for_update(of=("self",)).filter(
-        pk=student_id, is_active=True, role__code=Role.Code.STUDENT,
+    user = User.objects.select_for_update(of=("self",)).select_related("role").filter(
+        pk=student_id, is_active=True, role__code__in=PLAYER_ROLES,
     ).first()
-    if not student or not codeforces_handle(student.username):
+    if not user or not codeforces_handle(user.username):
         return None, None
-    return student, since or student.date_joined
+    if user.role.code == Role.Code.STUDENT and since:
+        return user, since
+    return user, user.date_joined
 
 
 def status(student: User) -> dict:
@@ -121,6 +124,7 @@ def _claim(student_id: int) -> CodeforcesSync | Result:
 
     if (
         record.scan_day != day or record.handle != handle or record.member_since != since
+        or record.staged.get("role") != student.role.code
         or not record.last_attempt or record.last_attempt.astimezone(GAME_ZONE).date() != now.date()
         or (record.offset > 1 and "days" not in record.staged)
     ):
@@ -132,7 +136,7 @@ def _claim(student_id: int) -> CodeforcesSync | Result:
         record.handle = handle
         record.member_since = since
         record.offset = 1
-        record.staged = {}
+        record.staged = {"role": student.role.code}
     record.pending = True
     record.error = ""
     record.token = uuid4()
@@ -244,7 +248,10 @@ def _finish(
     record.pending = False
     record.error = error
     result = Result()
-    if not student or since != record.member_since or codeforces_handle(student.username) != record.handle:
+    if (
+        not student or since != record.member_since or codeforces_handle(student.username) != record.handle
+        or student.role.code != record.staged.get("role")
+    ):
         record.error = ""
         record.offset = 1
         record.staged = {}

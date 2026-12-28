@@ -351,6 +351,7 @@ def record_victory(progress: Progress, monster: MonsterTemplate) -> MonsterRewar
     home = progress.battle["home"]
     reward = award_victory(
         victory_id=uuid4(), player_id=progress.student_id, monster_id=monster.pk,
+        is_private=assignment.private_owner_id is not None,
         allow_weapon=home not in assignment.looted_mimics,
     )
     if reward.item_id is not None and monster.kind == MonsterKind.MIMIC:

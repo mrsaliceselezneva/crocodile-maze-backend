@@ -8,6 +8,7 @@ from django.test import TestCase, skipUnlessDBFeature
 from django.utils import timezone
 
 from config.game_time import GAME_ZONE
+from users.models import Role, User
 from users.services import change_account_activity
 from users.testing import RoleTransactionTestCase, bearer_client
 
@@ -56,7 +57,23 @@ class DexterityTests(TestCase):
         daily_steps(self.today + timedelta(days=2))
         self.assertEqual(self.balance(), 9 + 2 * 2)
 
-    def test_only_active_students_and_no_backfill_before_launch(self):
+    def test_teacher_and_admin_upgrade_own_stats_and_receive_daily_steps(self):
+        for code in ("TEACHER", "ADMIN"):
+            user = User.objects.create_user(username=code, role=Role.objects.get(code=code))
+            client = bearer_client(user)
+            StudentStats.objects.create(student=user, dexterity=9, points=6)
+            response = improve(client, "dexterity")
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual((response.json()["dexterity"], response.json()["points"]), (10, 0))
+            self.assertEqual(client.get("/api/game/rewards/").json()["steps"], 1)
+            daily_steps(self.today + timedelta(days=1))
+            daily_steps(self.today + timedelta(days=1))
+            self.assertEqual(client.get("/api/game/rewards/").json()["steps"], 2)
+        self.assertEqual(self.balance(), 5)
+        self.stats.refresh_from_db()
+        self.assertEqual((self.stats.dexterity, self.stats.points), (9, 100))
+
+    def test_only_active_players_and_no_backfill_before_launch(self):
         other = student("Other")
         StudentStats.objects.create(student=other, dexterity=29)
         daily_steps(self.today)

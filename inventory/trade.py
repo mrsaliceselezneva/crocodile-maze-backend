@@ -5,7 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 from django.db import transaction
-from django.db.models import Count, OuterRef, QuerySet
+from django.db.models import Count, F, OuterRef, Q, QuerySet
 
 from catalog.models import ItemCategory, ItemTemplate, MonsterReward, MonsterRewardShare
 from catalog.pricing import EQUIPMENT, MERCHANDISE, equipment_price, equipment_weight
@@ -73,9 +73,12 @@ def wallet(user_id: int) -> dict[str, Any]:
 
 
 def active_loot(user_id: int | OuterRef, now: datetime) -> QuerySet[PendingLoot]:
-    # Выбор привязан к действующему прохождению и членству на момент победы.
+    # В группе сохраняем привязку к членству на момент победы. В личной игре
+    # владельца проверяет active_runs, записи об участии в группе нет.
     return PendingLoot.objects.filter(
-        inventory_id=user_id, membership__student_id=user_id,
+        Q(membership__student_id=F("inventory_id"))
+        | Q(membership__isnull=True, progress__assignment__private_owner_id=F("inventory_id")),
+        inventory_id=user_id,
         progress__in=active_runs(OuterRef("inventory_id"), now),
     ).exclude(snapshot__category=ItemCategory.ACCESSORY)
 
@@ -335,7 +338,13 @@ def place_loot(
     user_id = inventory.pk
     if not progress or progress.student_id != user_id or not progress.pk:
         raise StateConflict("Не удалось определить место получения добычи.")
-    membership = Membership.objects.get(student_id=user_id, group_id=progress.assignment.group_id)
+    assignment = progress.assignment
+    if assignment.private_owner_id is None:
+        membership = Membership.objects.get(student_id=user_id, group_id=assignment.group_id)
+    elif assignment.private_owner_id == user_id:
+        membership = None
+    else:
+        raise StateConflict("Эта добыча принадлежит другому игроку.")
     pending = PendingLoot(
         inventory=inventory, snapshot=entry.snapshot, progress=progress, membership=membership,
     )

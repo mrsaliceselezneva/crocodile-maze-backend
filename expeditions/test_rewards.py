@@ -15,7 +15,9 @@ from users.testing import RoleTransactionTestCase
 from .codeforces import CodeforcesError, Submission, UnknownHandle
 from .formula import rewards_for
 from .group_services import MAX_STEPS
-from .models import CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership, StepBalance, StudentStats, StudyGroup
+from .models import (
+    AutomaticGrant, CodeforcesGate, CodeforcesSolve, CodeforcesSync, Membership, StepBalance, StudentStats, StudyGroup,
+)
 from .rewards import DAY, DAYTIME_RETRY, RETRY, status, sync
 from .stats import upgrade
 
@@ -42,17 +44,64 @@ class RewardTests(TestCase):
     def advance(self, **kwargs: int) -> None:
         self.now.return_value += timedelta(**(kwargs or {"seconds": 2}))
 
-    def test_only_active_students_with_a_completed_day(self):
+    def test_only_active_non_guests_with_a_completed_day(self):
         self.now.return_value = NOW - timedelta(seconds=1)
         sync(self.student.pk)
         self.now.return_value = NOW
         User.objects.filter(pk=self.student.pk).update(is_active=False)
         sync(self.student.pk)
-        User.objects.filter(pk=self.student.pk).update(is_active=True, role=Role.objects.get(code="ADMIN"))
+        User.objects.filter(pk=self.student.pk).update(is_active=True, role=Role.objects.get(code="GUEST"))
         sync(self.student.pk)
         self.assertFalse(CodeforcesSync.objects.exists())
         self.assertFalse(CodeforcesGate.objects.exists())
         self.fetch.assert_not_called()
+
+    def test_teacher_and_admin_catch_up_from_registration_like_students(self):
+        joined = NOON - 3 * DAY
+        self.fetch.return_value = [
+            entry("too-early", joined - timedelta(seconds=1)), entry("A", joined + DAY),
+            entry("B", joined + 2 * DAY), entry("B"), entry("today", NOW),
+        ]
+        for code in ("TEACHER", "ADMIN"):
+            user = User.objects.create_user(username=code, role=Role.objects.get(code=code), date_joined=joined)
+            sync(user.pk)
+            sync(user.pk)
+            self.advance()
+            state = status(user)
+            self.assertEqual((state["streak"], state["record_days"], state["solved"]), (0, 2, 2))
+            self.assertEqual((state["steps"], state["points"], state["earned"]), (2, 2, 0))
+            self.assertEqual((state["multiplier_tenths"], state["remainder_tenths"]), (11, 1))
+            self.assertEqual(AutomaticGrant.objects.filter(student=user, group=None).count(), 4)
+        self.assertEqual(self.fetch.call_count, 2)
+        self.assertFalse(StepBalance.objects.filter(student=self.student).exists())
+        self.assertFalse(StudentStats.objects.filter(student=self.student).exists())
+
+    def test_role_changes_keep_the_dragon_and_continue_existing_rewards(self):
+        def settle_as(role, problems, day):
+            User.objects.filter(pk=self.student.pk).update(role=Role.objects.get(code=role))
+            self.fetch.return_value = [entry(problem, NOON + day * DAY) for problem in problems]
+            sync(self.student.pk)
+            self.advance(days=1)
+
+        settle_as("STUDENT", ["A"], 0)
+        settle_as("TEACHER", ["B", "C", "D"], 1)
+        self.assertEqual((StepBalance.objects.get().steps, StudentStats.objects.get().points), (4, 4))
+        settle_as("STUDENT", ["E"], 2)
+        state = status(self.student)
+        self.assertEqual((state["streak"], state["record_days"]), (3, 3))
+        self.assertEqual((state["steps"], state["points"], state["remainder_tenths"]), (5, 5, 5))
+        self.assertEqual(state["multiplier_tenths"], 13)
+
+    def test_role_change_during_http_discards_page_even_with_unchanged_start(self):
+        def promote(*args):
+            User.objects.filter(pk=self.student.pk).update(role=Role.objects.get(code="TEACHER"))
+            return [entry("A")]
+
+        self.fetch.side_effect = promote
+        self.assertIsNotNone(sync(self.student.pk).retry_at)
+        self.assertIsNone(CodeforcesSync.objects.get().settled_day)
+        self.assertFalse(StepBalance.objects.exists())
+        self.assertFalse(CodeforcesSolve.objects.exists())
 
     def test_previous_calendar_day_only_and_success_survives_restart(self):
         self.fetch.return_value = [
@@ -117,7 +166,7 @@ class RewardTests(TestCase):
             [entry("A"), entry("B", NOON, "WRONG_ANSWER")],
         ]
         self.assertEqual(sync(self.student.pk).retry_at, NOW + RETRY)
-        self.assertEqual(CodeforcesSync.objects.get().staged, {})
+        self.assertEqual(CodeforcesSync.objects.get().staged, {"role": "STUDENT"})
         self.advance(minutes=2)
         sync(self.student.pk)
         self.assertEqual(CodeforcesSolve.objects.get().problem, "A")

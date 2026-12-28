@@ -14,6 +14,7 @@ from .models import ItemTemplate, MonsterKind, MonsterReward, MonsterTemplate
 @transaction.atomic
 def award_victory(
     *, victory_id: UUID, player_id: int, monster_id: int, allow_weapon: bool = True,
+    is_private: bool = False,
 ) -> MonsterReward:
     """Записать победу один раз. Остаток оружия конкретного мимика проверяет игра под блокировкой карты."""
     reward = MonsterReward.objects.filter(pk=victory_id).first()
@@ -26,6 +27,7 @@ def award_victory(
             victory_id=victory_id,
             defaults={
                 "player_id": player_id,
+                "is_private": is_private,
                 "monster_id": monster_id,
                 "monster_name": monster.name,
                 "coins": monster.coins,

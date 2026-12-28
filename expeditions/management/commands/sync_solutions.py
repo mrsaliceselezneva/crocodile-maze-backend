@@ -10,10 +10,11 @@ from django.db.backends.base.base import BaseDatabaseWrapper
 from django.utils import timezone
 
 from config.game_time import GAME_ZONE
-from users.models import Role, User
+from users.models import User
 
-from ...rewards import DAY, INTERVAL, sync
 from ...companions import daily_upkeep
+from ...players import PLAYER_ROLES
+from ...rewards import DAY, INTERVAL, sync
 from ...steps import daily_steps
 
 # Оставляем конец часа для продолжения длинных историй и повторов после ошибок.
@@ -45,17 +46,17 @@ def day_start() -> datetime:
 
 
 def schedule(start: datetime) -> list[tuple[datetime, int]]:
-    students = list(
-        User.objects.filter(is_active=True, role__code=Role.Code.STUDENT, date_joined__lt=start)
+    users = list(
+        User.objects.filter(is_active=True, role__code__in=PLAYER_ROLES, date_joined__lt=start)
         .exclude(username="").order_by("pk")
         .values_list("pk", "codeforces_sync__settled_day")
     )
     yesterday = start.date() - DAY
-    # В ранжировании участвуют и уже проверенные ученики. Перезапуск не сдвинет
+    # В ранжировании участвуют и уже проверенные пользователи. Перезапуск не сдвинет
     # сроки остальных, просроченные запросы подхватим сразу с общим лимитом.
     return [
-        (start + SPREAD * index / len(students), pk)
-        for index, (pk, settled) in enumerate(students)
+        (start + SPREAD * index / len(users), pk)
+        for index, (pk, settled) in enumerate(users)
         if not settled or settled < yesterday
     ]
 
@@ -101,7 +102,7 @@ class Command(BaseCommand):
 
     def run_day(self, start: datetime, watch: bool, *, session: BaseDatabaseWrapper | None = None) -> None:
         for pk in daily_steps(start.date()):
-            self.stderr.write(f"Ученик {pk} — не удалось начислить шаги за ловкость, баланс переполнен.")
+            self.stderr.write(f"Игрок {pk} — не удалось начислить шаги за ловкость, баланс переполнен.")
         daily_upkeep(start)
         self.run_queue(start, watch, session=session)
 
@@ -123,10 +124,10 @@ class Command(BaseCommand):
                 continue
             if session is not None and not session.is_usable():
                 raise OperationalError("Соединение с блокировкой закрыто.")
-            _, student_id = heappop(jobs)
-            result = sync(student_id)
+            _, user_id = heappop(jobs)
+            result = sync(user_id)
             if result.error:
-                self.stderr.write(f"Ученик {student_id} — {result.error}")
+                self.stderr.write(f"Пользователь {user_id} — {result.error}")
             if result.retry_at:
-                heappush(jobs, (result.retry_at, student_id))
+                heappush(jobs, (result.retry_at, user_id))
             available = now + INTERVAL

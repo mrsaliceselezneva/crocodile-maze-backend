@@ -59,7 +59,18 @@ class MazeLayoutSerializer(MazeDimensionsSerializer):
 WRITABLE_STATUSES = [(s.value, s.label) for s in (MazeStatus.DRAFT, MazeStatus.READY)]
 
 
+class MazeNameField(serializers.CharField):
+    def __init__(self, **kwargs: Any):
+        super().__init__(max_length=100, allow_blank=True, **kwargs)
+
+    def to_internal_value(self, data: Any) -> str:
+        if not isinstance(data, str):
+            raise serializers.ValidationError("Название должно быть строкой.")
+        return super().to_internal_value(data)
+
+
 class MazeCreateSerializer(MazeLayoutSerializer):
+    name = MazeNameField(required=False)
     doors_enabled = serializers.BooleanField(required=False, help_text="При сохранении расставить двери и ключи.")
     status = serializers.ChoiceField(choices=WRITABLE_STATUSES)
     generation = serializers.ChoiceField(choices=Generation.choices, default=Generation.MANUAL)
@@ -95,6 +106,11 @@ class MazeCreateSerializer(MazeLayoutSerializer):
 
 class MazeRevisionSerializer(StrictSerializer):
     revision = JsonInteger(min_value=1, help_text="Версия из последнего ответа сервера.")
+    name = MazeNameField(required=False)
+
+
+class MazeRenameSerializer(MazeRevisionSerializer):
+    name = MazeNameField(help_text="Пустая строка возвращает отображение по коду.")
 
 
 class MazeDeleteQuerySerializer(StrictSerializer):
@@ -113,14 +129,8 @@ class MonsterCountSerializer(StrictSerializer):
     count = JsonInteger(min_value=1, max_value=MAX_CELLS - 2)
 
 
-class MazeGenerateSerializer(MazeDimensionsSerializer):
-    min_path = JsonInteger(min_value=1, max_value=MAX_CELLS - 1, help_text="Минимум шагов.")
+class MazeCountsSerializer(StrictSerializer):
     camps = JsonInteger(min_value=0, max_value=MAX_CELLS - 2, default=0)
-    chests = JsonInteger(
-        min_value=0, max_value=0, required=False,
-        help_text="Устаревший параметр. Допустим только 0. Для сундуков используйте mimics.",
-        error_messages={"max_value": "Выберите мимиков для сундуков в списке mimics."},
-    )
     merchants = JsonInteger(min_value=0, max_value=MAX_CELLS - 2, default=0)
     monsters = MonsterCountSerializer(many=True, default=list, max_length=MAX_CELLS - 2)
     mimics = MonsterCountSerializer(many=True, default=list, max_length=MAX_CELLS - 2)
@@ -128,9 +138,6 @@ class MazeGenerateSerializer(MazeDimensionsSerializer):
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         size = attrs["width"] * attrs["height"]
-        if attrs["min_path"] >= size:
-            raise serializers.ValidationError({"min_path": ["Путь длиннее доступного поля."]})
-        attrs.pop("chests", None)
         monsters = attrs["monsters"]
         mimics = attrs["mimics"]
         monster_ids = {row["monster_id"] for row in monsters}
@@ -146,6 +153,41 @@ class MazeGenerateSerializer(MazeDimensionsSerializer):
         strong = check_monsters(monster_ids, mimic_ids, for_save=False)
         attrs["strong_radii"] = {pk: monster.radius for pk, monster in strong.items()}
         return attrs
+
+
+class MazeGenerateSerializer(MazeCountsSerializer, MazeDimensionsSerializer):
+    min_path = JsonInteger(min_value=1, max_value=MAX_CELLS - 1, help_text="Минимум шагов.")
+    chests = JsonInteger(
+        min_value=0, max_value=0, required=False,
+        help_text="Устаревший параметр. Допустим только 0. Для сундуков используйте mimics.",
+        error_messages={"max_value": "Выберите мимиков для сундуков в списке mimics."},
+    )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if attrs["min_path"] >= attrs["width"] * attrs["height"]:
+            raise serializers.ValidationError({"min_path": ["Путь длиннее доступного поля."]})
+        attrs.pop("chests", None)
+        return super().validate(attrs)
+
+
+class MazePopulateSerializer(MazeCountsSerializer, MazeLayoutSerializer):
+    keys = serializers.ListField(
+        child=JsonInteger(min_value=0, max_value=MAX_CELLS - 1), max_length=len(SYMBOLS),
+        default=list, help_text="Занятые ключами клетки, которые нужно оставить свободными.",
+    )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        width, height = attrs["width"], attrs["height"]
+        check_layout(width, height, attrs["walls"], attrs["objects"], ready=True)
+        if any(key >= width * height for key in attrs["keys"]):
+            raise serializers.ValidationError({"keys": ["Ключ за пределами карты."]})
+        if not any(attrs[field] for field in ("camps", "merchants", "monsters", "mimics")):
+            raise serializers.ValidationError("Выберите хотя бы один объект для расстановки.")
+        return super().validate(attrs)
+
+
+class MazeAdditionsSerializer(serializers.Serializer):
+    objects = MazeObjectSerializer(many=True, read_only=True)
 
 
 class MazeMonsterSerializer(MonsterCountSerializer):
@@ -165,7 +207,7 @@ class MazeRowSerializer(serializers.ModelSerializer):
         source="owner", read_only=True, allow_null=True, help_text="Кто создал эту карту или её копию.",
     )
     can_edit = serializers.SerializerMethodField(
-        help_text="Владелец или администратор. Для IN_USE доступно только копирование и чтение.",
+        help_text="Владелец или администратор. Для IN_USE доступны переименование, копирование и чтение.",
     )
     monsters = MazeMonsterSerializer(many=True, source="regular_monsters", read_only=True)
     mimics = MazeMonsterSerializer(many=True, read_only=True)
@@ -185,7 +227,7 @@ class MazeRowSerializer(serializers.ModelSerializer):
     class Meta:
         model = Maze
         fields = (
-            "id", "code", "creator", "can_edit", "revision", "status", "width", "height", "path_length",
+            "id", "code", "name", "creator", "can_edit", "revision", "status", "width", "height", "path_length",
             "camps", "chests", "merchants", "monsters", "mimics", "doors_enabled",
         )
         read_only_fields = fields
@@ -226,7 +268,7 @@ class MazeListQuerySerializer(StrictSerializer):
     page = PositivePageField(min_value=1, default=1)
     page_size = PositivePageField(min_value=1, max_value=100, default=10)
     mine = serializers.BooleanField(default=False, help_text="Показать только карты, созданные вами.")
-    search = serializers.CharField(default="", allow_blank=True, max_length=64, help_text="Код карты.")
+    search = serializers.CharField(default="", allow_blank=True, max_length=100, help_text="Код или часть названия.")
     ordering = serializers.ChoiceField(
         choices=[
             prefix + key

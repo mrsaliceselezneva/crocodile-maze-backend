@@ -12,7 +12,10 @@ from .stats import MAX_STAT, UPGRADES, stats_state, upgrade
 
 
 class StatsQuerySerializer(serializers.Serializer):
-    assignment_id = PositivePageField(min_value=1, max_value=2**63 - 1, required=False)
+    assignment_id = PositivePageField(
+        min_value=1, max_value=2**63 - 1, required=False,
+        help_text="ID из списка игры. Для учеников это назначение, для учителей и администраторов — лабиринт.",
+    )
 
 
 def _assignment(request: Request) -> int | None:
@@ -49,7 +52,7 @@ class StudentStatsSerializer(serializers.Serializer):
 
 class UpgradeStatSerializer(StrictSerializer):
     stat = serializers.ChoiceField(choices=list(UPGRADES))
-    revision = JsonInteger(min_value=0, max_value=2**63 - 1, help_text="Версия характеристик ученика.")
+    revision = JsonInteger(min_value=0, max_value=2**63 - 1, help_text="Версия характеристик игрока.")
 
 
 class StudentStatsView(GameView):
