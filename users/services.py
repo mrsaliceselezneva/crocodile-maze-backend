@@ -89,6 +89,7 @@ def _revoke_group_access(user: User) -> None:
     from expeditions.squads import remove_member
 
     StudyGroup.objects.filter(teacher=user).update(teacher=None)
+    user.player_groups.clear()
     GroupInvitation.objects.filter(Q(teacher=user) | Q(student=user)).delete()
     remove_member(None, user.pk)
 

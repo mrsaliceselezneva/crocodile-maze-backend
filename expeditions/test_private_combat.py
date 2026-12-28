@@ -40,12 +40,12 @@ class PrivateCombatTests(TestCase):
         boss.attacks.create(effect="DAMAGE", speed=2, value=1)
         maze = board(4, [instance(1, boss)])
         game = assign(self.group, maze)
-        # Один лабиринт, но учитель открывает его по ID карты, ученик — по ID назначения.
-        self.state(start(self.client, maze))
+        # Один ID назначения, две независимые игры.
+        self.state(start(self.client, game))
         initial = self.state(start(self.child, game))
         self.assertEqual(initial["squad"]["cellmates"], [])
         self.assertEqual(initial["squad"]["nearby"], [])
-        private = self.state(move(self.client, maze, "RIGHT"))
+        private = self.state(move(self.client, game, "RIGHT"))
         self.assertNotIn("squad", private)
         self.assertTrue(self.state(self.client.get("/api/inventory/"))["in_battle"])
         game.refresh_from_db()
@@ -56,7 +56,7 @@ class PrivateCombatTests(TestCase):
 
         before = Assignment.objects.values().get(pk=game.pk)
         won = self.state(act(
-            self.client, maze, action="ATTACK", revision=1, item_id=private["hero"]["weapons"][0]["id"],
+            self.client, game, action="ATTACK", revision=1, item_id=private["hero"]["weapons"][0]["id"],
         ))
         self.assertEqual((won["event"], won["hero"]["coins"]), ("VICTORY", 19))
         self.assertEqual(self.teacher.private_games.get().slain, [1])
@@ -81,20 +81,20 @@ class PrivateCombatTests(TestCase):
         admin = User.objects.create_user(username="admin", role=Role.objects.get(code="ADMIN"))
         client = bearer_client(admin)
         game = chest(self.group, self.prize)
-        maze = game.maze
-        self.state(start(client, maze))
+        self.group.players.add(admin)
+        self.state(start(client, game))
         bow = get_items(admin.pk)[0]
         packed = [admin.inventory.items.create(slot=slot, snapshot=POTION) for slot in BAG]
-        won = self.state(win(client, maze, bow.pk))
+        won = self.state(win(client, game, bow.pk))
         loot = won["hero"]["loot"]
         self.assertEqual(loot["name"], self.prize.name)
         self.assertIsNone(PendingLoot.objects.get().membership_id)
-        self.assertEqual(self.state(client.get(GAMES))["loot_assignment_id"], maze.pk)
-        self.assertEqual(self.state(client.get(path(maze)))["hero"]["loot"], loot)
+        self.assertEqual(self.state(client.get(GAMES))["loot_assignment_id"], game.pk)
+        self.assertEqual(self.state(client.get(path(game)))["hero"]["loot"], loot)
         self.assertNotIn("loot_assignment_id", self.state(self.child.get(GAMES)))
         self.assertFalse(PilotMetric.objects.exists())
         taken = self.state(act(
-            client, maze, action="TAKE", revision=3, item_id=loot["id"], discard_ids=[p.pk for p in packed[:2]],
+            client, game, action="TAKE", revision=3, item_id=loot["id"], discard_ids=[p.pk for p in packed[:2]],
         ))
         self.assertIsNone(taken["hero"]["loot"])
         self.assertEqual(admin.inventory.items.get(slot="bag_1").snapshot["id"], self.prize.pk)
@@ -108,8 +108,8 @@ class PrivateCombatTests(TestCase):
         enemy.attacks.create(effect="DAMAGE", value=20, speed=2)
         maze = board(4, [instance(2, enemy)])
         game = assign(self.group, maze)
-        self.state(start(self.client, maze))
-        death = self.state(move(self.client, maze, "RIGHT"))
+        self.state(start(self.client, game))
+        death = self.state(move(self.client, game, "RIGHT"))
         self.assertEqual(death["event"], "DEATH")
         self.assertEqual(self.teacher.private_games.get().fallen_cells, [1])
         game.refresh_from_db()

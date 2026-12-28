@@ -137,6 +137,9 @@ class GroupInvitationSerializer(serializers.Serializer):
 
 class GroupDetailSerializer(GroupRowSerializer):
     students = GroupStudentSerializer(many=True)
+    players = GroupPersonSerializer(
+        many=True, read_only=True, help_text="Дополнительные игроки без создателя и назначенного учителя.",
+    )
     invitations = GroupInvitationSerializer(many=True)
     assignments = GroupAssignmentSerializer(many=True)
 
@@ -163,14 +166,19 @@ class GroupWriteSerializer(StrictSerializer):
         return super().to_internal_value(data)
 
 
-class InviteStudentSerializer(StrictSerializer):
+class GroupPlayerSerializer(StrictSerializer):
     username = serializers.CharField(max_length=151)
+    handle_error = "Введите хендл учителя или администратора."
 
     def validate_username(self, value: str) -> str:
         username = User.normalize_username(codeforces_handle(value))
         if not isinstance(self.initial_data["username"], str) or not 1 <= len(username) <= 150:
-            raise serializers.ValidationError("Введите хендл ученика.")
+            raise serializers.ValidationError(self.handle_error)
         return username
+
+
+class InviteStudentSerializer(GroupPlayerSerializer):
+    handle_error = "Введите хендл ученика."
 
 
 class UniqueIds(serializers.ListField):

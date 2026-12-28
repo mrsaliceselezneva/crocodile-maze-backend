@@ -61,6 +61,8 @@ class GroupApiTests(TestCase):
             (self.url, ("GET", "PATCH", "DELETE")),
             (self.url + "invitations/", ("POST",)),
             (self.url + "invitations/1/", ("DELETE",)),
+            (self.url + "players/", ("POST",)),
+            (self.url + "players/1/", ("DELETE",)),
             (self.url + "students/", ("POST",)),
             (self.url + "students/1/", ("DELETE",)),
             (self.url + "mazes/", ("POST",)),
@@ -78,7 +80,7 @@ class GroupApiTests(TestCase):
     def test_create_rename_search_and_paginate_groups(self) -> None:
         created = self.post(GROUPS, {"name": "  Первая группа  "}, 201)
         self.assertEqual(created, {
-            "id": created["id"], "name": "Первая группа", "students": [], "assignments": [],
+            "id": created["id"], "name": "Первая группа", "students": [], "players": [], "assignments": [],
             "creator": {"id": self.admin.pk, "username": "admin", "first_name": "", "last_name": ""},
             "student_count": 0, "maze_count": 0, "teacher": None, "invitations": [], "allow_squads": False,
         })
@@ -530,6 +532,9 @@ class GroupApiTests(TestCase):
         for model in ("GroupRow", "GroupDetail"):
             self.assertTrue(models[model]["properties"]["creator"]["readOnly"])
         self.assertNotIn("creator", models["GroupWrite"]["properties"])
+        self.assertNotIn("players", models["GroupWrite"]["properties"])
+        self.assertNotIn("players", models["GroupRow"]["properties"])
+        self.assertTrue(models["GroupDetail"]["properties"]["players"]["readOnly"])
         paths = schema["paths"]
         self.assertEqual(set(paths[GROUPS]), {"post", "get"})
         self.assertEqual(set(paths[GROUPS + "{id}/"]), {"patch", "get", "delete"})
@@ -537,6 +542,7 @@ class GroupApiTests(TestCase):
             ("mazes/", "post"), ("mazes/{maze_id}/", "delete"),
             ("mazes/{maze_id}/positions/", "get"),
             ("invitations/", "post"), ("invitations/{invitation_id}/", "delete"),
+            ("players/", "post"), ("players/{user_id}/", "delete"),
             ("students/", "post"), ("students/{student_id}/", "delete"), ("steps/", "post"),
         ):
             operation = paths[GROUPS + "{id}/" + suffix][method]

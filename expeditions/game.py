@@ -49,11 +49,13 @@ def _summary(
     maze, winner = assignment.maze, assignment.winner
     if assignment.won_at and not winner and not hasattr(assignment, "winner_names"):
         load_squad_winners([assignment])
-    closes_at = assignment.closes_at
+    source = assignment.schedule
+    closes_at = source.closes_at
     return {
-        "id": assignment.maze_id if assignment.private_owner_id else assignment.pk,
-        "group_id": assignment.group_id or 0,
-        "group_name": assignment.group.name if assignment.group_id else "Личное прохождение",
+        "id": source.pk,
+        "group_id": source.group_id,
+        "group_name": source.group.name,
+        **({"can_manage": assignment.can_manage} if assignment.private_source_id else {}),
         "code": assignment.maze_code,
         "name": maze.name,
         "width": maze.width,
@@ -64,7 +66,7 @@ def _summary(
         "finished_at": progress.finished_at if progress else None,
         "winner": winner.username if winner else None,
         "winners": [winner.username] if winner else getattr(assignment, "winner_names", []),
-        "won_at": assignment.won_at,
+        "won_at": source.won_at,
         "closes_at": closes_at,
         "closed": closes_at is not None and now >= closes_at,
         "locked": locked,
@@ -92,20 +94,20 @@ def game_list(user: User) -> dict[str, Any]:
     camp = None
     for assignment in assignments:
         personal = progress.get(assignment.pk)
-        summary = _summary(assignment, personal, now, locked=assignment.group_id in pending)
+        group_id = assignment.schedule.group_id
+        summary = _summary(assignment, personal, now, locked=group_id in pending)
         results.append(summary)
         if not summary["closed"]:
             if (personal and not personal.finished_at and not summary["locked"]
                     and (personal.camp_membership_id or personal.private_camp_pending)):
                 camp = summary["id"]
-            if assignment.group_id:
-                pending.add(assignment.group_id)
+            pending.add(group_id)
     steps = StepBalance.objects.filter(student_id=student_id).values_list("steps", flat=True).first()
     listing = {"steps": companions.preview_steps({student_id: steps or 0}, now)[student_id], "results": results}
     if camp is not None:
         listing["camp_assignment_id"] = camp
     decision = active_loot(student_id, now).values_list(
-        "progress__assignment__maze_id" if private else "progress__assignment_id", flat=True,
+        "progress__assignment__private_source_id" if private else "progress__assignment_id", flat=True,
     ).first()
     if decision is not None:
         listing["loot_assignment_id"] = decision
@@ -113,7 +115,8 @@ def game_list(user: User) -> dict[str, Any]:
 
 
 def _locked(assignment: Assignment, now: datetime) -> bool:
-    return assignment.group_id is not None and earlier_open(assignment.group_id, assignment.pk, now).exists()
+    source = assignment.schedule
+    return earlier_open(source.group_id, source.pk, now).exists()
 
 
 @dataclass(frozen=True)
@@ -160,7 +163,7 @@ def visible_image(user: User, assignment_id: int, item_id: int | None) -> FieldF
     assignment = (personal_game(user, assignment_id) if user.role.code in PRIVATE_ROLES else
                   _assignments(student_id).defer("maze__walls").filter(pk=assignment_id).first())
     now = current_time()
-    if not assignment or not assignment.pk or assignment.is_closed(now) or _locked(assignment, now):
+    if not assignment or not assignment.pk or assignment.schedule.is_closed(now) or _locked(assignment, now):
         raise NotFound()
     progress = Progress.objects.filter(assignment=assignment, student_id=student_id).first()
     if not progress:
@@ -192,7 +195,7 @@ def _state(
     maze = assignment.maze
     cell = _cell(maze, progress)
     decision = active_loot(progress.student_id, now).first()
-    ended = progress.finished_at is not None or assignment.is_closed(now)
+    ended = progress.finished_at is not None or assignment.schedule.is_closed(now)
     paused = ended or decision is not None or camp is not None or progress.respawn_pending
     enemy = None if progress.respawn_pending else cell.enemy
     if enemy and enemy.kind == MonsterKind.MIMIC and cell.home in assignment.looted_mimics:
@@ -403,14 +406,14 @@ def play(
         progress.assignment = assignment
     # Кубики показываются только в ответ на новый ход. Журнал доступен и после перезагрузки.
     progress.turn_rolls = []
-    if not progress.finished_at and not assignment.is_closed(now):
+    if not progress.finished_at and not assignment.schedule.is_closed(now):
         progress.apply_rest(now)
     if not changing:
         balance.steps = companions.preview_steps({student.pk: balance.steps}, now)[student.pk]
     finished = progress.finished_at
     if _locked(assignment, now):
         raise StateConflict("Дождись закрытия предыдущей карты. После первого финиша есть ещё весь следующий день.")
-    if changing and assignment.is_closed(now):
+    if changing and assignment.schedule.is_closed(now):
         raise StateConflict("Игра завершена.")
     # Вопрос исчезает при снятии назначения или закрытии карты в полночь.
     camp = active_runs(student.pk, now).filter(PENDING_CAMP).values_list("assignment_id", flat=True).first()

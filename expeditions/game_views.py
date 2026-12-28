@@ -59,7 +59,7 @@ class GameView(APIView):
 class GameListView(GameView):
     @extend_schema(
         operation_id="game_list",
-        summary="Игровая очередь ученика или личные карты сотрудника и баланс шагов",
+        summary="Лабиринты доступных групп и личный баланс шагов",
         responses={200: GameListSerializer, **GAME_ERRORS},
     )
     def get(self, request: Request) -> Response:

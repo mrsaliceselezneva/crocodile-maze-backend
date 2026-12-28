@@ -80,10 +80,10 @@ def _state(stats: StudentStats, assignment_id: int | None) -> StatsState:
     limit = health_limit(stats.max_health, armor)
     capacity = mana_limit(stats.max_mana, armor)
     now = timezone.now()
-    # В личной игре клиент выбирает карту по ID лабиринта, в группе — по ID назначения.
+    # Клиент всегда выбирает назначение группы.
     runs = list(active_runs(stats.student_id, now).annotate(
         game_id=Case(
-            When(assignment__private_owner__isnull=False, then=F("assignment__maze_id")),
+            When(assignment__private_owner__isnull=False, then=F("assignment__private_source_id")),
             default=F("assignment_id"),
         ),
     ).only(

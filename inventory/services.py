@@ -19,14 +19,14 @@ from .starter import starter_items
 
 
 def active_runs(user_id: int | OuterRef, now: datetime) -> QuerySet[Progress]:
-    """Только доступные игроку карты. Личное прохождение не участвует в очереди группы."""
+    """Только доступные игроку карты. Для личной копии учитываем расписание назначения."""
     earlier = earlier_open(OuterRef("assignment__group_id"), OuterRef("assignment_id"), now)
     group = Q(
         student__role__code=Role.Code.STUDENT, assignment__maze__status=MazeStatus.IN_USE,
         assignment__group__memberships__student_id=F("student_id"),
     ) & ~closed_assignments(now, "assignment__") & ~Exists(earlier)
     return Progress.objects.filter(
-        group | private_access(), student_id=user_id, student__is_active=True,
+        group | private_access(now), student_id=user_id, student__is_active=True,
         finished_at__isnull=True, assignment__ended_at__isnull=True,
     )
 

@@ -20,11 +20,12 @@ from .grants import grant_history
 from .group_serializers import (
     GrantHistoryPageSerializer, GrantHistoryQuerySerializer,
     GroupDetailSerializer, GroupGrantSerializer, GroupListQuerySerializer,
-    GroupMazesSerializer, GroupPageSerializer, GroupPositionsSerializer, GroupRowSerializer,
+    GroupMazesSerializer, GroupPageSerializer, GroupPlayerSerializer, GroupPositionsSerializer, GroupRowSerializer,
     GroupStudentsSerializer, GroupWriteSerializer, InviteStudentSerializer, PositionsQuerySerializer,
 )
 from .group_services import (
-    add_students, assign_mazes, describe_positions, grant_steps, remove_student, save_group, unassign_maze,
+    add_player, add_students, additional_players, assign_mazes, describe_positions, grant_steps,
+    lock_player, remove_student, save_group, unassign_maze,
 )
 from .invitations import invite_student, lock_teacher, pending_invitations
 from .models import Assignment, StudyGroup
@@ -131,6 +132,33 @@ class GroupViewSet(AdminViewSet):
         form.is_valid(raise_exception=True)
         group = self.get_object()
         add_students(group, **form.validated_data)
+        return Response(self.get_serializer(group).data)
+
+    @extend_schema(
+        summary="Добавить учителя или администратора для игры по хендлу",
+        description="Добавление игрока не даёт прав управления группой.",
+        request=GroupPlayerSerializer, responses={**CHANGED, 409: CONFLICT},
+    )
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def players(self, request: Request, pk: int) -> Response:
+        form = GroupPlayerSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        player = lock_player(**form.validated_data)
+        group = self.get_object()
+        add_player(group, player)
+        return Response(self.get_serializer(group).data)
+
+    @extend_schema(
+        summary="Убрать дополнительного игрока из группы",
+        responses={200: GroupDetailSerializer, **DETAIL_ERRORS},
+    )
+    @action(detail=True, methods=["delete"], url_path="players/<int:user_id>")
+    @transaction.atomic
+    def remove_player(self, request: Request, pk: int, user_id: int) -> Response:
+        group = self.get_object()
+        player = get_object_or_404(additional_players(group), pk=user_id)
+        group.players.remove(player)
         return Response(self.get_serializer(group).data)
 
     @extend_schema(

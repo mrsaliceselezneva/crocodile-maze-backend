@@ -23,14 +23,14 @@ class PrivateInventoryTests(TestCase):
     def setUp(self):
         self.teacher = player("TEACHER")
         self.admin = player("ADMIN")
-        self.group = StudyGroup.objects.create(name="Класс", teacher=self.teacher)
+        self.group = StudyGroup.objects.create(name="Класс", teacher=self.teacher, creator=self.admin)
         self.public = assign(self.group)
         self.student = student("student", self.group)
         self.client = bearer_client(self.teacher)
 
     def start(self, owner, **fields):
         game = Assignment.objects.create(
-            private_owner=owner, maze=self.public.maze, maze_code=self.public.maze_code,
+            private_owner=owner, private_source=self.public, maze=self.public.maze, maze_code=self.public.maze_code,
         )
         return Progress.objects.create(student=owner, assignment=game, position=0, **fields)
 
@@ -38,7 +38,7 @@ class PrivateInventoryTests(TestCase):
         self.start(self.teacher, battle={"home": 3}, wounds=2, mana_spent=1)
         self.start(self.admin)
         StudentStats.objects.create(student=self.teacher, points=10)
-        stats = self.client.get(STATS, {"assignment_id": self.public.maze_id}).json()
+        stats = self.client.get(STATS, {"assignment_id": self.public.pk}).json()
         self.assertEqual((stats["health"], stats["mana"], stats["in_battle"]), (3, 4, True))
         self.assertEqual(improve(self.client).status_code, 409)
         self.assertTrue(self.client.get(INVENTORY).json()["in_battle"])

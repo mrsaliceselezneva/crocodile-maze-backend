@@ -2,7 +2,7 @@ from typing import Any
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
-from django.db.models import BigIntegerField, Case, Exists, F, FilteredRelation, OuterRef, Prefetch, Q, When
+from django.db.models import BigIntegerField, Case, Exists, F, FilteredRelation, OuterRef, Prefetch, Q, QuerySet, When
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -18,6 +18,7 @@ from .game_rules import earlier_open, midnight
 from .invitations import pending_invitations
 from .models import Assignment, AssignmentWin, Membership, Progress, StepBalance, StepGrant, StudyGroup
 from .patrol import location, prepare_day
+from .players import PRIVATE_ROLES
 from .stats import lock_stats, unspent_points
 from .steps import MAX_STEPS, credit_steps
 
@@ -108,6 +109,30 @@ def load_squad_winners(assignments: list[Assignment], *, students_only: bool = F
         shared[pk].winner_names.append(name)
 
 
+def additional_players(group: StudyGroup) -> QuerySet[User]:
+    return group.players.filter(
+        is_active=True, role__code__in=PRIVATE_ROLES,
+    ).exclude(pk__in=(group.creator_id, group.teacher_id)).only(
+        "username", "first_name", "last_name",
+    ).order_by("last_name", "first_name", "username")
+
+
+def lock_player(username: str) -> User | None:
+    # При смене роли и назначении учителя сначала блокируется аккаунт, затем группа.
+    return User.objects.select_for_update(of=("self",), no_key=True).filter(
+        username__iexact=username, is_active=True, role__code__in=PRIVATE_ROLES,
+    ).only("pk").first()
+
+
+def add_player(group: StudyGroup, player: User | None) -> None:
+    # Сообщаем об ошибке только после проверки прав на группу. Не раскрываем роль аккаунта.
+    if not player:
+        raise ValidationError({"username": ["Проверьте хендл учителя или администратора."]})
+    if player.pk in (group.creator_id, group.teacher_id):
+        raise StateConflict("Создатель и назначенный учитель уже могут играть в этой группе.")
+    group.players.add(player)
+
+
 def describe_group(group: StudyGroup, *, students_only: bool = False) -> dict[str, Any]:
     """Состав, ожидающие приглашения, очередь лабиринтов и прогресс участников."""
     members = User.objects.filter(memberships__group=group)
@@ -139,6 +164,7 @@ def describe_group(group: StudyGroup, *, students_only: bool = False) -> dict[st
     return {
         "id": group.pk, "name": group.name, "creator": group.creator, "teacher": group.teacher,
         "allow_squads": group.allow_squads,
+        "players": additional_players(group),
         "invitations": pending_invitations().filter(group=group).select_related("student").only(
             "student__username", "student__first_name", "student__last_name",
         ),
@@ -155,6 +181,9 @@ def save_group(group: StudyGroup | None, **changes: Any) -> StudyGroup:
             disabling_squads = group.allow_squads and changes.get("allow_squads") is False
             if "teacher" in changes and group.teacher != changes["teacher"]:
                 group.invitations.all().delete()
+                # После снятия назначения у бывшего учителя не должно остаться скрытого доступа.
+                if changes["teacher"] is not None:
+                    group.players.remove(changes["teacher"])
             for name, value in changes.items():
                 setattr(group, name, value)
             group.save(update_fields=changes.keys())
@@ -238,7 +267,10 @@ def unassign_maze(group: StudyGroup, maze_id: int | None = None) -> None:
     # Тот же порядок блокировок карт, что при назначении сразу нескольким группам.
     locked = Maze.objects.select_for_update().filter(pk__in=managed).order_by("pk")
     ids = [pk for pk in locked.values_list("pk", flat=True) if managed[pk]]
-    active.update(ended_at=timezone.now())
+    now = timezone.now()
+    removed = list(active.order_by("pk").values_list("pk", flat=True))
+    active.update(ended_at=now)
+    Assignment.objects.filter(private_source_id__in=removed, ended_at=None).update(ended_at=now)
     other = Assignment.objects.filter(maze_id=OuterRef("pk"), ended_at=None, private_owner=None)
     Maze.objects.filter(~Exists(other), pk__in=ids, status=MazeStatus.IN_USE).update(
         status=MazeStatus.READY, revision=F("revision") + 1,

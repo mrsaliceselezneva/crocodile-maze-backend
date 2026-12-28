@@ -21,6 +21,7 @@ class StudyGroup(models.Model):
     teacher = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="teaching_groups",
     )
+    players = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name="player_groups", blank=True)
     created_at = models.DateTimeField("Создана", auto_now_add=True)
 
     class Meta:
@@ -68,6 +69,10 @@ class Assignment(models.Model):
     private_owner = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, related_name="private_games",
     )
+    # Групповое назначение задаёт расписание. Все изменения игры остаются в личной копии.
+    private_source = models.ForeignKey(
+        "self", on_delete=models.SET_NULL, null=True, related_name="personal_copies",
+    )
     private_layout = models.JSONField("Схема личной игры до правки карты", null=True)
     # После снятия карта может быть удалена. История прохождения остаётся у группы.
     maze = models.ForeignKey(Maze, on_delete=models.SET_NULL, null=True, related_name="assignments")
@@ -93,6 +98,11 @@ class Assignment(models.Model):
     slain_on = models.DateField("День побед над монстрами", null=True)
     # Карты, уже помеченные IN_USE внешним процессом, не разблокируем автоматически.
     manages_status = models.BooleanField(default=False)
+
+    @property
+    def schedule(self) -> "Assignment":
+        """Личная копия использует очередь и срок группы без записи результатов в неё."""
+        return self.private_source or self
 
     @property
     def closes_at(self) -> datetime | None:
@@ -126,9 +136,9 @@ class Assignment(models.Model):
                 name="assignment_private_is_solo",
             ),
             models.UniqueConstraint(
-                fields=["private_owner", "maze"],
+                fields=["private_owner", "private_source"],
                 condition=models.Q(ended_at=None, private_owner__isnull=False),
-                name="assignment_one_private_game",
+                name="assignment_one_private_copy",
             ),
             models.CheckConstraint(
                 condition=models.Q(winner=None) | models.Q(won_at__isnull=False),

@@ -164,9 +164,10 @@ class GameActionSerializer(StrictSerializer):
 
 
 class GameSummarySerializer(serializers.Serializer):
-    id = serializers.IntegerField(help_text="ID назначения для ученика или ID карты в личной игре сотрудника.")
+    id = serializers.IntegerField(help_text="ID назначения группе.")
     group_id = serializers.IntegerField()
     group_name = serializers.CharField()
+    can_manage = serializers.BooleanField(required=False, help_text="Сотрудник может открыть управление группой.")
     code = serializers.CharField()
     name = serializers.CharField(allow_blank=True)
     width = serializers.IntegerField()
