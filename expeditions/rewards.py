@@ -189,6 +189,24 @@ def _accepted(problems: dict, known: dict[str, datetime]) -> list[datetime]:
     return accepted
 
 
+def save_solve_keys(student: User, saved: dict, known: dict, end: datetime) -> None:
+    CodeforcesSolve.objects.bulk_create(
+        [
+            CodeforcesSolve(student=student, problem=problem, accepted_at=last)
+            for problem, last in known.items() if last >= end - WINDOW and last != saved.get(problem)
+        ],
+        update_conflicts=True, unique_fields=["student", "problem"], update_fields=["accepted_at"],
+    )
+
+
+def credit_solutions(student: User, bonus: dict, payouts: list, *, contest: int | None = None) -> None:
+    steps = sum(amount for _, _, amount in payouts)
+    if steps:
+        credit_steps(student, steps)
+        credit_points(student.pk, steps, bonus["points"] // 10)
+        record_solutions(student.pk, payouts, contest=contest)
+
+
 def _settle(student: User, record: CodeforcesSync, start: datetime, end: datetime) -> None:
     # Ключи до начала простоя нужны даже после долгого отключения. Удаляем их
     # только после учёта повторов, относительно последней рассчитанной полуночи.
@@ -200,7 +218,6 @@ def _settle(student: User, record: CodeforcesSync, start: datetime, end: datetim
         if problem not in known or last > known[problem]:
             known[problem] = last
     days = record.staged["days"]
-    steps = 0
     payouts = []
     while start < end:
         accepted = _accepted(days.get(start.date().isoformat(), {}), known)
@@ -211,21 +228,11 @@ def _settle(student: User, record: CodeforcesSync, start: datetime, end: datetim
         record.bonus["earned"] = earned
         if earned > 0:
             payouts.append(((start - DAY).date(), len(accepted), earned))
-        steps += earned
         record.solved += len(accepted)
 
-    if steps:
-        credit_steps(student, steps)
-        credit_points(student.pk, steps, record.bonus["points"] // 10)
-        record_solutions(student.pk, payouts)
+    credit_solutions(student, record.bonus, payouts)
     solves.filter(accepted_at__lt=end - WINDOW).delete()
-    CodeforcesSolve.objects.bulk_create(
-        [
-            CodeforcesSolve(student=student, problem=problem, accepted_at=last)
-            for problem, last in known.items() if last >= end - WINDOW and last != saved.get(problem)
-        ],
-        update_conflicts=True, unique_fields=["student", "problem"], update_fields=["accepted_at"],
-    )
+    save_solve_keys(student, saved, known, end)
     record.settled_day = end.date() - DAY
     record.bonus["settled_until"] = int(end.timestamp())
     record.offset = 1

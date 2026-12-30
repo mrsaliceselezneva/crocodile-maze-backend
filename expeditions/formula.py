@@ -32,7 +32,7 @@ class Totals:
         self.temporary += (target > self.temporary) - (target < self.temporary)
 
 
-def _calculate(bonus: dict, now: datetime, accepted: list[datetime]) -> tuple[Totals, int]:
+def _calculate(bonus: dict, now: datetime, accepted: list[datetime]) -> tuple[Totals, int, int]:
     today = _day(now)
     # 72 часа могут пересекать четыре игровые даты. Сохраняем состояние перед
     # ними, чтобы поздний OK мог изменить награды следующих дней в этом окне.
@@ -52,22 +52,35 @@ def _calculate(bonus: dict, now: datetime, accepted: list[datetime]) -> tuple[To
         totals.streak = 0
         totals.temporary = max(0, totals.temporary - (start - cursor - 4))
     bonus.update(start=start, before=asdict(totals), days=days)
-    for day in range(start, today):
+    for day in range(start, today - 1):
         totals.close_day(days.get(str(day), 0))
+    issued = totals.points // 10
+    totals.close_day(days.get(str(today - 1), 0))
+    last_earned = totals.points // 10 - issued
     count = days.get(str(today), 0)
     totals.points += count * totals.multiplier
-    return totals, count
+    return totals, count, last_earned
 
 
 def rewards_for(bonus: dict, accepted: list[datetime], now: datetime) -> int:
-    totals, _ = _calculate(bonus, now, accepted)
+    totals, _, _ = _calculate(bonus, now, accepted)
     issued = bonus.get("points", 0) // 10
     bonus["points"] = totals.points
     return totals.points // 10 - issued
 
 
+def correct_rewards(bonus: dict, accepted: list[datetime], end: datetime) -> int:
+    """Вернуть доплату за всё окно, а в профиле оставить итог последних суток."""
+    previous, _, _ = _calculate(bonus.copy(), end, [])
+    if previous.points != bonus.get("points"):
+        raise ValueError("История начислений расходится с сохранённым итогом.")
+    totals, _, last_earned = _calculate(bonus, end, accepted)
+    bonus.update(points=totals.points, earned=last_earned)
+    return totals.points // 10 - previous.points // 10
+
+
 def bonus_status(bonus: dict, now: datetime) -> dict[str, int]:
-    totals, count = _calculate(bonus.copy(), now, [])
+    totals, count, _ = _calculate(bonus.copy(), now, [])
     streak = totals.streak + int(count > 0)
     return {
         "multiplier_tenths": totals.multiplier, "remainder_tenths": totals.points % 10,

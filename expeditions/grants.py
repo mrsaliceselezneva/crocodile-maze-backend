@@ -21,14 +21,17 @@ def record_victory_grants(progress, reward, *, shared: bool) -> None:
     ])
 
 
-def record_solutions(student_id, payouts) -> None:
+def record_solutions(student_id, payouts, *, contest: int | None = None) -> None:
     # При восстановлении после простоя сохраняем начисления по игровым суткам.
     # Один и тот же момент проводки не подменяем датой решения задачи.
     now = timezone.now()
     AutomaticGrant.objects.bulk_create([
         AutomaticGrant(
             student_id=student_id, created_at=now, source=AutomaticGrant.Source.CODEFORCES,
-            resource=resource, amount=amount, detail=f"За {day:%d.%m.%Y} · зачтено задач {solved}",
+            resource=resource, amount=amount, detail=(
+                f"Перерасчёт за {day:%d.%m.%Y} · контест {contest} · добавлено задач {solved}"
+                if contest else f"За {day:%d.%m.%Y} · зачтено задач {solved}"
+            ),
         )
         for day, solved, amount in payouts
         for resource in (StepGrant.Resource.POINTS, StepGrant.Resource.STEPS)
