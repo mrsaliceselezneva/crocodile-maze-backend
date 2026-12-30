@@ -73,15 +73,20 @@ def equipped_limits(student_id: int) -> tuple[int, int]:
     return health_limit(stats["max_health"], armor), mana_limit(stats["max_mana"], armor)
 
 
-def _state(stats: StudentStats, assignment_id: int | None) -> StatsState:
+def _state(stats: StudentStats, assignment_id: int | None, *, group_id: int | None = None) -> StatsState:
     armor = InventoryItem.objects.filter(
         inventory_id=stats.student_id, slot__in=ARMOR,
     ).values_list("snapshot", flat=True)
     limit = health_limit(stats.max_health, armor)
     capacity = mana_limit(stats.max_mana, armor)
     now = timezone.now()
-    # Клиент всегда выбирает назначение группы.
-    runs = list(active_runs(stats.student_id, now).annotate(
+    active = active_runs(stats.student_id, now)
+    # В карточке группы даже признак боя относится только к доступному прохождению.
+    if group_id is not None:
+        active = active.filter(assignment__group_id=group_id)
+        if assignment_id is not None:
+            active = active.filter(assignment_id=assignment_id)
+    runs = list(active.annotate(
         game_id=Case(
             When(assignment__private_owner__isnull=False, then=F("assignment__private_source_id")),
             default=F("assignment_id"),
@@ -99,21 +104,21 @@ def _state(stats: StudentStats, assignment_id: int | None) -> StatsState:
     else:
         # Вне лабиринта у героя с несколькими прохождениями нет единого запаса HP.
         selected = None
-    ambiguous = assignment_id is None and not fight and len(runs) > 1
+    limits_only = selected is None and (group_id is not None or (assignment_id is None and len(runs) > 1))
     base = {key: getattr(stats, key) for key in UPGRADES}
     return {
-        "health": None if ambiguous else current_health(limit, selected), "health_limit": limit,
-        "mana": None if ambiguous else current_mana(capacity, selected), "mana_limit": capacity,
+        "health": None if limits_only else current_health(limit, selected), "health_limit": limit,
+        "mana": None if limits_only else current_mana(capacity, selected), "mana_limit": capacity,
         **base, "costs": {key: upgrade_cost(value) for key, value in base.items()},
         "points": stats.points, "revision": stats.revision, "in_battle": fight is not None,
     }
 
 
-def stats_state(student_id: int, assignment_id: int | None = None) -> StatsState:
+def stats_state(student_id: int, assignment_id: int | None = None, *, group_id: int | None = None) -> StatsState:
     stats = StudentStats.objects.filter(student_id=student_id).first()
     if stats is None:
         stats = StudentStats(student_id=student_id, points=_initial_points(student_id))
-    return _state(stats, assignment_id)
+    return _state(stats, assignment_id, group_id=group_id)
 
 
 @transaction.atomic

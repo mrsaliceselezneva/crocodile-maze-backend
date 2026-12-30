@@ -62,6 +62,7 @@ def describe_positions(
             "maze_progress", condition=Q(maze_progress__assignment_id=assignment.pk),
         ))
         .annotate(
+            can_view_stats=Q(role__code=Role.Code.STUDENT),
             position=F("run__position"), moves=Coalesce("run__moves", 0, output_field=BigIntegerField()),
             finished_at=F("run__finished_at"), queued=Exists(earlier),
             fighting=Q(run__pk__isnull=False, is_active=True, role__code=Role.Code.STUDENT) & ~Q(run__battle={}),
@@ -142,6 +143,7 @@ def describe_group(group: StudyGroup, *, students_only: bool = False) -> dict[st
         members = members.filter(role__code=Role.Code.STUDENT)
         winner = Case(When(winner__role__code=Role.Code.STUDENT, then=winner))
     students = list(members.select_related("avatar").annotate(
+        can_view_stats=Q(role__code=Role.Code.STUDENT),
         steps=Coalesce("step_balance__steps", 0),
         coins=Coalesce("inventory__coins", 0, output_field=BigIntegerField()),
         points=F("student_stats__points"), legacy_points=F("codeforces_sync__bonus__points"),

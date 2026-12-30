@@ -14,11 +14,11 @@ from .stats import MAX_STAT, UPGRADES, stats_state, upgrade
 class StatsQuerySerializer(serializers.Serializer):
     assignment_id = PositivePageField(
         min_value=1, max_value=2**63 - 1, required=False,
-        help_text="ID из списка игры. Для учеников это назначение, для учителей и администраторов — лабиринт.",
+        help_text="ID назначения лабиринта в группе.",
     )
 
 
-def _assignment(request: Request) -> int | None:
+def stats_assignment(request: Request) -> int | None:
     if len(request.query_params.getlist("assignment_id")) > 1:
         raise serializers.ValidationError({"assignment_id": ["Укажите назначение один раз."]})
     query = StatsQuerySerializer(data=request.query_params)
@@ -34,7 +34,7 @@ class UpgradeCostsSerializer(serializers.Serializer):
     max_mana = serializers.IntegerField(min_value=6)
 
 
-class StudentStatsSerializer(serializers.Serializer):
+class StudentStatsReadSerializer(serializers.Serializer):
     strength = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
     dexterity = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
     intellect = serializers.IntegerField(min_value=1, max_value=MAX_STAT)
@@ -42,12 +42,15 @@ class StudentStatsSerializer(serializers.Serializer):
     max_mana = serializers.IntegerField(min_value=5, max_value=MAX_STAT)
     mana = serializers.IntegerField(min_value=0, allow_null=True)
     mana_limit = serializers.IntegerField(min_value=1)
-    costs = UpgradeCostsSerializer(help_text="Цена следующего улучшения каждой характеристики в баллах развития.")
     health = serializers.IntegerField(min_value=0, allow_null=True, help_text="Остаток здоровья на выбранной карте.")
     health_limit = serializers.IntegerField(min_value=1, help_text="Максимум с учётом экипировки.")
     points = serializers.IntegerField(min_value=0)
-    revision = serializers.IntegerField(min_value=0)
     in_battle = serializers.BooleanField()
+
+
+class StudentStatsSerializer(StudentStatsReadSerializer):
+    costs = UpgradeCostsSerializer(help_text="Цена следующего улучшения каждой характеристики в баллах развития.")
+    revision = serializers.IntegerField(min_value=0)
 
 
 class UpgradeStatSerializer(StrictSerializer):
@@ -62,7 +65,7 @@ class StudentStatsView(GameView):
         responses={200: StudentStatsSerializer, 400: INVALID, **GAME_ERRORS},
     )
     def get(self, request: Request) -> Response:
-        return Response(StudentStatsSerializer(stats_state(request.user.pk, _assignment(request))).data)
+        return Response(StudentStatsSerializer(stats_state(request.user.pk, stats_assignment(request))).data)
 
     @extend_schema(
         summary="Улучшить характеристику за баллы развития",
@@ -77,5 +80,5 @@ class StudentStatsView(GameView):
     def post(self, request: Request) -> Response:
         form = UpgradeStatSerializer(data=request.data)
         form.is_valid(raise_exception=True)
-        result = upgrade(request.user, assignment_id=_assignment(request), **form.validated_data)
+        result = upgrade(request.user, assignment_id=stats_assignment(request), **form.validated_data)
         return Response(StudentStatsSerializer(result).data)

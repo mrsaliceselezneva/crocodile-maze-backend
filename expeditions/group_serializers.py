@@ -48,6 +48,7 @@ class GroupPageSerializer(AdminPageSerializer):
 
 class StudentIdentitySerializer(GroupPersonSerializer):
     avatar = AvatarSerializer(allow_null=True)
+    can_view_stats = serializers.BooleanField(help_text="Характеристики доступны только у действующих учеников.")
 
 
 class GroupStudentSerializer(StudentIdentitySerializer):

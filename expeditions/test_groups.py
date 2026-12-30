@@ -366,7 +366,7 @@ class GroupApiTests(TestCase):
                 "id": self.student.pk, "username": "student", "first_name": "Кира", "last_name": "",
                 "avatar": self.client.get(self.url).json()["students"][0]["avatar"],
                 "position": None, "moves": 0, "finished_at": None, "locked": False, "in_battle": False,
-                "respawn_pending": False,
+                "respawn_pending": False, "can_view_stats": True,
             }],
         })
         Progress.objects.create(assignment=assignment, student=self.student, position=0, moves=2)

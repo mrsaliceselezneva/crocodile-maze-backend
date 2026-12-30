@@ -29,6 +29,8 @@ from .group_services import (
 )
 from .invitations import invite_student, lock_teacher, pending_invitations
 from .models import Assignment, StudyGroup
+from .stats import stats_state
+from .stats_views import StatsQuerySerializer, StudentStatsReadSerializer, stats_assignment
 
 CHANGED = {200: GroupDetailSerializer, 400: INVALID, **DETAIL_ERRORS}
 
@@ -271,6 +273,26 @@ class GroupViewSet(AdminViewSet):
         form.is_valid(raise_exception=True)
         group = grant_steps(pk, request.user, **form.validated_data)
         return Response(self.get_serializer(group).data)
+
+    @extend_schema(
+        summary="Характеристики ученика группы",
+        description="Текущее здоровье и мана относятся к активному прохождению в этой группе. "
+                    "Если на выбранной карте его нет, доступны только максимумы.",
+        parameters=[StatsQuerySerializer],
+        responses={200: StudentStatsReadSerializer, 400: INVALID, **DETAIL_ERRORS},
+    )
+    @action(detail=True, methods=["get"], url_path="students/<int:student_id>/stats")
+    def student_stats(self, request: Request, pk: int, student_id: int) -> Response:
+        group = get_object_or_404(
+            self.get_queryset(), pk=pk, memberships__student_id=student_id,
+            memberships__student__role__code=Role.Code.STUDENT,
+        )
+        self.check_object_permissions(request, group)
+        assignment_id = stats_assignment(request)
+        if assignment_id is not None:
+            get_object_or_404(group.assignments.only("pk"), pk=assignment_id, ended_at=None)
+        state = stats_state(student_id, assignment_id, group_id=group.pk)
+        return Response(StudentStatsReadSerializer(state).data)
 
     @extend_schema(
         summary="Журнал начислений и списаний ученика во всех группах",

@@ -3,6 +3,9 @@ from typing import Any
 from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.db.models.deletion import ProtectedError
+from django.shortcuts import get_object_or_404
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
@@ -22,6 +25,8 @@ from core.management_api import (
 )
 from expeditions.models import Assignment, Membership
 from expeditions.squads import remove_member
+from expeditions.stats import stats_state
+from expeditions.stats_views import StudentStatsReadSerializer
 
 from .management_serializers import (
     AdmissionSerializer,
@@ -89,6 +94,16 @@ class UserManagementViewSet(AdminViewSet):
         rows = search_users(rows, params["search"].removeprefix("@").strip())
         ordering = params["ordering"].replace("role", "role__code")
         return order_rows(rows, ordering)
+
+    @extend_schema(
+        summary="Характеристики ученика, в том числе без группы",
+        responses={200: StudentStatsReadSerializer, **DETAIL_ERRORS},
+    )
+    @action(detail=True, methods=["get"])
+    @method_decorator(never_cache)
+    def stats(self, request: Request, pk: int) -> Response:
+        student = get_object_or_404(User.objects.only("pk"), pk=pk, role__code=Role.Code.STUDENT)
+        return Response(StudentStatsReadSerializer(stats_state(student.pk)).data)
 
     def other_account(self) -> User:
         user: User = self.get_object()
