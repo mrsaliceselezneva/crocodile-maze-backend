@@ -38,6 +38,20 @@ def _retry_at(attempt: datetime) -> datetime:
     return local + (RETRY if local.hour == 0 else DAYTIME_RETRY)
 
 
+@transaction.atomic
+def reserve_request(*, day: date) -> datetime | None:
+    """Один лимит на запросы к профилям и контестам во всех процессах."""
+    gate, _ = CodeforcesGate.objects.select_for_update().get_or_create(pk=1)
+    now = timezone.now().astimezone(GAME_ZONE)
+    if now.date() != day:
+        return now
+    if gate.next_at and gate.next_at > now:
+        return gate.next_at
+    gate.next_at = now + INTERVAL
+    gate.save(update_fields=["next_at"])
+    return None
+
+
 def _context(student_id: int) -> tuple[User | None, datetime | None]:
     # Порядок блокировок совпадает с ходом и ручной выдачей шагов.
     since = Membership.objects.select_for_update().filter(student_id=student_id).order_by(
@@ -112,15 +126,8 @@ def _claim(student_id: int) -> CodeforcesSync | Result:
     if day > yesterday:
         return Result()
 
-    # Один лимит на все процессы. Запрос к Codeforces пойдёт после commit.
-    gate, _ = CodeforcesGate.objects.select_for_update().get_or_create(pk=1)
-    now = timezone.now().astimezone(GAME_ZONE)
-    if now.date() - DAY != yesterday:
-        return Result(now)
-    if gate.next_at and gate.next_at > now:
-        return Result(gate.next_at)
-    gate.next_at = now + INTERVAL
-    gate.save(update_fields=["next_at"])
+    if wait_until := reserve_request(day=now.date()):
+        return Result(wait_until)
 
     if (
         record.scan_day != day or record.handle != handle or record.member_since != since
@@ -243,6 +250,7 @@ def _settle(student: User, record: CodeforcesSync, start: datetime, end: datetim
 @transaction.atomic
 def _finish(
     ticket: CodeforcesSync, page: list[Submission], *, error: str = "", retry: bool = True,
+    private: dict[str, list[Submission]] | None = None,
 ) -> Result:
     student, since = _context(ticket.student_id)
     record = CodeforcesSync.objects.select_for_update().filter(
@@ -289,6 +297,10 @@ def _finish(
             record.offset += PAGE_SIZE
             result = Result(now)
         else:
+            # Только после последней публичной страницы. Общий ключ задачи и
+            # границы периода одинаковы, даже если OK виден в обоих источниках.
+            if private:
+                _stage(record, private.get(ticket.handle.casefold(), []), lower, cutoff, end)
             _settle(student, record, start, end)
             record.last_sync = now
             if record.settled_day < now.date() - DAY:
@@ -297,14 +309,14 @@ def _finish(
     return result
 
 
-def sync(student_id: int) -> Result:
+def sync(student_id: int, *, private: dict[str, list[Submission]] | None = None) -> Result:
     """Одна страница. Никаких блокировок базы на время HTTP-запроса."""
     ticket = _claim(student_id)
     if isinstance(ticket, Result):
         return ticket
     try:
         page = fetch_page(ticket.handle, ticket.offset)
-        return _finish(ticket, page)
+        return _finish(ticket, page, private=private)
     except (UnknownHandle, StateConflict) as exc:
         # Неверный хендл или переполненный баланс требуют исправления, а не опроса каждые две минуты.
         return _finish(ticket, [], error=str(exc), retry=False)
