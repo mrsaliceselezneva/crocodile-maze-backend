@@ -17,7 +17,7 @@ from inventory.trade import active_loot, loot_offer, merchant, offered_item, res
 from maze.models import Maze, MazeStatus, ObjectType
 from users.models import User
 
-from . import companions, squads
+from . import companions, guidance, squads
 from .busy import is_busy, other_players, warn_if_busy
 from .chests import open_chest
 from .combat import battle_state, engage, fight, hero, respawn
@@ -212,8 +212,10 @@ def _state(
         for door in locks["doors"]:
             if door["locked"]:
                 mask &= ~DIRECTIONS[door["direction"]]
+    hint = guidance.view(maze, progress, now, mask) if not ended else None
     return {
         **_summary(assignment, progress, now),
+        **({"guidance": hint} if hint else {}),
         **({"locks": locks} if locks else {}),
         **({"squad": squad} if squad else {}),
         "steps": balance.steps,
@@ -318,6 +320,9 @@ def _act(
         return action
     if item_id is None:
         raise StateConflict("Выбери предмет для действия.")
+    if action == "GUIDANCE":
+        guidance.cast(maze, progress, hero(progress.student_id, progress), item_id, now)
+        return action
     if action == "PITCH":
         if progress.tent_day or progress.battle or not progress.pk:
             raise StateConflict("Сейчас нельзя поставить палатку.")
@@ -498,6 +503,8 @@ def play(
         if direction or squad_command or action == "OPEN":
             return _joint_move(progress, balance, memberships, now, squad_command, direction or action)
     if action is not None:
+        if action == "GUIDANCE" and (balance.movement_locked_until or not balance.steps):
+            raise StateConflict("Зажги звезду, когда снова сможешь ходить.")
         if action in ("PITCH", "OPEN") and progress.pk and assignment.group_id and assignment.group.allow_squads:
             squads.clear_invitations([progress])
         metrics = PilotCounters()

@@ -70,6 +70,7 @@ class Progress(models.Model):
     battle = models.JSONField("Состояние боя", default=dict)
     log = models.JSONField("Последние события", default=list)
     visited = models.JSONField("Посещённые клетки", default=list)
+    guidance_until = models.DateTimeField("Путеводная звезда действует до", null=True, blank=True)
     door_keys = models.JSONField("Найденные ключи от дверей", default=list, db_default=[])
     # При откате кода прежняя версия создаёт прохождения без этого поля.
     trail = models.JSONField("Последние посещения и пройденные выходы", default=list, db_default=[])

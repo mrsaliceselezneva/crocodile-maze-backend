@@ -1,9 +1,10 @@
 """Единая стоимость экипировки для каталога, витрины и покупки."""
 
-from .models import ItemCategory, ItemRarity, ItemTemplate
+from .models import ItemCategory, ItemRarity, ItemTemplate, MagicEffect
 
 EQUIPMENT = (ItemCategory.WEAPON, ItemCategory.SHIELD, ItemCategory.ARMOR)
 MERCHANDISE = (*EQUIPMENT, ItemCategory.SPELL)
+GUIDANCE_PRICE = 150
 BASE_PRICE = {
     ItemRarity.COMMON: 4,
     ItemRarity.UNCOMMON: 8,
@@ -17,6 +18,9 @@ def equipment_price(
     rarity: str, damage: int | None, defense: int | None, effects: int,
     magic_effect: str = "", mana_cost: int = 0,
 ) -> int:
+    if magic_effect == MagicEffect.GUIDANCE:
+        # Та же цена определяет малый вес свитка при розыгрыше витрины.
+        return GUIDANCE_PRICE
     # Первые единицы силы и расхода маны входят в цену. Чем дороже применение,
     # тем меньше надбавка к базовой стоимости редкости.
     strength = damage or defense or 1

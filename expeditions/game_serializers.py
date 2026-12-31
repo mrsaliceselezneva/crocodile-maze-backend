@@ -105,7 +105,7 @@ class SquadSerializer(serializers.Serializer):
 
 
 ACTIONS = [
-    "RAISE", "SUMMON", "FORGE", "DISMISS", "COMPANION_ATTACK", "COMPANION_GUARD",
+    "RAISE", "SUMMON", "GUIDANCE", "FORGE", "DISMISS", "COMPANION_ATTACK", "COMPANION_GUARD",
     "OPEN", "ATTACK", "CAST", "GUARD", "DEFEND", "DODGE", "FLEE", "SWAP", "END_TURN", "USE", "PITCH", "BUY", "TAKE", "LEAVE", "RESPAWN", *CAMP_ACTIONS,
 ]
 
@@ -387,7 +387,14 @@ class DoorStateSerializer(serializers.Serializer):
     found = serializers.CharField(allow_null=True, help_text="Знак ключа на этой клетке.")
 
 
+class GuidanceSerializer(serializers.Serializer):
+    direction = serializers.ChoiceField(choices=DIRECTION_CHOICES, allow_null=True)
+    until = serializers.DateTimeField()
+    server_time = serializers.DateTimeField()
+
+
 class GameStateSerializer(GameSummarySerializer):
+    guidance = GuidanceSerializer(required=False)
     locks = DoorStateSerializer(required=False)
     squad = SquadSerializer(required=False)
     steps = serializers.IntegerField()

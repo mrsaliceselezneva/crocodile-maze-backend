@@ -1,5 +1,5 @@
 """Общие шаблоны для наполнения каталога и проверки баланса без записи в базу."""
-from .models import ItemEffect, ItemTemplate, MonsterAttack, MonsterTemplate
+from .models import GUIDANCE_COST, ItemEffect, ItemTemplate, MonsterAttack, MonsterTemplate
 from .stats import attack_stats
 
 
@@ -94,6 +94,9 @@ ITEMS = {
                           "EPIC", 0, 0, "FORGED"),
     "call_banshee": _spell("Призыв баньши", "Призови после победы. Баньши пугает и может спасти от гибели. Каждое спасение увеличивает ежедневную цену на 1 HP.",
                            "EPIC", 0, 5, "BANSHEE"),
+    "guidance": _spell("Путеводная звезда",
+                       "Даже под каменными сводами эта звезда видит выход. Через час она погаснет, и её можно зажечь снова.",
+                       "LEGENDARY", 0, GUIDANCE_COST, "GUIDANCE", large=True),
 }
 
 

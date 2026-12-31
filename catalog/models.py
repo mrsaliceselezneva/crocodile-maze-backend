@@ -42,15 +42,17 @@ class MagicEffect(models.TextChoices):
     FORGED = "FORGED", "Создание Кованого"
     BANSHEE = "BANSHEE", "Призыв баньши"
     BONE = "BONE", "Костяной щит"
+    GUIDANCE = "GUIDANCE", "Путеводная звезда"
 
 
 SUMMONS = (MagicEffect.RAISE, MagicEffect.ENT, MagicEffect.WOLF, MagicEffect.GOLEM, MagicEffect.FORGED, MagicEffect.BANSHEE)
 SUMMON_COST = 5
+GUIDANCE_COST = 5
 ELEMENTS = (MagicEffect.FIRE, MagicEffect.COLD, MagicEffect.POISON, MagicEffect.THUNDER)
 UTILITY_SPELLS = (
     MagicEffect.ECHO, MagicEffect.WEAKNESS, MagicEffect.SILENCE, MagicEffect.CURSE,
     MagicEffect.LUCK, MagicEffect.CRIT, MagicEffect.FUMBLE, MagicEffect.JINX, MagicEffect.FEAR,
-    *SUMMONS, MagicEffect.BONE,
+    *SUMMONS, MagicEffect.BONE, MagicEffect.GUIDANCE,
 )
 
 

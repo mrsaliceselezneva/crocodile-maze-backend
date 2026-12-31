@@ -30,11 +30,19 @@ def collect(maze: Maze, player: Progress, target: int) -> None:
             player.log.append("Получен ключ от двери.")
 
 
-def view(maze: Maze, player: Progress) -> dict:
+def team_keys(player: Progress) -> set[str]:
     keys = set(player.door_keys)
-    if player.squad_id and any(player.position in (d["a"], d["b"]) for d in maze.doors):
+    if player.squad_id:
         for other in Progress.objects.filter(squad_id=player.squad_id).values_list("door_keys", flat=True):
             keys.update(other)
+    return keys
+
+
+def view(maze: Maze, player: Progress) -> dict:
+    if not any(player.position in (d["a"], d["b"]) for d in maze.doors):
+        keys = set(player.door_keys)
+    else:
+        keys = team_keys(player)
     nearby = []
     for direction in DIRECTIONS:
         target = destination(maze, player.position, direction)

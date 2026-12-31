@@ -494,6 +494,8 @@ def resolve_action(
         weapon = next((w for w in options if w["id"] == item_id), None)
         if not weapon:
             raise StateConflict("Выбери заклинание из книги." if casting else "Возьми это оружие в руку.")
+        if casting and weapon["magic_effect"] == "GUIDANCE":
+            raise StateConflict("Зажечь звезду можно только вне боя.")
         if casting and weapon["magic_effect"] in magic.SUMMONS:
             raise StateConflict("Спутника можно призвать только вне боя.")
         spend(weapon["speed"])

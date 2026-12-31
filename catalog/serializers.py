@@ -15,6 +15,7 @@ from core.management_api import (
 
 from .models import (
     BOSS_MIN_INTELLECT,
+    GUIDANCE_COST,
     PLAYABLE_CATEGORIES,
     SUMMONS,
     SUMMON_COST,
@@ -22,6 +23,7 @@ from .models import (
     ActionType,
     ArmorPart,
     ItemCategory,
+    ItemRarity,
     ItemSize,
     ItemTemplate,
     MagicEffect,
@@ -162,7 +164,7 @@ class ItemWriteSerializer(StrictModelSerializer):
     )
     mana_cost = serializers.IntegerField(
         min_value=0, max_value=MAX_CATALOG_INTEGER, required=False,
-        help_text="Создание Кованого стоит 0 маны, остальные свитки призыва стоят 5.",
+        help_text="Создание Кованого стоит 0 маны, остальные свитки призыва и Путеводная звезда стоят 5.",
     )
     magic_effect = serializers.ChoiceField(choices=MagicEffect.choices, allow_blank=True, required=False)
     defense = serializers.IntegerField(
@@ -226,7 +228,9 @@ class ItemWriteSerializer(StrictModelSerializer):
         effect = attrs.get("magic_effect", getattr(self.instance, "magic_effect", ""))
         if not spell and effect in (*UTILITY_SPELLS, MagicEffect.DRAIN):
             raise serializers.ValidationError({"magic_effect": ["Этот эффект доступен только на свитках."]})
-        if effect in SUMMONS:
+        if effect == MagicEffect.GUIDANCE:
+            attrs.update(mana_cost=GUIDANCE_COST, size=ItemSize.LARGE, rarity=ItemRarity.LEGENDARY)
+        elif effect in SUMMONS:
             attrs["mana_cost"] = 0 if effect == MagicEffect.FORGED else SUMMON_COST
         elif spell and getattr(self.instance, "magic_effect", "") == MagicEffect.FORGED:
             # При смене рецепта на обычный свиток нельзя наследовать нулевую цену.

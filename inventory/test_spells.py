@@ -1,9 +1,11 @@
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.test import TestCase
 from django.utils.timezone import now
 
 from catalog.models import ItemTemplate, MonsterReward
+from catalog.starter_catalog import build_items
 from core.management_api import StateConflict
 from expeditions.models import Progress, StudyGroup
 from expeditions.test_game import assign, student
@@ -87,6 +89,38 @@ class SpellBookTests(TestCase):
         self.assertEqual((entry.snapshot["mana_cost"], entry.snapshot["magic_effect"]), (2, "THUNDER"))
         self.assertEqual(wallet(self.owner), {"coins": 12})
         self.assertFalse(self.inventory.items.filter(slot__startswith="bag_").exists())
+
+    def test_guidance_is_rare_and_can_be_bought_after_shop_refresh(self):
+        moment = now()
+        old = merchant(self.progress, moment)
+        spells = [item for item in build_items() if item.category == "SPELL"]
+        for item in spells:
+            item.pk = None
+        ItemTemplate.objects.bulk_create(spells)
+        star = next(item for item in spells if item.magic_effect == "GUIDANCE")
+        self.assertEqual(merchant(self.progress, moment), old)
+        self.spell.delete()
+        refresh = old["resets_at"]
+        with patch("inventory.trade.choices", return_value=[star.pk]) as draw:
+            shelf = merchant(self.progress, refresh)
+        ids, weights = draw.call_args.args[0], draw.call_args.kwargs["weights"]
+        weight = weights[ids.index(star.pk)]
+        self.assertAlmostEqual(weight, 1 / 150)
+        self.assertLess(weight / sum(weights), 0.005)
+        offer = next(row for row in shelf["buy"] if row["id"] == star.pk)
+        self.assertEqual((offer["price"], offer["remaining"]), (150, 1))
+        self.inventory.coins = 149
+        self.inventory.save(update_fields=["coins"])
+        with self.assertRaisesMessage(StateConflict, "Не хватает монет"):
+            trade(self.progress, "BUY", star.pk, refresh)
+        self.assertEqual(merchant(self.progress, refresh), shelf)
+        self.inventory.coins = 150
+        self.inventory.save(update_fields=["coins"])
+        trade(self.progress, "BUY", star.pk, refresh)
+        self.assertEqual(wallet(self.owner), {"coins": 0})
+        entry = self.inventory.items.get(slot="spell_1")
+        self.assertEqual(entry.snapshot["magic_effect"], "GUIDANCE")
+        self.assertEqual(footprint(entry, entry.slot), ("spell_1", "spell_2"))
 
     def test_full_book_freezes_spell_and_requires_discarding_adjacent_scrolls(self):
         ids = [self.add_spell(slot).pk for slot in SPELLBOOK]

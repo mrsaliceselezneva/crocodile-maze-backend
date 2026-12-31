@@ -82,6 +82,14 @@ class SpellCatalogTests(TestCase):
                 with self.assertRaises(IntegrityError), transaction.atomic():
                     ItemTemplate.objects.filter(pk=item["id"]).update(damage=1)
 
+    def test_guidance_has_fixed_cost_rarity_and_size(self):
+        overrides = {"mana_cost": 1, "rarity": "COMMON", "size": "SMALL"}
+        item = self.create({"name": "Звезда", "category": "SPELL", "magic_effect": "GUIDANCE", **overrides})
+        edited = self.client.patch(f"{ITEMS}{item['id']}/", overrides, content_type=JSON).json()
+        for row in (item, edited):
+            self.assertEqual((row["damage"], row["mana_cost"], row["merchant_price"]), (0, 5, 150))
+            self.assertEqual((row["rarity"], row["size"]), ("LEGENDARY", "LARGE"))
+
     def test_invalid_spell_does_not_change_catalog(self):
         for patch in (
             {"damage": None}, {"damage": 0}, {"defense": 1}, {"mana_cost": 0}, {"mana_cost": -1},

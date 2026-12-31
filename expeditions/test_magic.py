@@ -59,6 +59,13 @@ class MagicTests(TestCase):
             self.revision += 1
         return r.json()
 
+    def test_guidance_cannot_be_cast_in_combat(self):
+        star = self.add("guidance")
+        before = self.enter()
+        self.act("CAST", star, 409)
+        self.act("GUIDANCE", star, 409)
+        self.assertEqual(self.api.get(self.url).json()["hero"]["mana"], before["hero"]["mana"])
+
     def test_book_only_casts_cost_mana_even_on_miss_without_spending_actions(self):
         spell = self.add("phoenix")
         self.act("CAST", spell, 409)

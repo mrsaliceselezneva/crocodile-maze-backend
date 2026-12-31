@@ -2,6 +2,7 @@
 
 from collections import deque
 from collections.abc import Iterator
+from functools import lru_cache
 from itertools import pairwise
 from random import choice, sample
 
@@ -10,7 +11,7 @@ TOP = 2
 SYMBOLS = ("SUN", "MOON", "LEAF")
 
 
-def _neighbours(width: int, walls: list[int], cell: int) -> Iterator[int]:
+def _neighbours(width: int, walls: list[int] | bytes, cell: int) -> Iterator[int]:
     column = cell % width
     if column + 1 < width and not walls[cell] & RIGHT:
         yield cell + 1
@@ -170,3 +171,37 @@ def place_doors(width: int, walls: list[int], objects: list[dict]) -> list[dict]
         doors.append({"a": a, "b": b, "key": key, "symbol": symbol})
         used.add(key)
     return doors
+
+
+@lru_cache(maxsize=64)
+def first_step(
+    width: int, walls: bytes, start: int, finish: int, doors: tuple[tuple[int, int, int, bool], ...],
+) -> int | None:
+    """Первый шаг кратчайшего пути. Учитываем ключи, за которыми ещё предстоит сходить."""
+    if start == finish:
+        return None
+    gates, pickups = {}, {}
+    for index, (a, b, key, unlocked) in enumerate(doors):
+        if not unlocked:
+            bit = 1 << index
+            gates[a, b] = gates[b, a] = bit
+            pickups[key] = pickups.get(key, 0) | bit
+
+    # Дверей максимум три. Один байт на клетку хранит посещения с каждым из восьми наборов ключей.
+    seen = bytearray(len(walls))
+    seen[start] = 1
+    queue = deque([(start, 0, None)])
+    while queue:
+        cell, keys, first = queue.popleft()
+        for target in _neighbours(width, walls, cell):
+            if gates.get((cell, target), 0) & ~keys:
+                continue
+            held = keys | pickups.get(target, 0)
+            if seen[target] & (1 << held):
+                continue
+            step = target if first is None else first
+            if target == finish:
+                return step
+            seen[target] |= 1 << held
+            queue.append((target, held, step))
+    return None
